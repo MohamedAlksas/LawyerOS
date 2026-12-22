@@ -1077,8 +1077,8 @@ export function assertBundleRootEntries(bundleDir, dumpFile) {
   }
 }
 
-export function verifyManifestFilesOnDisk(manifest, readyRoot) {
-  validateManifestObject(manifest);
+export function verifyManifestFilesOnDisk(manifest, readyRoot, options = {}) {
+  validateManifestObject(manifest, options);
   const resolvedRoot = path.resolve(readyRoot);
   const expectedKeys = new Set();
   let verifiedBytes = 0n;

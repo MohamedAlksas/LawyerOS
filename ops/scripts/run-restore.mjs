@@ -364,7 +364,9 @@ export async function runCleanRestore(opts) {
     }
 
     const filesDir = path.join(bundleDir, 'files');
-    const fileVerification = verifyManifestFilesOnDisk(manifest, filesDir);
+    const fileVerification = verifyManifestFilesOnDisk(manifest, filesDir, {
+      allowLegacyMissingReleaseMetadata: opts.allowLegacyMissingReleaseMetadata === true,
+    });
 
     if (!opts.escrowBundlePath || !opts.escrowPassphrase) {
       throw new Error('MISSING_KEY_ESCROW: escrowBundlePath and escrowPassphrase are required');
@@ -418,7 +420,9 @@ export async function runCleanRestore(opts) {
       fs.copyFileSync(srcFile, dstFile);
     }
     // Re-verify copied files at destination (missing AND extra files)
-    verifyManifestFilesOnDisk(manifest, targetReadyRoot);
+    verifyManifestFilesOnDisk(manifest, targetReadyRoot, {
+      allowLegacyMissingReleaseMetadata: opts.allowLegacyMissingReleaseMetadata === true,
+    });
 
     // 5. Post-restore integrity checks BEFORE reconciliation or certification
     const client = new Client({ connectionString: targetDbUrl });
