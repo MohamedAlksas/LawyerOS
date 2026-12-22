@@ -1783,3 +1783,19 @@ model RestoreDrillEvidence {
   @@index([eventTimestamp(sort: Desc)])
   @@map("restore_drill_evidence")
 }
+
+model RestoreDrillStageTiming {
+  id                          String   @id @default(uuid()) @map("id")
+  drillId                     String   @unique @map("drill_id")
+  stage1CompletedAt           DateTime @db.Timestamptz(3) @map("stage1_completed_at")
+  scriptDurationMs            Int      @map("script_duration_ms")
+  scriptDurationSeconds       Int      @map("script_duration_seconds")
+  manifestAppReleaseVersion   String?  @map("manifest_app_release_version")
+  manifestGitRevision         String?  @map("manifest_git_revision")
+  manifestNextBuildId         String?  @map("manifest_next_build_id")
+  manifestBuildArtifactSha256 String?  @map("manifest_build_artifact_sha256")
+  legacyReleaseMetadataWaived Boolean  @default(false) @map("legacy_release_metadata_waived")
+  createdAt                   DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+
+  @@map("restore_drill_stage_timing")
+}

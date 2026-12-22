@@ -18,6 +18,278 @@ export const BACKUP_SET_ID_RE = /^[a-z0-9][a-z0-9._-]{0,47}:[a-z0-9][a-z0-9._-]{
 export const BACKUP_HOST_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 export const ERROR_CODE_RE = /^[A-Z0-9_.-]{1,64}$/;
 export const HEX_64_RE = /^[0-9a-f]{64}$/;
+export const LEGACY_DOUBLE_PREFIX_HOST_PREFIX = 'lawoffice-lawoffice-';
+export const RELEASE_BUILD_MANIFEST_FILES = Object.freeze([
+  '.next/BUILD_ID',
+  '.next/build-manifest.json',
+  '.next/prerender-manifest.json',
+  '.next/routes-manifest.json',
+  '.next/server/server-reference-manifest.json',
+  'package.json',
+]);
+export const MANDATORY_RELEASE_BUILD_FILES = Object.freeze([
+  '.next/BUILD_ID',
+  'package.json',
+]);
+export const RELEASE_VERSION_RE = /^[A-Za-z0-9._+-]{1,64}$/;
+export const GIT_REVISION_RE = /^[0-9a-f]{40}$/;
+export const PLACEHOLDER_RELEASE_VALUES = new Set([
+  'dev',
+  'development',
+  'unknown',
+  'unset',
+  'none',
+  'null',
+  'undefined',
+  'local',
+  'latest',
+  'placeholder',
+  'tbd',
+  'n/a',
+  'na',
+  'dirty',
+  'test',
+]);
+const MAX_RELEASE_IDENTITY_BYTES = 16_384;
+const NEXT_BUILD_ID_RE = /^[^\s\x00-\x1f\x7f]{1,128}$/;
+
+export function isRestoreModeValue(raw) {
+  if (raw === undefined || raw === null) return false;
+  if (typeof raw === 'boolean') return raw;
+  const norm = String(raw).trim().toLowerCase();
+  return norm !== '' && norm !== 'false' && norm !== '0';
+}
+
+export function computeLegacyDoublePrefixHostId({
+  officeId = 'lawoffice-default',
+  environment = 'prod',
+} = {}) {
+  return `lawoffice-${String(officeId).trim()}-${String(environment).trim()}`;
+}
+
+function validateOptionalBuildFields({ nextBuildId, buildArtifactSha256 } = {}) {
+  if (nextBuildId !== undefined && nextBuildId !== null) {
+    if (typeof nextBuildId !== 'string' || !NEXT_BUILD_ID_RE.test(nextBuildId)) {
+      throw new Error(
+        'INVALID_RELEASE_IDENTITY: nextBuildId must be a non-empty string up to 128 chars with no whitespace or control characters'
+      );
+    }
+  }
+  if (buildArtifactSha256 !== undefined && buildArtifactSha256 !== null) {
+    if (typeof buildArtifactSha256 !== 'string' || !HEX_64_RE.test(buildArtifactSha256)) {
+      throw new Error(
+        'INVALID_RELEASE_IDENTITY: buildArtifactSha256 must be a 64-char lowercase hex SHA-256'
+      );
+    }
+  }
+  return {
+    nextBuildId: nextBuildId ?? null,
+    buildArtifactSha256: buildArtifactSha256 ?? null,
+  };
+}
+
+export function validateReleaseIdentity({
+  appReleaseVersion,
+  gitRevision,
+  nextBuildId,
+  buildArtifactSha256,
+} = {}) {
+  if (
+    appReleaseVersion === undefined ||
+    appReleaseVersion === null ||
+    typeof appReleaseVersion !== 'string' ||
+    !appReleaseVersion.trim()
+  ) {
+    throw new Error('MISSING_RELEASE_IDENTITY: appReleaseVersion is required');
+  }
+  if (
+    gitRevision === undefined ||
+    gitRevision === null ||
+    typeof gitRevision !== 'string' ||
+    !gitRevision.trim()
+  ) {
+    throw new Error('MISSING_RELEASE_IDENTITY: gitRevision is required');
+  }
+  const lowerVersion = appReleaseVersion.trim().toLowerCase();
+  if (
+    PLACEHOLDER_RELEASE_VALUES.has(lowerVersion) ||
+    !RELEASE_VERSION_RE.test(appReleaseVersion) ||
+    /^[0.+-]+$/.test(appReleaseVersion)
+  ) {
+    throw new Error(`INVALID_RELEASE_IDENTITY: appReleaseVersion "${appReleaseVersion}" is malformed or a placeholder`);
+  }
+  const lowerRev = gitRevision.trim().toLowerCase();
+  if (
+    PLACEHOLDER_RELEASE_VALUES.has(lowerRev) ||
+    !GIT_REVISION_RE.test(gitRevision) ||
+    gitRevision === '0'.repeat(40)
+  ) {
+    throw new Error(`INVALID_RELEASE_IDENTITY: gitRevision "${gitRevision}" must be a 40-char lowercase git commit SHA`);
+  }
+  const optionalBuild = validateOptionalBuildFields({ nextBuildId, buildArtifactSha256 });
+  return {
+    appReleaseVersion,
+    gitRevision,
+    nextBuildId: optionalBuild.nextBuildId,
+    buildArtifactSha256: optionalBuild.buildArtifactSha256,
+  };
+}
+
+function lstatContainedPathNoSymlink(rootDir, relPosix) {
+  const resolvedRoot = path.resolve(rootDir);
+  const parts = relPosix.split('/');
+  let cursor = resolvedRoot;
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i];
+    if (!seg || seg === '.' || seg === '..') {
+      throw new Error(`INVALID_BUILD_ARTIFACT: unsafe path segment in "${relPosix}"`);
+    }
+    cursor = path.join(cursor, seg);
+    let stat;
+    try {
+      stat = fs.lstatSync(cursor);
+    } catch (err) {
+      if (err && typeof err === 'object' && err.code === 'ENOENT') {
+        return { exists: false, fullPath: cursor, stat: null };
+      }
+      throw err;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error(`SYMLINK_REJECTED: build artifact path "${relPosix}" contains a symlink`);
+    }
+    if (i < parts.length - 1) {
+      if (!stat.isDirectory()) {
+        throw new Error(`INVALID_BUILD_ARTIFACT: non-directory parent for "${relPosix}"`);
+      }
+    } else if (!stat.isFile()) {
+      throw new Error(`INVALID_BUILD_ARTIFACT: "${relPosix}" must be a regular file`);
+    }
+  }
+  return { exists: true, fullPath: cursor, stat: fs.lstatSync(cursor) };
+}
+
+export function computeBuildArtifactDigest(appDir = path.resolve(import.meta.dirname, '../..')) {
+  const resolvedAppDir = path.resolve(appDir);
+  const sortedCandidates = [...RELEASE_BUILD_MANIFEST_FILES].sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0
+  );
+  const mandatorySet = new Set(MANDATORY_RELEASE_BUILD_FILES);
+  const hashedFiles = [];
+  const hash = crypto.createHash('sha256');
+  let nextBuildId = null;
+
+  for (const relPosix of sortedCandidates) {
+    const info = lstatContainedPathNoSymlink(resolvedAppDir, relPosix);
+    if (!info.exists) {
+      if (mandatorySet.has(relPosix)) {
+        throw new Error(`MISSING_BUILD_ARTIFACT: required file "${relPosix}" is missing`);
+      }
+      continue;
+    }
+    if (info.stat.size <= 0) {
+      throw new Error(`INVALID_BUILD_ARTIFACT: "${relPosix}" is empty`);
+    }
+    const bytes = fs.readFileSync(info.fullPath);
+    if (relPosix === '.next/BUILD_ID') {
+      const candidateId = bytes.toString('utf8').trim();
+      if (!NEXT_BUILD_ID_RE.test(candidateId)) {
+        throw new Error('INVALID_BUILD_ARTIFACT: .next/BUILD_ID is empty or malformed');
+      }
+      nextBuildId = candidateId;
+    }
+    hash.update(relPosix, 'utf8');
+    hash.update('\0', 'utf8');
+    hash.update(bytes);
+    hash.update('\0', 'utf8');
+    hashedFiles.push(relPosix);
+  }
+
+  if (!nextBuildId) {
+    throw new Error('MISSING_BUILD_ARTIFACT: .next/BUILD_ID is missing');
+  }
+  return {
+    nextBuildId,
+    buildArtifactSha256: hash.digest('hex'),
+    hashedFiles,
+  };
+}
+
+export function readBuildReleaseIdentity(appDir = path.resolve(import.meta.dirname, '../..')) {
+  const resolvedAppDir = path.resolve(appDir);
+  const info = lstatContainedPathNoSymlink(resolvedAppDir, '.next/release-identity.json');
+  if (!info.exists) {
+    throw new Error('MISSING_RELEASE_IDENTITY: .next/release-identity.json not found');
+  }
+  if (info.stat.size <= 0 || info.stat.size > MAX_RELEASE_IDENTITY_BYTES) {
+    throw new Error('INVALID_RELEASE_IDENTITY: .next/release-identity.json size out of bounds');
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(info.fullPath, 'utf8'));
+  } catch (err) {
+    throw new Error(
+      `INVALID_RELEASE_IDENTITY: failed to parse .next/release-identity.json (${err instanceof Error ? err.message : 'invalid JSON'})`
+    );
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.schemaVersion !== 1) {
+    throw new Error('INVALID_RELEASE_IDENTITY: release-identity.json schemaVersion must be 1');
+  }
+  const validated = validateReleaseIdentity({
+    appReleaseVersion: parsed.appReleaseVersion,
+    gitRevision: parsed.gitRevision,
+    nextBuildId: parsed.nextBuildId,
+    buildArtifactSha256: parsed.buildArtifactSha256,
+  });
+  if (!validated.nextBuildId || !validated.buildArtifactSha256) {
+    throw new Error('INVALID_RELEASE_IDENTITY: release-identity.json requires nextBuildId and buildArtifactSha256');
+  }
+
+  if (!Array.isArray(parsed.hashedFiles) || parsed.hashedFiles.length === 0) {
+    throw new Error('INVALID_RELEASE_IDENTITY: release-identity.json hashedFiles must be a non-empty array');
+  }
+  const allowedFilesSet = new Set(RELEASE_BUILD_MANIFEST_FILES);
+  const seenFiles = new Set();
+  for (const rel of parsed.hashedFiles) {
+    if (typeof rel !== 'string' || !allowedFilesSet.has(rel)) {
+      throw new Error(`INVALID_RELEASE_IDENTITY: unexpected hashedFiles entry "${String(rel)}"`);
+    }
+    if (seenFiles.has(rel)) {
+      throw new Error(`INVALID_RELEASE_IDENTITY: duplicate hashedFiles entry "${rel}"`);
+    }
+    seenFiles.add(rel);
+  }
+  for (const mandatory of MANDATORY_RELEASE_BUILD_FILES) {
+    if (!seenFiles.has(mandatory)) {
+      throw new Error(`INVALID_RELEASE_IDENTITY: hashedFiles missing mandatory entry "${mandatory}"`);
+    }
+  }
+
+  const currentDigest = computeBuildArtifactDigest(resolvedAppDir);
+  if (currentDigest.nextBuildId !== validated.nextBuildId) {
+    throw new Error('STALE_BUILD_ARTIFACT: .next/BUILD_ID does not match release-identity.json');
+  }
+  const declaredSorted = [...parsed.hashedFiles].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (
+    declaredSorted.length !== currentDigest.hashedFiles.length ||
+    declaredSorted.some((rel, idx) => rel !== currentDigest.hashedFiles[idx])
+  ) {
+    throw new Error('STALE_BUILD_ARTIFACT: hashedFiles list does not match current build artifacts');
+  }
+  if (currentDigest.buildArtifactSha256 !== validated.buildArtifactSha256) {
+    throw new Error('STALE_BUILD_ARTIFACT: build artifact digest mismatch');
+  }
+
+  return {
+    schemaVersion: 1,
+    appReleaseVersion: validated.appReleaseVersion,
+    gitRevision: validated.gitRevision,
+    nextBuildId: validated.nextBuildId,
+    buildArtifactSha256: validated.buildArtifactSha256,
+    hashedFiles: currentDigest.hashedFiles,
+    builtAtUtc: typeof parsed.builtAtUtc === 'string' ? parsed.builtAtUtc : null,
+  };
+}
 export const BACKUP_GATE_LOCK_NS = 919001;
 export const BACKUP_GATE_LOCK_KEY = 1;
 export const BACKUP_RUN_LOCK_NS = 919002;
@@ -211,12 +483,13 @@ export function computeRecoveryTimings({
   incidentAt,
   hostReadyAt,
   restoreStartedAt,
+  stage1CompletedAt,
   recoveryCompletedAt,
   requireMeasuredTimings = false,
 } = {}) {
-  const parseOpt = (val, label) => {
+  const parseOpt = (val, label, { optionalEvenWhenRequired = false } = {}) => {
     if (val === undefined || val === null || val === '') {
-      if (requireMeasuredTimings) {
+      if (requireMeasuredTimings && !optionalEvenWhenRequired) {
         throw new Error(`MISSING_RECOVERY_TIMESTAMP: ${label} is required`);
       }
       return null;
@@ -228,6 +501,7 @@ export function computeRecoveryTimings({
   const incident = parseOpt(incidentAt, 'incidentAt');
   const hostReady = parseOpt(hostReadyAt, 'hostReadyAt');
   const restoreStart = parseOpt(restoreStartedAt, 'restoreStartedAt');
+  const stage1Done = parseOpt(stage1CompletedAt, 'stage1CompletedAt', { optionalEvenWhenRequired: true });
   const recoveryDone = parseOpt(recoveryCompletedAt, 'recoveryCompletedAt');
 
   if (incident && snapshot && incident.getTime() < snapshot.getTime()) {
@@ -235,6 +509,12 @@ export function computeRecoveryTimings({
   }
   if (restoreStart && hostReady && restoreStart.getTime() < hostReady.getTime()) {
     throw new Error('REVERSED_RECOVERY_TIMESTAMP: restoreStartedAt precedes hostReadyAt');
+  }
+  if (stage1Done && restoreStart && stage1Done.getTime() < restoreStart.getTime()) {
+    throw new Error('REVERSED_RECOVERY_TIMESTAMP: stage1CompletedAt precedes restoreStartedAt');
+  }
+  if (recoveryDone && stage1Done && recoveryDone.getTime() < stage1Done.getTime()) {
+    throw new Error('REVERSED_RECOVERY_TIMESTAMP: recoveryCompletedAt precedes stage1CompletedAt');
   }
   if (recoveryDone && restoreStart && recoveryDone.getTime() < restoreStart.getTime()) {
     throw new Error('REVERSED_RECOVERY_TIMESTAMP: recoveryCompletedAt precedes restoreStartedAt');
@@ -251,7 +531,13 @@ export function computeRecoveryTimings({
   const rtoDurationSeconds = rtoDurationMs !== null ? Math.ceil(rtoDurationMs / 1000) : null;
   const rtoTargetMet = rtoDurationMs !== null ? rtoDurationMs <= RTO_TARGET_MS : null;
 
-  const scriptDurationMs = recoveryDone && restoreStart ? recoveryDone.getTime() - restoreStart.getTime() : null;
+  const totalRecoveryElapsedMs =
+    recoveryDone && restoreStart ? recoveryDone.getTime() - restoreStart.getTime() : null;
+  const totalRecoveryElapsedSeconds =
+    totalRecoveryElapsedMs !== null ? Math.ceil(totalRecoveryElapsedMs / 1000) : null;
+
+  const scriptDurationMs =
+    stage1Done && restoreStart ? stage1Done.getTime() - restoreStart.getTime() : totalRecoveryElapsedMs;
   const scriptDurationSeconds = scriptDurationMs !== null ? Math.ceil(scriptDurationMs / 1000) : null;
 
   return {
@@ -259,11 +545,13 @@ export function computeRecoveryTimings({
     incidentAt: incident ? incident.toISOString() : null,
     hostReadyAt: hostReady ? hostReady.toISOString() : null,
     restoreStartedAt: restoreStart ? restoreStart.toISOString() : null,
+    stage1CompletedAt: stage1Done ? stage1Done.toISOString() : null,
     recoveryCompletedAt: recoveryDone ? recoveryDone.toISOString() : null,
     snapshotConsistentAtDate: snapshot,
     incidentAtDate: incident,
     hostReadyAtDate: hostReady,
     restoreStartedAtDate: restoreStart,
+    stage1CompletedAtDate: stage1Done,
     recoveryCompletedAtDate: recoveryDone,
     rpoGapMs,
     rpoGapSeconds,
@@ -273,6 +561,8 @@ export function computeRecoveryTimings({
     rtoDurationSeconds,
     rtoTargetSeconds: Math.floor(RTO_TARGET_MS / 1000),
     rtoTargetMet,
+    totalRecoveryElapsedMs,
+    totalRecoveryElapsedSeconds,
     scriptDurationMs,
     scriptDurationSeconds,
   };
@@ -320,14 +610,28 @@ export function resolveBackupSetIdentity({
   hostId,
   backupSetId,
 } = {}) {
-  const hasExplicitComponents =
-    officeId !== undefined || environment !== undefined || setName !== undefined;
-  const rawExplicitSetId =
-    backupSetId !== undefined
-      ? String(backupSetId).trim()
-      : !hasExplicitComponents && process.env.BACKUP_SET_ID
-        ? String(process.env.BACKUP_SET_ID).trim()
-        : undefined;
+  const hasExplicitSetIdArg = backupSetId !== undefined;
+  const hasExplicitOfficeArg = officeId !== undefined;
+  const hasExplicitEnvArg = environment !== undefined;
+  const hasExplicitSetNameArg = setName !== undefined;
+  const hasExplicitComponents = hasExplicitOfficeArg || hasExplicitEnvArg || hasExplicitSetNameArg;
+
+  if (hasExplicitOfficeArg && !BACKUP_SET_COMPONENT_RE.test(String(officeId ?? '').trim())) {
+    throw new Error(`INVALID_BACKUP_OFFICE_ID: "${String(officeId ?? '').trim()}"`);
+  }
+  if (hasExplicitEnvArg && !BACKUP_SET_COMPONENT_RE.test(String(environment ?? '').trim())) {
+    throw new Error(`INVALID_BACKUP_ENV: "${String(environment ?? '').trim()}"`);
+  }
+  if (hasExplicitSetNameArg && !BACKUP_SET_COMPONENT_RE.test(String(setName ?? '').trim())) {
+    throw new Error(`INVALID_BACKUP_SET_NAME: "${String(setName ?? '').trim()}"`);
+  }
+
+  const envSetId = process.env.BACKUP_SET_ID !== undefined ? String(process.env.BACKUP_SET_ID).trim() : '';
+  const rawExplicitSetId = hasExplicitSetIdArg
+    ? String(backupSetId ?? '').trim()
+    : !hasExplicitComponents && envSetId !== ''
+      ? envSetId
+      : undefined;
 
   let resolvedOfficeId;
   let resolvedEnvironment;
@@ -343,6 +647,22 @@ export function resolveBackupSetIdentity({
     resolvedEnvironment = parts[1];
     resolvedSetName = parts[2];
     resolvedBackupSetId = rawExplicitSetId;
+
+    if (hasExplicitOfficeArg && String(officeId).trim() !== resolvedOfficeId) {
+      throw new Error(
+        `CONFLICTING_BACKUP_SET_IDENTITY: officeId "${String(officeId).trim()}" disagrees with backupSetId "${resolvedBackupSetId}"`
+      );
+    }
+    if (hasExplicitEnvArg && String(environment).trim() !== resolvedEnvironment) {
+      throw new Error(
+        `CONFLICTING_BACKUP_SET_IDENTITY: environment "${String(environment).trim()}" disagrees with backupSetId "${resolvedBackupSetId}"`
+      );
+    }
+    if (hasExplicitSetNameArg && String(setName).trim() !== resolvedSetName) {
+      throw new Error(
+        `CONFLICTING_BACKUP_SET_IDENTITY: setName "${String(setName).trim()}" disagrees with backupSetId "${resolvedBackupSetId}"`
+      );
+    }
   } else {
     resolvedOfficeId = String(officeId ?? process.env.BACKUP_OFFICE_ID ?? 'lawoffice-default').trim();
     resolvedEnvironment = String(environment ?? process.env.BACKUP_ENV ?? 'prod').trim();
@@ -359,12 +679,17 @@ export function resolveBackupSetIdentity({
     resolvedBackupSetId = `${resolvedOfficeId}:${resolvedEnvironment}:${resolvedSetName}`;
   }
 
+  const defaultHostId = resolvedOfficeId.toLowerCase().startsWith('lawoffice-')
+    ? `${resolvedOfficeId}-${resolvedEnvironment}`
+    : `lawoffice-${resolvedOfficeId}-${resolvedEnvironment}`;
+
+  const envHostId = process.env.BACKUP_HOST_ID !== undefined ? String(process.env.BACKUP_HOST_ID).trim() : '';
   const rawHostId =
     hostId !== undefined
-      ? String(hostId).trim()
-      : process.env.BACKUP_HOST_ID
-        ? String(process.env.BACKUP_HOST_ID).trim()
-        : `lawoffice-${resolvedOfficeId}-${resolvedEnvironment}`;
+      ? String(hostId ?? '').trim()
+      : envHostId !== ''
+        ? envHostId
+        : defaultHostId;
   if (!BACKUP_HOST_ID_RE.test(rawHostId)) {
     throw new Error(`INVALID_BACKUP_HOST_ID: "${rawHostId}"`);
   }
@@ -447,6 +772,7 @@ export function validateRegularFileNoSymlink(rootDir, relKey) {
 
 export function buildAndVerifyManifest({ backupId, dbEntries, storageReadyRoot, requiredKeyIds = [], meta = {} }) {
   const cleanBackupId = sanitizeBackupId(backupId);
+  const releaseIdentity = validateReleaseIdentity(meta);
   if (!Array.isArray(dbEntries)) {
     throw new Error('INVALID_MANIFEST_INPUT: dbEntries must be an array');
   }
@@ -514,8 +840,12 @@ export function buildAndVerifyManifest({ backupId, dbEntries, storageReadyRoot, 
     ...(meta.backupHostId ? { backupHostId: meta.backupHostId } : {}),
     generatedAtUtc: new Date().toISOString(),
     snapshotConsistentAt: meta.snapshotConsistentAt ?? new Date().toISOString(),
-    appReleaseVersion: meta.appReleaseVersion ?? null,
-    gitRevision: meta.gitRevision ?? null,
+    appReleaseVersion: releaseIdentity.appReleaseVersion,
+    gitRevision: releaseIdentity.gitRevision,
+    ...(releaseIdentity.nextBuildId !== null ? { nextBuildId: releaseIdentity.nextBuildId } : {}),
+    ...(releaseIdentity.buildArtifactSha256 !== null
+      ? { buildArtifactSha256: releaseIdentity.buildArtifactSha256 }
+      : {}),
     schemaMigrationCount: meta.schemaMigrationCount ?? null,
     latestMigrationName: meta.latestMigrationName ?? null,
     tableCounts: meta.tableCounts ?? {},
@@ -527,11 +857,29 @@ export function buildAndVerifyManifest({ backupId, dbEntries, storageReadyRoot, 
   };
 }
 
-export function validateManifestObject(manifest) {
+export function validateManifestObject(manifest, { allowLegacyMissingReleaseMetadata = false } = {}) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || manifest.schemaVersion !== 1) {
     throw new Error('INVALID_MANIFEST: schemaVersion must be 1');
   }
   sanitizeBackupId(manifest.backupId);
+
+  if (
+    allowLegacyMissingReleaseMetadata === true &&
+    manifest.appReleaseVersion === null &&
+    manifest.gitRevision === null
+  ) {
+    validateOptionalBuildFields({
+      nextBuildId: manifest.nextBuildId,
+      buildArtifactSha256: manifest.buildArtifactSha256,
+    });
+  } else {
+    validateReleaseIdentity({
+      appReleaseVersion: manifest.appReleaseVersion,
+      gitRevision: manifest.gitRevision,
+      nextBuildId: manifest.nextBuildId,
+      buildArtifactSha256: manifest.buildArtifactSha256,
+    });
+  }
 
   if (!manifest.dump || typeof manifest.dump !== 'object' || Array.isArray(manifest.dump)) {
     throw new Error('INVALID_MANIFEST: dump metadata object is required');

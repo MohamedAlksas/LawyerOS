@@ -46,6 +46,16 @@ export const REVIEWED_FORWARD_SAFE_MIGRATIONS = Object.freeze({
     ]),
     allowedTypes: Object.freeze([]),
   }),
+  '20261222000000_t19_restore_stage_metrics': Object.freeze({
+    name: '20261222000000_t19_restore_stage_metrics',
+    path: 'prisma/migrations/20261222000000_t19_restore_stage_metrics/migration.sql',
+    sha256: '6f941926b28413c984a83417ecd10e739ba63dff3c4be13872b13c4fad4e75b1',
+    gitBlobSha: '76ef741b87bf199f8cd2d3d0401f0d104ad22625',
+    allowedTables: Object.freeze([
+      'restore_drill_stage_timing',
+    ]),
+    allowedTypes: Object.freeze([]),
+  }),
 });
 
 const HEX_40_RE = /^[0-9a-f]{40}$/;

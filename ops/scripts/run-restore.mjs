@@ -10,6 +10,7 @@ import {
   assertNoSecretCliFlags,
   assertSafeRestoreDestination,
   computeRecoveryTimings,
+  isRestoreModeValue,
   parseCliFlags,
   readSecretEnvOrFile,
   REQUIRED_MANIFEST_TABLES,
@@ -28,11 +29,76 @@ const { Client } = pg;
 const ACTIVE_BACKUP_STATUSES = ['RUNNING', 'DRAINING', 'SNAPSHOTTING', 'PINNED', 'UPLOADING', 'VERIFYING'];
 const NON_NEGATIVE_INT_STRING_RE = /^(?:0|[1-9][0-9]*)$/;
 
-function isRestoreModeEnv() {
-  const raw = process.env.RESTORE_MODE;
-  if (!raw) return false;
-  const norm = raw.trim().toLowerCase();
-  return norm !== '' && norm !== 'false' && norm !== '0';
+function validateObservedReleaseIdentity(observed, stageTimingRow, allowLegacyReleaseCertification) {
+  if (stageTimingRow?.legacy_release_metadata_waived === true) {
+    if (allowLegacyReleaseCertification !== true) {
+      throw new Error(
+        'LEGACY_RELEASE_METADATA_CANNOT_CERTIFY_MATCH: legacy snapshot without release metadata cannot be certified as release-matched'
+      );
+    }
+    return {
+      appReleaseVersion: null,
+      gitRevision: null,
+      nextBuildId: null,
+      buildArtifactSha256: null,
+      legacyReleaseMetadataWaived: true,
+    };
+  }
+  if (
+    !stageTimingRow ||
+    !stageTimingRow.manifest_app_release_version ||
+    !stageTimingRow.manifest_git_revision
+  ) {
+    throw new Error(
+      'MISSING_RELEASE_IDENTITY: restore drill is missing persisted manifest release identity'
+    );
+  }
+  const rel = observed?.releaseIdentityVerified;
+  if (!rel || typeof rel !== 'object' || Array.isArray(rel)) {
+    throw new Error(
+      'MISSING_RELEASE_IDENTITY: observedVerification.releaseIdentityVerified proof object is required'
+    );
+  }
+  if (rel.buildVerified !== true) {
+    throw new Error(
+      'STALE_BUILD_ARTIFACT: observedVerification.releaseIdentityVerified.buildVerified must be true'
+    );
+  }
+  if (rel.observedAppReleaseVersion !== stageTimingRow.manifest_app_release_version) {
+    throw new Error(
+      'RELEASE_IDENTITY_MISMATCH: observedAppReleaseVersion does not match manifest release version'
+    );
+  }
+  if (rel.observedGitRevision !== stageTimingRow.manifest_git_revision) {
+    throw new Error(
+      'RELEASE_IDENTITY_MISMATCH: observedGitRevision does not match manifest git revision'
+    );
+  }
+  if (
+    stageTimingRow.manifest_next_build_id !== null &&
+    stageTimingRow.manifest_next_build_id !== undefined &&
+    rel.observedNextBuildId !== stageTimingRow.manifest_next_build_id
+  ) {
+    throw new Error(
+      'RELEASE_IDENTITY_MISMATCH: observedNextBuildId does not match manifest nextBuildId'
+    );
+  }
+  if (
+    stageTimingRow.manifest_build_artifact_sha256 !== null &&
+    stageTimingRow.manifest_build_artifact_sha256 !== undefined &&
+    rel.observedBuildArtifactSha256 !== stageTimingRow.manifest_build_artifact_sha256
+  ) {
+    throw new Error(
+      'STALE_BUILD_ARTIFACT: observedBuildArtifactSha256 does not match manifest buildArtifactSha256'
+    );
+  }
+  return {
+    appReleaseVersion: stageTimingRow.manifest_app_release_version,
+    gitRevision: stageTimingRow.manifest_git_revision,
+    nextBuildId: stageTimingRow.manifest_next_build_id ?? null,
+    buildArtifactSha256: stageTimingRow.manifest_build_artifact_sha256 ?? null,
+    legacyReleaseMetadataWaived: false,
+  };
 }
 
 function parseKeyBuffer(rawKey) {
@@ -163,7 +229,7 @@ function validateObservedVerificationProof(observed, expectedIdentityCount, expe
 }
 
 export async function runCleanRestore(opts) {
-  if (!isRestoreModeEnv()) {
+  if (!isRestoreModeValue(process.env.RESTORE_MODE)) {
     throw new Error('RESTORE_MODE_REQUIRED: RESTORE_MODE=true must be explicitly set before running restore');
   }
   const targetDbUrl = opts.targetDbUrl;
@@ -269,7 +335,11 @@ export async function runCleanRestore(opts) {
     // 2. Validate manifest, dump checksum, EVERY file on disk, and key escrow BEFORE touching target DB/storage
     const manifestPath = validateRegularFileNoSymlink(bundleDir, 'manifest.json');
     manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    validateManifestObject(manifest);
+    validateManifestObject(manifest, {
+      allowLegacyMissingReleaseMetadata: opts.allowLegacyMissingReleaseMetadata === true,
+    });
+    const legacyReleaseMetadataWaived =
+      manifest.appReleaseVersion === null && manifest.gitRevision === null;
     assertBundleRootEntries(bundleDir, manifest.dump.file);
 
     // Re-validate timings against manifest.snapshotConsistentAt before restoring anything
@@ -594,9 +664,8 @@ export async function runCleanRestore(opts) {
 
       // 6. Stage 1 record ONLY: status remains 'STARTED' until certifyRestoredEnvironment verifies observed runtime proof!
       const stage1CompletedAt = new Date();
-      const scriptDurationSeconds = Math.ceil(
-        Math.max(0, stage1CompletedAt.getTime() - restoreStartedAt.getTime()) / 1000
-      );
+      const scriptDurationMs = Math.max(0, stage1CompletedAt.getTime() - restoreStartedAt.getTime());
+      const scriptDurationSeconds = Math.ceil(scriptDurationMs / 1000);
 
       await client.query('BEGIN');
       try {
@@ -645,6 +714,33 @@ export async function runCleanRestore(opts) {
            )`,
           [crypto.randomUUID(), drillId, scriptDurationSeconds, restoreStartedAt]
         );
+        await client.query(
+          `INSERT INTO "restore_drill_stage_timing" (
+             "id", "drill_id", "stage1_completed_at",
+             "script_duration_ms", "script_duration_seconds",
+             "manifest_app_release_version", "manifest_git_revision",
+             "manifest_next_build_id", "manifest_build_artifact_sha256",
+             "legacy_release_metadata_waived", "created_at"
+           ) VALUES (
+             $1, $2, $3,
+             $4, $5,
+             $6, $7,
+             $8, $9,
+             $10, CURRENT_TIMESTAMP
+           )`,
+          [
+            crypto.randomUUID(),
+            drillId,
+            stage1CompletedAt,
+            scriptDurationMs,
+            scriptDurationSeconds,
+            manifest.appReleaseVersion ?? null,
+            manifest.gitRevision ?? null,
+            manifest.nextBuildId ?? null,
+            manifest.buildArtifactSha256 ?? null,
+            legacyReleaseMetadataWaived,
+          ]
+        );
         await client.query('COMMIT');
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
@@ -662,7 +758,13 @@ export async function runCleanRestore(opts) {
         hostReadyAt: validatedTimings.hostReadyAt,
         restoreStartedAt: restoreStartedAt.toISOString(),
         stage1CompletedAt: stage1CompletedAt.toISOString(),
+        scriptDurationMs,
         scriptDurationSeconds,
+        appReleaseVersion: manifest.appReleaseVersion ?? null,
+        gitRevision: manifest.gitRevision ?? null,
+        nextBuildId: manifest.nextBuildId ?? null,
+        buildArtifactSha256: manifest.buildArtifactSha256 ?? null,
+        legacyReleaseMetadataWaived,
         rpoTargetSeconds: validatedTimings.rpoTargetSeconds,
         rtoTargetSeconds: validatedTimings.rtoTargetSeconds,
         verifiedCounts,
@@ -743,8 +845,9 @@ export async function certifyRestoredEnvironment({
   hostReadyAt,
   restoreStartedAt,
   recoveryCompletedAt,
+  allowLegacyReleaseCertification = false,
 }) {
-  if (!isRestoreModeEnv()) {
+  if (!isRestoreModeValue(process.env.RESTORE_MODE)) {
     throw new Error('RESTORE_MODE_REQUIRED: RESTORE_MODE=true must be enabled during restore certification');
   }
   if (!drillId || typeof drillId !== 'string' || !drillId.trim()) {
@@ -770,6 +873,45 @@ export async function certifyRestoredEnvironment({
       throw new Error(`RESTORE_DRILL_INVALID_STATE: expected STARTED, got ${row.status}`);
     }
 
+    const stageTimingRes = await client.query(
+      `SELECT "stage1_completed_at", "script_duration_ms", "script_duration_seconds",
+              "manifest_app_release_version", "manifest_git_revision",
+              "manifest_next_build_id", "manifest_build_artifact_sha256",
+              "legacy_release_metadata_waived"
+       FROM "restore_drill_stage_timing"
+       WHERE "drill_id" = $1`,
+      [drillId]
+    );
+    const stageTimingRow = stageTimingRes.rows[0] ?? null;
+
+    let legacyEvidenceSeconds = null;
+    if (!stageTimingRow) {
+      const legacyEvRes = await client.query(
+        `SELECT "script_duration_seconds" FROM "restore_drill_evidence" WHERE "drill_id" = $1`,
+        [drillId]
+      );
+      if (
+        legacyEvRes.rowCount === 1 &&
+        legacyEvRes.rows[0]?.script_duration_seconds !== null &&
+        legacyEvRes.rows[0]?.script_duration_seconds !== undefined
+      ) {
+        legacyEvidenceSeconds = Number(legacyEvRes.rows[0].script_duration_seconds);
+      }
+    } else {
+      const persistedMs = Number(stageTimingRow.script_duration_ms);
+      const persistedSeconds = Number(stageTimingRow.script_duration_seconds);
+      if (
+        !Number.isInteger(persistedMs) ||
+        persistedMs < 0 ||
+        !Number.isInteger(persistedSeconds) ||
+        persistedSeconds !== Math.ceil(persistedMs / 1000)
+      ) {
+        throw new Error(
+          `INVALID_STAGE_TIMING_INVARIANT: script_duration_seconds (${persistedSeconds}) !== ceil(script_duration_ms (${persistedMs}) / 1000)`
+        );
+      }
+    }
+
     const idsRes = await client.query(
       `SELECT COUNT(*)::bigint AS cnt FROM "party_identity"`
     );
@@ -780,15 +922,25 @@ export async function certifyRestoredEnvironment({
     const expectedKeyIds = keyIdsRes.rows.map((r) => r.key_id).filter(Boolean);
 
     validateObservedVerificationProof(observedVerification, expectedIdentityCount, expectedKeyIds);
+    const verifiedRelease = validateObservedReleaseIdentity(
+      observedVerification,
+      stageTimingRow,
+      allowLegacyReleaseCertification
+    );
 
     const timings = computeRecoveryTimings({
       snapshotConsistentAt: snapshotConsistentAt ?? row.snapshot_consistent_at,
       incidentAt: incidentAt ?? row.incident_at,
       hostReadyAt: hostReadyAt ?? row.host_ready_at,
       restoreStartedAt: restoreStartedAt ?? row.restore_started_at,
+      stage1CompletedAt: stageTimingRow?.stage1_completed_at ?? null,
       recoveryCompletedAt: recoveryCompletedAt ?? new Date(),
       requireMeasuredTimings: true,
     });
+
+    const evidenceScriptDurationSeconds = stageTimingRow
+      ? Number(stageTimingRow.script_duration_seconds)
+      : legacyEvidenceSeconds;
 
     await client.query('BEGIN');
     try {
@@ -823,7 +975,7 @@ export async function certifyRestoredEnvironment({
         throw new Error('RESTORE_DRILL_INVALID_STATE: drill record changed during certification');
       }
 
-      const evidenceRes = await client.query(
+      await client.query(
         `INSERT INTO "restore_drill_evidence" (
            "id", "drill_id", "script_duration_seconds",
            "rpo_target_met", "rto_target_met",
@@ -846,20 +998,27 @@ export async function certifyRestoredEnvironment({
            "old_session_rejected_verified" = true,
            "pdf_and_finance_verified" = true,
            "event_timestamp" = EXCLUDED."event_timestamp",
-           "updated_at" = CURRENT_TIMESTAMP
-         RETURNING "script_duration_seconds"`,
+           "updated_at" = CURRENT_TIMESTAMP`,
         [
           crypto.randomUUID(),
           drillId,
-          timings.scriptDurationSeconds,
+          evidenceScriptDurationSeconds,
           timings.rpoTargetMet,
           timings.rtoTargetMet,
           timings.recoveryCompletedAtDate,
         ]
       );
-      const persistedScriptDurationSeconds =
-        evidenceRes.rows[0]?.script_duration_seconds ?? timings.scriptDurationSeconds;
       await client.query('COMMIT');
+
+      const responseStage1CompletedAt = stageTimingRow
+        ? new Date(stageTimingRow.stage1_completed_at).toISOString()
+        : null;
+      const responseScriptDurationMs = stageTimingRow
+        ? Number(stageTimingRow.script_duration_ms)
+        : null;
+      const responseScriptDurationSeconds = stageTimingRow
+        ? Number(stageTimingRow.script_duration_seconds)
+        : legacyEvidenceSeconds;
 
       return {
         ok: true,
@@ -871,6 +1030,7 @@ export async function certifyRestoredEnvironment({
         incidentAt: timings.incidentAt,
         hostReadyAt: timings.hostReadyAt,
         restoreStartedAt: timings.restoreStartedAt,
+        stage1CompletedAt: responseStage1CompletedAt,
         recoveryCompletedAt: timings.recoveryCompletedAt,
         rpoGapMs: timings.rpoGapMs,
         rpoGapSeconds: timings.rpoGapSeconds,
@@ -880,8 +1040,15 @@ export async function certifyRestoredEnvironment({
         rtoDurationSeconds: timings.rtoDurationSeconds,
         rtoTargetSeconds: timings.rtoTargetSeconds,
         rtoTargetMet: timings.rtoTargetMet,
-        scriptDurationMs: timings.scriptDurationMs,
-        scriptDurationSeconds: persistedScriptDurationSeconds,
+        scriptDurationMs: responseScriptDurationMs,
+        scriptDurationSeconds: responseScriptDurationSeconds,
+        totalRecoveryElapsedMs: timings.totalRecoveryElapsedMs,
+        totalRecoveryElapsedSeconds: timings.totalRecoveryElapsedSeconds,
+        appReleaseVersion: verifiedRelease.appReleaseVersion,
+        gitRevision: verifiedRelease.gitRevision,
+        nextBuildId: verifiedRelease.nextBuildId,
+        buildArtifactSha256: verifiedRelease.buildArtifactSha256,
+        legacyReleaseMetadataWaived: verifiedRelease.legacyReleaseMetadataWaived,
         appLoginVerified: true,
         recoveryCodeVerified: true,
         oldSessionRejectedVerified: true,
@@ -927,6 +1094,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     drillId: flags['drill-id'],
     incidentAt: flags['incident-at'],
     hostReadyAt: flags['host-ready-at'],
+    allowLegacyMissingReleaseMetadata: flags['allow-legacy-missing-release-metadata'] === true,
   })
     .then((res) => process.stdout.write(JSON.stringify(res, null, 2) + '\n'))
     .catch((err) => {

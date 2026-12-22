@@ -13,7 +13,9 @@ import {
   BACKUP_RUN_LOCK_NS,
   buildAndVerifyManifest,
   ensureLocalResticRepoInitializedAsync,
+  isRestoreModeValue,
   parseCliFlags,
+  readBuildReleaseIdentity,
   readSecretEnvOrFile,
   REQUIRED_MANIFEST_TABLES,
   resolveBackupSetIdentity,
@@ -25,18 +27,64 @@ import {
   sha256FileAsync,
   validateManifestObject,
   validateRegularFileNoSymlink,
+  validateReleaseIdentity,
   verifyManifestFilesOnDisk,
   writeBackupStatusMarkerAtomic,
 } from './backup-lib.mjs';
 
 const { Client } = pg;
 const ACTIVE_STATUSES = ['RUNNING', 'DRAINING', 'SNAPSHOTTING', 'PINNED', 'UPLOADING', 'VERIFYING'];
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 
-function isRestoreModeEnv() {
-  const raw = process.env.RESTORE_MODE;
-  if (!raw) return false;
-  const norm = raw.trim().toLowerCase();
-  return norm !== '' && norm !== 'false' && norm !== '0';
+function resolveGateLockTimeoutMs(rawOption, gateTtlMs) {
+  if (rawOption !== undefined) {
+    const num = Number(rawOption);
+    if (!Number.isFinite(num) || !Number.isInteger(num) || num < 100) {
+      throw new Error('INVALID_GATE_LOCK_TIMEOUT_MS: gateLockTimeoutMs must be a finite integer >= 100');
+    }
+    return num;
+  }
+  return Math.min(10_000, Math.max(1_000, Math.floor(gateTtlMs)));
+}
+
+function mapGateLockError(err, lockTimeoutMs) {
+  if (err && typeof err === 'object' && err.code === '55P03') {
+    return new Error(
+      `BACKUP_GATE_LOCK_TIMEOUT: timed out acquiring exclusive gate advisory lock after ${lockTimeoutMs}ms`
+    );
+  }
+  return err;
+}
+
+function resolveBackupReleaseIdentity(opts) {
+  if (opts.appReleaseVersion !== undefined || opts.gitRevision !== undefined) {
+    return validateReleaseIdentity({
+      appReleaseVersion: opts.appReleaseVersion,
+      gitRevision: opts.gitRevision,
+      nextBuildId: opts.nextBuildId,
+      buildArtifactSha256: opts.buildArtifactSha256,
+    });
+  }
+  const appDir = opts.appDir ? path.resolve(opts.appDir) : REPO_ROOT;
+  const identityJsonPath = path.join(appDir, '.next', 'release-identity.json');
+  let identityFileExists = false;
+  try {
+    fs.lstatSync(identityJsonPath);
+    identityFileExists = true;
+  } catch (err) {
+    if (!(err && typeof err === 'object' && err.code === 'ENOENT')) {
+      throw err;
+    }
+  }
+  if (identityFileExists) {
+    return readBuildReleaseIdentity(appDir);
+  }
+  return validateReleaseIdentity({
+    appReleaseVersion: process.env.APP_RELEASE_VERSION,
+    gitRevision: process.env.GIT_REVISION,
+    nextBuildId: opts.nextBuildId ?? process.env.NEXT_BUILD_ID,
+    buildArtifactSha256: opts.buildArtifactSha256 ?? process.env.BUILD_ARTIFACT_SHA256,
+  });
 }
 
 function deriveErrorCode(err) {
@@ -58,10 +106,10 @@ async function queryTableCounts(client) {
   return counts;
 }
 
-async function acquireGate(client, { backupId, ownerToken, ttlMs }) {
+async function acquireGate(client, { backupId, ownerToken, ttlMs, lockTimeoutMs = 5_000 }) {
   await client.query('BEGIN');
   try {
-    await client.query(`SET LOCAL lock_timeout = '5s'`);
+    await client.query(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`);
     await client.query('SELECT pg_advisory_xact_lock($1, $2)', [BACKUP_GATE_LOCK_NS, BACKUP_GATE_LOCK_KEY]);
     const res = await client.query(
       `INSERT INTO "system_maintenance_gate" (
@@ -72,20 +120,20 @@ async function acquireGate(client, { backupId, ownerToken, ttlMs }) {
          'BACKUP_WINDOW',
          $1,
          $2,
-         CURRENT_TIMESTAMP,
-         CURRENT_TIMESTAMP + ($3::double precision * interval '1 millisecond'),
-         CURRENT_TIMESTAMP
+         clock_timestamp(),
+         clock_timestamp() + ($3::double precision * interval '1 millisecond'),
+         clock_timestamp()
        )
        ON CONFLICT ("id") DO UPDATE SET
          "active" = true,
          "reason_code" = EXCLUDED."reason_code",
          "owner_backup_id" = EXCLUDED."owner_backup_id",
          "owner_token" = EXCLUDED."owner_token",
-         "locked_at" = CURRENT_TIMESTAMP,
-         "expires_at" = CURRENT_TIMESTAMP + ($3::double precision * interval '1 millisecond'),
-         "updated_at" = CURRENT_TIMESTAMP
+         "locked_at" = clock_timestamp(),
+         "expires_at" = clock_timestamp() + ($3::double precision * interval '1 millisecond'),
+         "updated_at" = clock_timestamp()
        WHERE "system_maintenance_gate"."active" = false
-         OR ("system_maintenance_gate"."expires_at" IS NOT NULL AND "system_maintenance_gate"."expires_at" <= CURRENT_TIMESTAMP)
+         OR ("system_maintenance_gate"."expires_at" IS NOT NULL AND "system_maintenance_gate"."expires_at" <= clock_timestamp())
          OR ("system_maintenance_gate"."owner_backup_id" = $1 AND "system_maintenance_gate"."owner_token" = $2)
        RETURNING "active", "locked_at"`,
       [backupId, ownerToken, ttlMs]
@@ -98,23 +146,32 @@ async function acquireGate(client, { backupId, ownerToken, ttlMs }) {
     return { acquired: false, openedAt: null };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
-    throw err;
+    throw mapGateLockError(err, lockTimeoutMs);
   }
 }
 
-async function releaseGateFenced(client, { backupId, ownerToken }) {
-  const res = await client.query(
-    `UPDATE "system_maintenance_gate"
-     SET "active" = false, "reason_code" = NULL, "owner_backup_id" = NULL,
-         "owner_token" = NULL, "locked_at" = NULL, "expires_at" = NULL, "updated_at" = CURRENT_TIMESTAMP
-     WHERE "id" = 'backup-write-gate'
-       AND "owner_backup_id" = $1
-       AND "owner_token" = $2
-     RETURNING "updated_at"`,
-    [backupId, ownerToken]
-  );
-  const closedAt = res.rows[0]?.updated_at instanceof Date ? res.rows[0].updated_at : new Date();
-  return { released: res.rowCount === 1, closedAt };
+async function releaseGateFenced(client, { backupId, ownerToken, lockTimeoutMs = 5_000 }) {
+  await client.query('BEGIN');
+  try {
+    await client.query(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`);
+    await client.query('SELECT pg_advisory_xact_lock($1, $2)', [BACKUP_GATE_LOCK_NS, BACKUP_GATE_LOCK_KEY]);
+    const res = await client.query(
+      `UPDATE "system_maintenance_gate"
+       SET "active" = false, "reason_code" = NULL, "owner_backup_id" = NULL,
+           "owner_token" = NULL, "locked_at" = NULL, "expires_at" = NULL, "updated_at" = clock_timestamp()
+       WHERE "id" = 'backup-write-gate'
+         AND "owner_backup_id" = $1
+         AND "owner_token" = $2
+       RETURNING "updated_at"`,
+      [backupId, ownerToken]
+    );
+    await client.query('COMMIT');
+    const closedAt = res.rows[0]?.updated_at instanceof Date ? res.rows[0].updated_at : new Date();
+    return { released: res.rowCount === 1, closedAt };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw mapGateLockError(err, lockTimeoutMs);
+  }
 }
 
 async function assertGateStillOwned(client, { backupId, ownerToken, ownershipLostError }) {
@@ -125,7 +182,7 @@ async function assertGateStillOwned(client, { backupId, ownerToken, ownershipLos
        AND "active" = true
        AND "owner_backup_id" = $1
        AND "owner_token" = $2
-       AND "expires_at" > CURRENT_TIMESTAMP`,
+       AND "expires_at" > clock_timestamp()`,
     [backupId, ownerToken]
   );
   if (res.rowCount !== 1) {
@@ -175,7 +232,7 @@ async function drainInFlight(client, { drainTimeoutMs, pollIntervalMs = 100 }) {
 }
 
 export async function runCoordinatedBackup(opts) {
-  if (isRestoreModeEnv()) {
+  if (isRestoreModeValue(process.env.RESTORE_MODE)) {
     throw new Error('RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is enabled');
   }
   const databaseUrl = opts.databaseUrl;
@@ -197,6 +254,7 @@ export async function runCoordinatedBackup(opts) {
     throw new Error('INVALID_GATE_TTL_MS: gateTtlMs must be a positive finite number');
   }
   const gateTtlMs = Math.max(1, rawGateTtlMs);
+  const gateLockTimeoutMs = resolveGateLockTimeoutMs(opts.gateLockTimeoutMs, gateTtlMs);
   const verifyReadData = opts.verifyReadData !== false;
   const identity = resolveBackupSetIdentity({
     officeId: opts.officeId,
@@ -210,8 +268,9 @@ export async function runCoordinatedBackup(opts) {
       `bkp-${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')}-${crypto.randomBytes(4).toString('hex')}`
   );
   const ownerToken = crypto.randomBytes(24).toString('hex');
-  const appReleaseVersion = opts.appReleaseVersion ?? process.env.APP_RELEASE_VERSION ?? null;
-  const gitRevision = opts.gitRevision ?? process.env.GIT_REVISION ?? null;
+  // Resolve & strictly validate release identity BEFORE acquiring locks or touching DB
+  const releaseIdentity = resolveBackupReleaseIdentity(opts);
+  const { appReleaseVersion, gitRevision, nextBuildId, buildArtifactSha256 } = releaseIdentity;
   const canRenewGate = opts.disableGateRenewal !== true && gateTtlMs >= 500;
   const heartbeatIntervalMs = Math.max(
     50,
@@ -260,13 +319,14 @@ export async function runCoordinatedBackup(opts) {
       if (!gateClosed && gateRenewalEnabled && !gateReleasing && canRenewGate) {
         const renewRes = await heartbeatClient.query(
           `UPDATE "system_maintenance_gate"
-           SET "expires_at" = CURRENT_TIMESTAMP + ($3::double precision * interval '1 millisecond'),
-               "updated_at" = CURRENT_TIMESTAMP
+           SET "expires_at" = clock_timestamp() + ($3::double precision * interval '1 millisecond'),
+               "updated_at" = clock_timestamp()
            WHERE "id" = 'backup-write-gate'
              AND "active" = true
              AND "owner_backup_id" = $1
              AND "owner_token" = $2
-             AND "expires_at" > CURRENT_TIMESTAMP
+             AND "expires_at" IS NOT NULL
+             AND "expires_at" > clock_timestamp()
            RETURNING "id"`,
           [backupId, ownerToken, gateTtlMs]
         );
@@ -281,7 +341,7 @@ export async function runCoordinatedBackup(opts) {
       if (runCreated && !succeeded) {
         const hbRes = await heartbeatClient.query(
           `UPDATE "backup_run"
-           SET "updated_at" = CURRENT_TIMESTAMP
+           SET "updated_at" = clock_timestamp()
            WHERE "backup_id" = $1
              AND "owner_token" = $2
              AND "status"::text = ANY($3::text[])
@@ -389,7 +449,12 @@ export async function runCoordinatedBackup(opts) {
     await startHeartbeat();
 
     // 2. Acquire cross-process write gate (serialized by advisory xact lock)
-    const gateRes = await acquireGate(client, { backupId, ownerToken, ttlMs: gateTtlMs });
+    const gateRes = await acquireGate(client, {
+      backupId,
+      ownerToken,
+      ttlMs: gateTtlMs,
+      lockTimeoutMs: gateLockTimeoutMs,
+    });
     if (!gateRes.acquired) {
       throw new Error('BACKUP_GATE_BUSY: maintenance write gate is already held');
     }
@@ -530,6 +595,8 @@ export async function runCoordinatedBackup(opts) {
         snapshotConsistentAt: snapshotConsistentAt.toISOString(),
         appReleaseVersion,
         gitRevision,
+        ...(nextBuildId ? { nextBuildId } : {}),
+        ...(buildArtifactSha256 ? { buildArtifactSha256 } : {}),
         schemaMigrationCount: migrationNames.length,
         latestMigrationName: migrationNames.length > 0 ? migrationNames[migrationNames.length - 1] : null,
         tableCounts,
@@ -549,7 +616,7 @@ export async function runCoordinatedBackup(opts) {
     const manifestSha256 = await sha256FileAsync(manifestPath, abortController.signal);
     checkOwned();
 
-    // 6 & 7. Atomically verify live unexpired gate, pin ALL required versions, transition -> PINNED, and release gate
+    // 6 & 7. Atomically serialize with gate advisory lock, verify live unexpired gate, pin ALL required versions, transition -> PINNED, and release gate
     let releaseClosedAt;
     gateReleasing = true;
     if (inFlightHeartbeat) {
@@ -558,13 +625,17 @@ export async function runCoordinatedBackup(opts) {
     checkOwned();
     await client.query('BEGIN');
     try {
+      await client.query(`SET LOCAL lock_timeout = '${gateLockTimeoutMs}ms'`);
+      // Strict lock order: advisory lock -> system_maintenance_gate -> backup_file_pin -> backup_run
+      await client.query('SELECT pg_advisory_xact_lock($1, $2)', [BACKUP_GATE_LOCK_NS, BACKUP_GATE_LOCK_KEY]);
+
       const gateLockRes = await client.query(
         `SELECT "id" FROM "system_maintenance_gate"
          WHERE "id" = 'backup-write-gate'
            AND "active" = true
            AND "owner_backup_id" = $1
            AND "owner_token" = $2
-           AND "expires_at" > CURRENT_TIMESTAMP
+           AND "expires_at" > clock_timestamp()
          FOR UPDATE`,
         [backupId, ownerToken]
       );
@@ -573,18 +644,16 @@ export async function runCoordinatedBackup(opts) {
       }
 
       if (manifest.files.length > 0) {
-        const now = new Date();
         for (const f of manifest.files) {
           await client.query(
             `INSERT INTO "backup_file_pin" ("id", "backup_id", "document_version_id", "pinned_at", "released_at")
-             VALUES ($1, $2, $3, $4, NULL)
+             VALUES ($1, $2, $3, clock_timestamp(), NULL)
              ON CONFLICT ("backup_id", "document_version_id") DO UPDATE SET
                "pinned_at" = EXCLUDED."pinned_at",
                "released_at" = NULL`,
-            [crypto.randomUUID(), backupId, f.documentVersionId, now]
+            [crypto.randomUUID(), backupId, f.documentVersionId]
           );
         }
-        pinsAcquired = true;
       }
 
       const pinCountRes = await client.query(
@@ -612,7 +681,7 @@ export async function runCoordinatedBackup(opts) {
                "pinned_file_count" = $11,
                "pinned_total_bytes" = $12,
                "required_key_ids" = $13,
-               "updated_at" = CURRENT_TIMESTAMP
+               "updated_at" = clock_timestamp()
            WHERE "backup_id" = $1 AND "owner_token" = $2 AND "status" = 'SNAPSHOTTING'
            RETURNING "id"`,
           [
@@ -636,12 +705,12 @@ export async function runCoordinatedBackup(opts) {
       const relRes = await client.query(
         `UPDATE "system_maintenance_gate"
          SET "active" = false, "reason_code" = NULL, "owner_backup_id" = NULL,
-             "owner_token" = NULL, "locked_at" = NULL, "expires_at" = NULL, "updated_at" = CURRENT_TIMESTAMP
+             "owner_token" = NULL, "locked_at" = NULL, "expires_at" = NULL, "updated_at" = clock_timestamp()
          WHERE "id" = 'backup-write-gate'
            AND "active" = true
            AND "owner_backup_id" = $1
            AND "owner_token" = $2
-           AND "expires_at" > CURRENT_TIMESTAMP
+           AND "expires_at" > clock_timestamp()
          RETURNING "updated_at"`,
         [backupId, ownerToken]
       );
@@ -652,13 +721,19 @@ export async function runCoordinatedBackup(opts) {
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
-      if (!gateClosed) gateReleasing = false;
-      throw err;
+      gateRenewalEnabled = false;
+      throw mapGateLockError(err, gateLockTimeoutMs);
     }
 
+    pinsAcquired = manifest.files.length > 0;
     gateRenewalEnabled = false;
     gateClosed = true;
-    const measuredDowntimeMs = Math.max(0, releaseClosedAt.getTime() - writeGateOpenedAt.getTime());
+    const postCommitRes = await client.query(`SELECT clock_timestamp() AS closed_at`);
+    const postCommitAt =
+      postCommitRes.rows[0]?.closed_at instanceof Date ? postCommitRes.rows[0].closed_at : releaseClosedAt;
+    const effectiveClosedAt =
+      postCommitAt.getTime() > releaseClosedAt.getTime() ? postCommitAt : releaseClosedAt;
+    const measuredDowntimeMs = Math.max(0, effectiveClosedAt.getTime() - writeGateOpenedAt.getTime());
 
     assertRowUpdated(
       await client.query(
@@ -666,10 +741,10 @@ export async function runCoordinatedBackup(opts) {
          SET "status" = 'UPLOADING',
              "write_gate_closed_at" = $3,
              "measured_downtime_ms" = $4,
-             "updated_at" = CURRENT_TIMESTAMP
+             "updated_at" = clock_timestamp()
          WHERE "backup_id" = $1 AND "owner_token" = $2 AND "status" = 'PINNED'
          RETURNING "id"`,
-        [backupId, ownerToken, releaseClosedAt, measuredDowntimeMs]
+        [backupId, ownerToken, effectiveClosedAt, measuredDowntimeMs]
       )
     );
 
@@ -822,6 +897,16 @@ export async function runCoordinatedBackup(opts) {
     }
     const readbackManifest = JSON.parse(fs.readFileSync(readbackManifestPath, 'utf8'));
     validateManifestObject(readbackManifest);
+    if (
+      readbackManifest.appReleaseVersion !== manifest.appReleaseVersion ||
+      readbackManifest.gitRevision !== manifest.gitRevision ||
+      (readbackManifest.nextBuildId ?? null) !== (manifest.nextBuildId ?? null) ||
+      (readbackManifest.buildArtifactSha256 ?? null) !== (manifest.buildArtifactSha256 ?? null)
+    ) {
+      throw new Error(
+        'BACKUP_VERIFY_RELEASE_IDENTITY_MISMATCH: readback manifest release identity does not match original manifest'
+      );
+    }
     assertBundleRootEntries(restoredBundleDir, readbackManifest.dump.file);
 
     const readbackDumpPath = validateRegularFileNoSymlink(restoredBundleDir, 'db.dump');
@@ -907,6 +992,10 @@ export async function runCoordinatedBackup(opts) {
       pinnedFileCount: manifest.files.length,
       pinnedTotalBytes: manifest.totalBytes,
       requiredKeyIds: manifest.requiredKeyIds,
+      appReleaseVersion: manifest.appReleaseVersion,
+      gitRevision: manifest.gitRevision,
+      nextBuildId: manifest.nextBuildId ?? null,
+      buildArtifactSha256: manifest.buildArtifactSha256 ?? null,
       schemaMigrationCount: manifest.schemaMigrationCount,
       latestMigrationName: manifest.latestMigrationName,
       tableCounts,
@@ -918,7 +1007,7 @@ export async function runCoordinatedBackup(opts) {
     const errorCode = sanitizeErrorCode(deriveErrorCode(effectiveErr));
     if (gateAcquired && !gateClosed) {
       try {
-        await releaseGateFenced(client, { backupId, ownerToken });
+        await releaseGateFenced(client, { backupId, ownerToken, lockTimeoutMs: gateLockTimeoutMs });
         gateClosed = true;
       } catch {
         // TTL expiry + reconcile-backups remain the safety net
@@ -987,6 +1076,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     markerPath: flags['marker-path'] ?? process.env.BACKUP_STATUS_MARKER_PATH,
     repositoryTarget: flags.target ?? process.env.BACKUP_REPOSITORY_TARGET ?? 'LOCAL',
     drainTimeoutMs: flags['drain-timeout-ms'] ? Number(flags['drain-timeout-ms']) : undefined,
+    gateLockTimeoutMs: flags['gate-lock-timeout-ms'] ? Number(flags['gate-lock-timeout-ms']) : undefined,
+    appDir: flags['app-dir'],
     verifyReadData: flags['skip-read-data'] !== true,
     officeId: flags['office-id'],
     environment: flags['backup-env'],
