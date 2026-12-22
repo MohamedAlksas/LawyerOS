@@ -22,6 +22,7 @@ services:
       PGPORT: "5432"
       PGDATABASE: ${POSTGRES_DB:-lawoffice_prod}
       PGUSER: ${BACKUP_DB_USER:-lawoffice_owner}
+      RESTORE_MODE: ${RESTORE_MODE:-false}
       TZ: UTC
     volumes:
       - ${BACKUP_STAGE_DIR:-./backup-stage}:/stage
@@ -30,6 +31,14 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
+        norm_restore="$$(printf '%s' "$${RESTORE_MODE:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//')"
+        case "$$norm_restore" in
+          ""|"false"|"0"|"no"|"off") ;;
+          *)
+            printf '%s\n' 'RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is enabled' >&2
+            exit 1
+            ;;
+        esac
         PGPASSWORD="$$(cat /run/secrets/postgres_password)"
         export PGPASSWORD
         exec pg_dump -Fc --no-owner --no-privileges -f /stage/db.dump
@@ -55,13 +64,31 @@ services:
       AWS_ACCESS_KEY_ID: ${R2_WRITE_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${R2_WRITE_SECRET_ACCESS_KEY:-}
       AWS_DEFAULT_REGION: auto
-      BACKUP_HOST_ID: ${BACKUP_HOST_ID:-lawoffice-default-prod}
-      BACKUP_SET_ID: ${BACKUP_SET_ID:-lawoffice-default:prod:primary}
+      RESTORE_MODE: ${RESTORE_MODE:-false}
+      BACKUP_OFFICE_ID: ${BACKUP_OFFICE_ID:-}
+      BACKUP_ENV: ${BACKUP_ENV:-}
+      BACKUP_SET_NAME: ${BACKUP_SET_NAME:-}
+      BACKUP_HOST_ID: ${BACKUP_HOST_ID:-}
+      BACKUP_SET_ID: ${BACKUP_SET_ID:-}
     volumes:
       - ${BACKUP_STAGE_DIR:-./backup-stage}:/backup-bundle:ro
       - ${DOCUMENTS_STORAGE_DIR:-./storage}:/storage:ro
     secrets:
       - restic_password
+    entrypoint:
+      - "/bin/sh"
+      - "-ec"
+      - |
+        norm_restore="$$(printf '%s' "$${RESTORE_MODE:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//')"
+        case "$$norm_restore" in
+          ""|"false"|"0"|"no"|"off") ;;
+          *)
+            printf '%s\n' 'RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is enabled' >&2
+            exit 1
+            ;;
+        esac
+        exec restic "$$@"
+      - "--"
     command: ["snapshots"]
 
   restic-check:
@@ -110,27 +137,115 @@ services:
       AWS_ACCESS_KEY_ID: ${R2_PRUNE_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${R2_PRUNE_SECRET_ACCESS_KEY:-}
       AWS_DEFAULT_REGION: auto
-      BACKUP_HOST_ID: ${BACKUP_HOST_ID:-lawoffice-default-prod}
-      BACKUP_SET_ID: ${BACKUP_SET_ID:-lawoffice-default:prod:primary}
+      RESTORE_MODE: ${RESTORE_MODE:-false}
+      RETENTION_DRY_RUN: ${RETENTION_DRY_RUN:-false}
+      KEEP_DAILY: ${KEEP_DAILY:-14}
+      KEEP_WEEKLY: ${KEEP_WEEKLY:-8}
+      KEEP_MONTHLY: ${KEEP_MONTHLY:-12}
+      BACKUP_OFFICE_ID: ${BACKUP_OFFICE_ID:-}
+      BACKUP_ENV: ${BACKUP_ENV:-}
+      BACKUP_SET_NAME: ${BACKUP_SET_NAME:-}
+      BACKUP_HOST_ID: ${BACKUP_HOST_ID:-}
+      BACKUP_SET_ID: ${BACKUP_SET_ID:-}
     secrets:
       - restic_password
+    entrypoint: ["/bin/sh", "-ec"]
     command:
-      [
-        "forget",
-        "--host",
-        "${BACKUP_HOST_ID:-lawoffice-default-prod}",
-        "--tag",
-        "backup-set:${BACKUP_SET_ID:-lawoffice-default:prod:primary}",
-        "--group-by",
-        "host",
-        "--keep-daily",
-        "14",
-        "--keep-weekly",
-        "8",
-        "--keep-monthly",
-        "12",
-        "--prune",
-      ]
+      - |
+        trim() {
+          printf '%s' "$$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//'
+        }
+        norm_restore="$$(trim "$${RESTORE_MODE:-}" | tr '[:upper:]' '[:lower:]')"
+        case "$$norm_restore" in
+          ""|"false"|"0"|"no"|"off") ;;
+          *)
+            printf '%s\n' 'RESTORE_MODE_ACTIVE: retention/prune is blocked while RESTORE_MODE is enabled' >&2
+            exit 1
+            ;;
+        esac
+        norm_dry="$$(trim "$${RETENTION_DRY_RUN:-false}" | tr '[:upper:]' '[:lower:]')"
+        case "$$norm_dry" in
+          "true"|"1"|"yes") MODE_FLAG="--dry-run" ;;
+          ""|"false"|"0"|"no"|"off") MODE_FLAG="--prune" ;;
+          *)
+            printf '%s\n' "INVALID_RETENTION_DRY_RUN: $$RETENTION_DRY_RUN" >&2
+            exit 1
+            ;;
+        esac
+        KEEP_DAILY_VAL="$$(trim "$${KEEP_DAILY:-14}")"
+        KEEP_WEEKLY_VAL="$$(trim "$${KEEP_WEEKLY:-8}")"
+        KEEP_MONTHLY_VAL="$$(trim "$${KEEP_MONTHLY:-12}")"
+        [ -n "$$KEEP_DAILY_VAL" ] || KEEP_DAILY_VAL="14"
+        [ -n "$$KEEP_WEEKLY_VAL" ] || KEEP_WEEKLY_VAL="8"
+        [ -n "$$KEEP_MONTHLY_VAL" ] || KEEP_MONTHLY_VAL="12"
+        printf '%s' "$$KEEP_DAILY_VAL" | grep -Eq '^[0-9]+$$' || { printf '%s\n' "INVALID_KEEP_DAILY: $$KEEP_DAILY_VAL" >&2; exit 1; }
+        printf '%s' "$$KEEP_WEEKLY_VAL" | grep -Eq '^[0-9]+$$' || { printf '%s\n' "INVALID_KEEP_WEEKLY: $$KEEP_WEEKLY_VAL" >&2; exit 1; }
+        printf '%s' "$$KEEP_MONTHLY_VAL" | grep -Eq '^[0-9]+$$' || { printf '%s\n' "INVALID_KEEP_MONTHLY: $$KEEP_MONTHLY_VAL" >&2; exit 1; }
+        COMPONENT_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$$'
+        SET_ID_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,47}:[A-Za-z0-9][A-Za-z0-9._-]{0,47}:[A-Za-z0-9][A-Za-z0-9._-]{0,47}$$'
+        HOST_ID_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$$'
+        OFFICE_RAW="$$(trim "$${BACKUP_OFFICE_ID:-}")"
+        ENV_RAW="$$(trim "$${BACKUP_ENV:-}")"
+        SET_NAME_RAW="$$(trim "$${BACKUP_SET_NAME:-}")"
+        SET_ID_RAW="$$(trim "$${BACKUP_SET_ID:-}")"
+        HOST_ID_RAW="$$(trim "$${BACKUP_HOST_ID:-}")"
+        if [ -n "$$OFFICE_RAW" ]; then
+          printf '%s' "$$OFFICE_RAW" | grep -Eq "$$COMPONENT_RE" || { printf '%s\n' "INVALID_BACKUP_OFFICE_ID: $$OFFICE_RAW" >&2; exit 1; }
+        fi
+        if [ -n "$$ENV_RAW" ]; then
+          printf '%s' "$$ENV_RAW" | grep -Eq "$$COMPONENT_RE" || { printf '%s\n' "INVALID_BACKUP_ENV: $$ENV_RAW" >&2; exit 1; }
+        fi
+        if [ -n "$$SET_NAME_RAW" ]; then
+          printf '%s' "$$SET_NAME_RAW" | grep -Eq "$$COMPONENT_RE" || { printf '%s\n' "INVALID_BACKUP_SET_NAME: $$SET_NAME_RAW" >&2; exit 1; }
+        fi
+        if [ -n "$$SET_ID_RAW" ]; then
+          printf '%s' "$$SET_ID_RAW" | grep -Eq "$$SET_ID_RE" || { printf '%s\n' "INVALID_BACKUP_SET_ID: $$SET_ID_RAW" >&2; exit 1; }
+          old_ifs="$$IFS"
+          IFS=:
+          set -- $$SET_ID_RAW
+          IFS="$$old_ifs"
+          SET_OFFICE="$$1"
+          SET_ENV="$$2"
+          SET_NAME="$$3"
+          if [ -n "$$OFFICE_RAW" ] && [ "$$OFFICE_RAW" != "$$SET_OFFICE" ]; then
+            printf '%s\n' "CONFLICTING_BACKUP_SET_IDENTITY: BACKUP_OFFICE_ID disagrees with BACKUP_SET_ID" >&2
+            exit 1
+          fi
+          if [ -n "$$ENV_RAW" ] && [ "$$ENV_RAW" != "$$SET_ENV" ]; then
+            printf '%s\n' "CONFLICTING_BACKUP_SET_IDENTITY: BACKUP_ENV disagrees with BACKUP_SET_ID" >&2
+            exit 1
+          fi
+          if [ -n "$$SET_NAME_RAW" ] && [ "$$SET_NAME_RAW" != "$$SET_NAME" ]; then
+            printf '%s\n' "CONFLICTING_BACKUP_SET_IDENTITY: BACKUP_SET_NAME disagrees with BACKUP_SET_ID" >&2
+            exit 1
+          fi
+          RESOLVED_OFFICE="$$SET_OFFICE"
+          RESOLVED_ENV="$$SET_ENV"
+          RESOLVED_SET_ID="$$SET_ID_RAW"
+        else
+          RESOLVED_OFFICE="$${OFFICE_RAW:-lawoffice-default}"
+          RESOLVED_ENV="$${ENV_RAW:-prod}"
+          RESOLVED_SET_NAME="$${SET_NAME_RAW:-primary}"
+          printf '%s' "$$RESOLVED_OFFICE" | grep -Eq "$$COMPONENT_RE" || { printf '%s\n' "INVALID_BACKUP_OFFICE_ID: $$RESOLVED_OFFICE" >&2; exit 1; }
+          printf '%s' "$$RESOLVED_ENV" | grep -Eq "$$COMPONENT_RE" || { printf '%s\n' "INVALID_BACKUP_ENV: $$RESOLVED_ENV" >&2; exit 1; }
+          printf '%s' "$$RESOLVED_SET_NAME" | grep -Eq "$$COMPONENT_RE" || { printf '%s\n' "INVALID_BACKUP_SET_NAME: $$RESOLVED_SET_NAME" >&2; exit 1; }
+          RESOLVED_SET_ID="$${RESOLVED_OFFICE}:$${RESOLVED_ENV}:$${RESOLVED_SET_NAME}"
+        fi
+        office_lc="$$(printf '%s' "$$RESOLVED_OFFICE" | tr '[:upper:]' '[:lower:]')"
+        case "$$office_lc" in
+          lawoffice-*) DEFAULT_HOST_ID="$${RESOLVED_OFFICE}-$${RESOLVED_ENV}" ;;
+          *) DEFAULT_HOST_ID="lawoffice-$${RESOLVED_OFFICE}-$${RESOLVED_ENV}" ;;
+        esac
+        RESOLVED_HOST_ID="$${HOST_ID_RAW:-$$DEFAULT_HOST_ID}"
+        printf '%s' "$$RESOLVED_HOST_ID" | grep -Eq "$$HOST_ID_RE" || { printf '%s\n' "INVALID_BACKUP_HOST_ID: $$RESOLVED_HOST_ID" >&2; exit 1; }
+        exec restic forget \
+          --host "$$RESOLVED_HOST_ID" \
+          --tag "backup-set:$$RESOLVED_SET_ID" \
+          --group-by host \
+          --keep-daily "$$KEEP_DAILY_VAL" \
+          --keep-weekly "$$KEEP_WEEKLY_VAL" \
+          --keep-monthly "$$KEEP_MONTHLY_VAL" \
+          "$$MODE_FLAG"
 
 secrets:
   restic_password:

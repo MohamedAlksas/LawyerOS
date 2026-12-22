@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -51,6 +52,10 @@ const PROTECTED_APP_ENV_KEYS = new Set([
   'REMINDER_DISPATCH_DISABLED',
   'LAWOFFICE_OPS_DIR',
   'OPS_DRILL_REPORT_TOKEN',
+  'APP_RELEASE_VERSION',
+  'GIT_REVISION',
+  'NEXT_BUILD_ID',
+  'BUILD_ARTIFACT_SHA256',
 ]);
 
 function escapePdfLiteral(input) {
@@ -308,6 +313,7 @@ function buildIsolatedChildEnv({
  * allowlisted child environment so ambient process.env secrets cannot leak in.
  */
 export async function startIsolatedAppServer({
+  appDir,
   databaseUrl,
   storageRoot,
   betterAuthSecret,
@@ -366,12 +372,16 @@ export async function startIsolatedAppServer({
     extraEnv,
   });
 
-  const nextBin = path.join(REPO_ROOT, 'node_modules', 'next', 'dist', 'bin', 'next');
+  const resolvedAppDir = appDir ? path.resolve(appDir) : REPO_ROOT;
+  const localNextBin = path.join(resolvedAppDir, 'node_modules', 'next', 'dist', 'bin', 'next');
+  const nextBin = fs.existsSync(localNextBin)
+    ? localNextBin
+    : path.join(REPO_ROOT, 'node_modules', 'next', 'dist', 'bin', 'next');
   const child = spawn(
     process.execPath,
-    [nextBin, 'start', '-H', '127.0.0.1', '-p', String(port)],
+    [nextBin, 'start', resolvedAppDir, '-H', '127.0.0.1', '-p', String(port)],
     {
-      cwd: REPO_ROOT,
+      cwd: resolvedAppDir,
       env: childEnv,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -660,6 +670,7 @@ export async function verifyRestoredAppHttp({
   expectedStatement,
   expectedIdentities,
   expectedHearing,
+  expectedReleaseIdentity,
   workerBlockedVerified,
 }) {
   const origin = normalizeBaseUrl(baseUrl);
@@ -723,6 +734,64 @@ export async function verifyRestoredAppHttp({
   const statusJson = await statusRes.json();
   if (statusJson?.restoreMode !== true) {
     throw new Error(`RESTORE_MODE_NOT_OBSERVED: expected restoreMode=true, got ${String(statusJson?.restoreMode)}`);
+  }
+
+  let releaseIdentityVerified;
+  if (expectedReleaseIdentity) {
+    const rel = statusJson?.releaseIdentity;
+    if (!rel || typeof rel !== 'object' || Array.isArray(rel)) {
+      throw new Error('MISSING_RELEASE_IDENTITY: /api/operations/status did not return releaseIdentity');
+    }
+    if (rel.buildVerified !== true) {
+      const allowedFailCodes = new Set([
+        'MISSING_RELEASE_IDENTITY',
+        'STALE_BUILD_ARTIFACT',
+        'SYMLINK_REJECTED',
+        'INVALID_RELEASE_IDENTITY',
+        'INVALID_BUILD_ARTIFACT',
+        'MISSING_BUILD_ARTIFACT',
+      ]);
+      const failCode =
+        typeof rel.errorCode === 'string' && allowedFailCodes.has(rel.errorCode)
+          ? rel.errorCode
+          : 'STALE_BUILD_ARTIFACT';
+      throw new Error(`${failCode}: restored app release identity is not build-verified`);
+    }
+    if (rel.appReleaseVersion !== expectedReleaseIdentity.appReleaseVersion) {
+      throw new Error(
+        `RELEASE_IDENTITY_MISMATCH: expected appReleaseVersion="${expectedReleaseIdentity.appReleaseVersion}", got "${String(rel.appReleaseVersion)}"`
+      );
+    }
+    if (rel.gitRevision !== expectedReleaseIdentity.gitRevision) {
+      throw new Error(
+        `RELEASE_IDENTITY_MISMATCH: expected gitRevision="${expectedReleaseIdentity.gitRevision}", got "${String(rel.gitRevision)}"`
+      );
+    }
+    if (
+      expectedReleaseIdentity.nextBuildId !== undefined &&
+      expectedReleaseIdentity.nextBuildId !== null &&
+      rel.nextBuildId !== expectedReleaseIdentity.nextBuildId
+    ) {
+      throw new Error(
+        `RELEASE_IDENTITY_MISMATCH: expected nextBuildId="${expectedReleaseIdentity.nextBuildId}", got "${String(rel.nextBuildId)}"`
+      );
+    }
+    if (
+      expectedReleaseIdentity.buildArtifactSha256 !== undefined &&
+      expectedReleaseIdentity.buildArtifactSha256 !== null &&
+      rel.buildArtifactSha256 !== expectedReleaseIdentity.buildArtifactSha256
+    ) {
+      throw new Error(
+        'STALE_BUILD_ARTIFACT: restored app buildArtifactSha256 does not match expected manifest digest'
+      );
+    }
+    releaseIdentityVerified = {
+      buildVerified: true,
+      observedAppReleaseVersion: rel.appReleaseVersion,
+      observedGitRevision: rel.gitRevision,
+      observedNextBuildId: rel.nextBuildId ?? null,
+      observedBuildArtifactSha256: rel.buildArtifactSha256 ?? null,
+    };
   }
 
   // Check 3: Private document flow (current multipage PDF + historical version)
@@ -966,6 +1035,10 @@ export async function verifyRestoredAppHttp({
 
   if (workerBlockedVerified !== undefined) {
     proof.workerBlockedVerified = workerBlockedVerified;
+  }
+
+  if (releaseIdentityVerified !== undefined) {
+    proof.releaseIdentityVerified = releaseIdentityVerified;
   }
 
   return proof;

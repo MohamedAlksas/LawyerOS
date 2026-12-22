@@ -24,12 +24,14 @@ Every backup snapshot is tagged with an explicit, stable host and backup-set ide
 - `BACKUP_ENV` (default `prod`)
 - `BACKUP_SET_NAME` (default `primary`)
 - `BACKUP_SET_ID` (default `${BACKUP_OFFICE_ID}:${BACKUP_ENV}:${BACKUP_SET_NAME}`, e.g. `lawoffice-default:prod:primary`)
-- `BACKUP_HOST_ID` (default `lawoffice-${officeId}-${environment}`; Compose default `lawoffice-default-prod`)
+- `BACKUP_HOST_ID` (default `${officeId}-${environment}` when `officeId` already starts with `lawoffice-`, else `lawoffice-${officeId}-${environment}`; default `lawoffice-default-prod` — never double-prefixed `lawoffice-lawoffice-default-prod`)
 
 `run-backup.mjs` passes `--host <hostId>` and `--tag backup-set:<backupSetId>` on both native and Docker `restic` invocations and records `backupSetId` and `backupHostId` in `manifest.json`.
-`run-retention.mjs` fails closed if `RESTORE_MODE` is enabled, scopes `restic forget` with `--host <hostId> --tag backup-set:<backupSetId> --group-by host`, and **never** removes:
+`ops/docker-compose.backup.yml` resolves `BACKUP_SET_ID` and `BACKUP_HOST_ID` using the exact same defaults, precedence, whitespace trimming, conflict rejection, and regex validation inside `restic-prune`, enforces `RESTORE_MODE` fail-closed before invoking `pg_dump` or `restic` in `pg-tools`, `restic-backup`, and `restic-prune`, and supports `RETENTION_DRY_RUN=true` (`--dry-run`) vs `false` (`--prune`, rejecting unrecognized values).
+`run-retention.mjs` uses the shared `isRestoreModeValue` guard before any `restic` invocation, scopes `restic forget` with `--host <hostId> --tag backup-set:<backupSetId> --group-by host`, and **never** removes:
 - **Unclassified legacy snapshots** (snapshots without any `backup-set:*` tag) — reported in `unclassifiedSnapshotIds` for conservative manual operator review before any deletion decision.
 - **Unrelated backup-set snapshots** (snapshots with a different `backup-set:*` tag or host) — reported in `unrelatedSnapshotIds`.
+- **Legacy host-mismatch snapshots** (snapshots carrying the matching `backup-set:<backupSetId>` tag but a different host, specifically including legacy double-prefix `lawoffice-lawoffice-default-prod`) — strictly kept inside `unrelatedSnapshotIds` and additionally surfaced in `legacyHostMismatchSnapshotIds` for manual operator review (never automatically pruned).
 
 Restic deduplicates immutable document versions across snapshots. Because Cloudflare R2 includes a **10 GB Standard free tier** (~`$0.015/GB-month` above 10 GB, `$0` egress):
 - Monitor repository size via `run-retention.mjs` output (`r2StorageProjection`).
@@ -61,9 +63,9 @@ The escrow bundle (`ops/scripts/key-escrow.mjs`, `AES-256-GCM` + `scrypt`) store
 1. Acquire single-active `backup_run` record (enforced by PostgreSQL partial unique index `backup_run_single_active_idx`).
 2. Acquire exclusive `system_maintenance_gate` row (`id = 'backup-write-gate'`) with TTL (default 10 min). Mutating app APIs return HTTP `503` / `BACKUP_MAINTENANCE_ACTIVE`.
 3. Drain in-flight write transactions (`pg_stat_activity`), `VALIDATING` uploads, and `RUNNING` leased jobs within `drainTimeoutMs` (default 30s). On timeout, release own gate and record `FAILED` — never leave a permanent write freeze.
-4. Execute `pg_dump -Fc` and build deterministic `manifest.json` covering every `READY` or current `document_version`, table counts, schema migrations, release version, and distinct `party_identity.keyId` values.
-5. Acquire `backup_file_pin` rows **before** reopening writes.
-6. Release `system_maintenance_gate` (fenced by `backup_id` + `owner_token`) and record `measured_downtime_ms`.
+4. Execute `pg_dump -Fc` and build deterministic `manifest.json` covering every `READY` or current `document_version`, table counts, schema migrations, distinct `party_identity.keyId` values, and mandatory verified build release identity (`appReleaseVersion`, `gitRevision`, `nextBuildId`, and `buildArtifactSha256` from `.next/release-identity.json`, generated at build time by `ops/scripts/write-build-release-identity.mjs` — never placeholder values such as `dev`, `unknown`, or `null`).
+5. Under a single transaction with bounded `SET LOCAL lock_timeout` and strict lock order (`pg_advisory_xact_lock` → `system_maintenance_gate FOR UPDATE` → `backup_file_pin` → `backup_run`), verify the live unexpired gate using `clock_timestamp()`, acquire all `backup_file_pin` rows, transition `backup_run` → `PINNED`, and conditionally release `system_maintenance_gate` (fenced by `backup_id` + `owner_token`) **before** reopening writes. Heartbeat renewal is drained before `BEGIN` and is never revived on pin-transaction failure.
+6. Record `measured_downtime_ms` from the `clock_timestamp()` gate open timestamp through the post-commit wall-clock close timestamp (`max(postCommitAt, releaseClosedAt)`).
 7. Stage verified manifest files (excluding `quarantine/`, `tmp/`, and unreferenced files), run `restic backup`, verify via `restic check --read-data` + clean readback SHA-256 of dump, manifest, and every file.
 8. Only after full verification: mark `backup_run` `SUCCEEDED`, release `backup_file_pin` rows, and atomically publish `backup-status.json` (`schemaVersion: 1`, `<= 16 KiB`).
 
@@ -98,18 +100,20 @@ Restore verification is strictly split into **two stages (F06)** so script-only 
    - Restores dump + immutable files, verifies migration count/latest migration, every table count, bidirectional DB↔manifest↔disk reconciliation, and actual `AES-256-GCM` decryption of **every** `party_identity` row across all key IDs.
    - **F02 inherited snapshot reconciliation:** Atomically reconciles only the snapshot's own inherited `SNAPSHOTTING` `backup_run` (matching `manifest.backupId`, fenced with a fresh token) and its matching maintenance write gate; fails closed (`AMBIGUOUS_INHERITED_BACKUP_OWNERSHIP`) on any mismatch or extra active run.
    - Revokes all pre-restore sessions (`session` + `verification` deleted, `user.credentialVersion` incremented).
-   - Writes `restore_verification_record` with `status = 'STARTED'` and records `scriptDurationSeconds` in `restore_drill_evidence` (**separate** from total `rtoDurationSeconds` measured from `hostReadyAt`, **F04**). Never mutates `backup-status.json`.
+   - Writes `restore_verification_record` with `status = 'STARTED'` and records Stage 1 timing (`stage1CompletedAt`, `scriptDurationMs`, `scriptDurationSeconds`) plus manifest release identity in `restore_drill_stage_timing` (and `scriptDurationSeconds` in `restore_drill_evidence`) — kept strictly **separate** from `totalRecoveryElapsedMs` and `rtoDurationSeconds` (measured from `hostReadyAt`, **F04**). Never mutates `backup-status.json`.
+   - **Legacy snapshot waiver isolation:** Snapshots written before mandatory release metadata (`appReleaseVersion: null` and `gitRevision: null`) fail closed by default. To restore such a historical snapshot for archival inspection, explicitly pass `--allow-legacy-missing-release-metadata` (`allowLegacyMissingReleaseMetadata: true`). Waived snapshots are persisted with `legacy_release_metadata_waived = true` and are **never** assigned today's release version or certified as release-matched without explicit `allowLegacyReleaseCertification: true`.
 
 ### Stage 2 — Observed Application Verification & Certification (`VERIFIED`)
 5. Start the matching application release in `RESTORE_MODE=true`. Verify:
    - Pre-backup session cookie is rejected (`401`).
    - Fresh Owner password + TOTP login succeeds (`200`) and observes `restoreMode: true`.
+   - `/api/operations/status` returns build-verified `releaseIdentity` (`buildVerified: true`) matching the manifest's `appReleaseVersion`, `gitRevision`, `nextBuildId`, and `buildArtifactSha256` from the running build's `.next/release-identity.json` (never injected via ambient environment variables).
    - Separate single-use recovery-code login succeeds and reuse is rejected (`400`/`401`).
    - Restored current **genuine multi-page PDF** + historical version download with matching SHA-256.
    - `/api/finance/statement` matches exact `bigint` piastre totals (fees, expenses, and separate advance).
    - `/api/agenda` preserves Cairo date-only hearing dates.
    - Worker/cleanup ticks (`reminder`, `export`, `upload`, `import`, `document`), backups, and retention are all blocked under `RESTORE_MODE=true`.
-6. Call `certifyRestoredEnvironment` with the observed verification proof and measured `incidentAt`, `hostReadyAt`, `restoreStartedAt`, and `recoveryCompletedAt` timestamps. Only then does the record transition from `STARTED` → `VERIFIED` with exact `rpoGapSeconds`, `rtoDurationSeconds` (from `hostReadyAt`), and preserved Stage 1 `scriptDurationSeconds`.
+6. Call `certifyRestoredEnvironment` with the observed verification proof (including `releaseIdentityVerified`) and measured `incidentAt`, `hostReadyAt`, `restoreStartedAt`, and `recoveryCompletedAt` timestamps. Only then does the record transition from `STARTED` → `VERIFIED` with exact `rpoGapSeconds`, `rtoDurationSeconds` (from `hostReadyAt`), preserved Stage 1 `scriptDurationMs` / `scriptDurationSeconds` (`null` ms for legacy records lacking `restore_drill_stage_timing`), and separate `totalRecoveryElapsedMs`.
 7. Review queued/overdue jobs via `listRestoreReviewQueue` and explicitly reconcile with `reconcileRestoredJobs` (cancelling stale overdue reminders/exports with audit trail — **never** auto-replaying old notifications).
 8. Lift `RESTORE_MODE` only after owner sign-off and run a fresh coordinated backup.
 
@@ -125,8 +129,8 @@ OPS_DRILL_REPORT_TOKEN_FILE=/etc/lawoffice/secrets/drill_report_token \
 $env:OPS_DRILL_REPORT_TOKEN_FILE = 'C:\path\to\drill_report_token.txt'
 npm run ops:drill:t19 -- --report-url http://127.0.0.1:<port>
 ```
-- The endpoint enforces Bearer token auth (constant-time SHA-256 comparison), strict Zod validation (no secrets or client PII), idempotent replay (`200`), and conflict rejection (`409`).
-- Failed drills also report `status: "FAILED"` with a redacted `errorCode`. If reporting is explicitly enabled and delivery fails, the drill command exits non-zero.
+- **Hardened sender contract:** `--report-url` must use `https://` for all non-loopback hosts (`http://` allowed only for `127.0.0.1`, `localhost`, `::1`, `[::1]`) with no credentials, query string, or fragment. The sender uses a single timeout covering headers and bounded streaming body read (`<= 16 KiB`), sets `redirect: 'manual'` (rejecting any `3xx`), requires `application/json`, and strictly validates `201` (`ok: true, idempotentReplay: false`) or `200` (`ok: true, idempotentReplay: true`) acknowledgements including exact `drillId`, `status`, boolean `displacedLatest`, and canonical UTC `eventTimestamp`.
+- **Integrity vs. delivery separation:** Failed drills (before Stage 2 verification) also report `status: "FAILED"` with a redacted `errorCode`. When Stage 2 already certified `VERIFIED` and only report delivery fails, the drill keeps `drillIntegrityOk: true` (never sending a contradictory `FAILED` report), records `reportDelivery.ok: false`, and exits non-zero.
 
 ## 9. Rollback & Alert Ownership
 

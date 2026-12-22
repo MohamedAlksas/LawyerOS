@@ -8,6 +8,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 
 FROM base AS builder
+ARG APP_RELEASE_VERSION
+ARG GIT_REVISION
 ENV NEXT_TELEMETRY_DISABLED=1 \
     NODE_OPTIONS="--max-old-space-size=2560"
 COPY --from=deps /app/node_modules ./node_modules
@@ -15,6 +17,7 @@ COPY package.json package-lock.json next.config.ts tsconfig.json postcss.config.
 COPY prisma ./prisma
 COPY public ./public
 COPY src ./src
+COPY ops/scripts/backup-lib.mjs ops/scripts/write-build-release-identity.mjs ./ops/scripts/
 RUN npx prisma generate \
   && npm run build \
   && mkdir -p dist \
@@ -69,7 +72,8 @@ ENV NODE_ENV=production \
     TZ=UTC \
     HOME=/tmp \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
-    APP_RELEASE_VERSION=${APP_RELEASE_VERSION}
+    APP_RELEASE_VERSION=${APP_RELEASE_VERSION} \
+    GIT_REVISION=${GIT_REVISION}
 COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/dist/worker.cjs ./dist/worker.cjs

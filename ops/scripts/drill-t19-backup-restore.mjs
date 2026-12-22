@@ -5,12 +5,14 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { hashPassword, symmetricEncrypt } from 'better-auth/crypto';
 import pg from 'pg';
 import {
   assertNoSecretCliFlags,
   parseCliFlags,
   PINNED_POSTGRES_IMAGE,
+  readBuildReleaseIdentity,
   readSecretEnvOrFile,
   sanitizeErrorCode,
   sha256Buffer,
@@ -241,59 +243,288 @@ main().catch((err) => {
   return observed;
 }
 
-async function postDrillReport({ reportUrl, reportToken, payload }) {
-  const endpoint = `${reportUrl.replace(/\/+$/, '')}/api/operations/restore-drills`;
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${reportToken}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  let body = null;
-  try {
-    body = await res.json();
-  } catch {
-    body = null;
-  }
-  if (!res.ok) {
-    const code = body?.error?.code ? ` (${body.error.code})` : '';
-    return {
-      attempted: true,
-      ok: false,
-      status: res.status,
-      idempotentReplay: false,
-      displacedLatest: false,
-      error: `REPORT_DELIVERY_FAILED: HTTP ${res.status}${code}`,
-    };
-  }
-  return {
-    attempted: true,
-    ok: true,
-    status: res.status,
-    idempotentReplay: Boolean(body?.idempotentReplay),
-    displacedLatest: Boolean(body?.displacedLatest),
-  };
-}
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const ISO_UTC_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+const SAFE_ERR_CODE_RE = /^[A-Z0-9_.-]{1,64}$/;
 
-function validateReportUrl(raw) {
+export function validateReportUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw new Error('INVALID_REPORT_URL: --report-url must be a valid http(s) URL');
+  }
   let parsed;
   try {
-    parsed = new URL(raw);
+    parsed = new URL(raw.trim());
   } catch {
     throw new Error('INVALID_REPORT_URL: --report-url must be a valid http(s) URL');
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('INVALID_REPORT_URL: --report-url must use http:// or https://');
   }
+  if (parsed.username || parsed.password) {
+    throw new Error('INVALID_REPORT_URL: credentials are not permitted in --report-url');
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error('INVALID_REPORT_URL: query strings and fragments are not permitted in --report-url');
+  }
+  if (parsed.protocol === 'http:' && !LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error('INVALID_REPORT_URL: plain http:// is permitted only for loopback hosts; use https://');
+  }
   return parsed.origin + parsed.pathname.replace(/\/+$/, '');
 }
 
-async function runDrill(opts = {}) {
-  if (!fs.existsSync(path.join(REPO_ROOT, '.next', 'BUILD_ID'))) {
+async function readBoundedResponseText(res, maxResponseBytes) {
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const buf = Buffer.from(value);
+        totalBytes += buf.byteLength;
+        if (totalBytes > maxResponseBytes) {
+          await reader.cancel().catch(() => {});
+          return { tooLarge: true, text: '' };
+        }
+        chunks.push(buf);
+      }
+      return { tooLarge: false, text: Buffer.concat(chunks, totalBytes).toString('utf8') };
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.byteLength > maxResponseBytes) {
+    return { tooLarge: true, text: '' };
+  }
+  return { tooLarge: false, text: buf.toString('utf8') };
+}
+
+function isCanonicalUtcIsoEqual(observed, expected) {
+  if (typeof observed !== 'string' || typeof expected !== 'string') return false;
+  if (!ISO_UTC_TS_RE.test(observed) || !ISO_UTC_TS_RE.test(expected)) return false;
+  const obsMs = Date.parse(observed);
+  const expMs = Date.parse(expected);
+  if (!Number.isFinite(obsMs) || !Number.isFinite(expMs) || obsMs !== expMs) return false;
+  return new Date(obsMs).toISOString() === new Date(expMs).toISOString();
+}
+
+export async function postDrillReport({
+  reportUrl,
+  reportToken,
+  payload,
+  timeoutMs = 15_000,
+  maxResponseBytes = 16_384,
+  fetchImpl = fetch,
+}) {
+  const normalizedBaseUrl = validateReportUrl(reportUrl);
+  if (typeof reportToken !== 'string' || reportToken.trim().length < 32) {
+    throw new Error(
+      'MISSING_REPORT_TOKEN: OPS_DRILL_REPORT_TOKEN or OPS_DRILL_REPORT_TOKEN_FILE (>= 32 chars) is required'
+    );
+  }
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) {
+    throw new Error('INVALID_REPORT_TIMEOUT: timeoutMs must be a positive integer');
+  }
+  if (!Number.isInteger(maxResponseBytes) || maxResponseBytes <= 0) {
+    throw new Error('INVALID_REPORT_MAX_BYTES: maxResponseBytes must be a positive integer');
+  }
+
+  const endpoint = `${normalizedBaseUrl}/api/operations/restore-drills`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  if (typeof timer.unref === 'function') timer.unref();
+
+  try {
+    const res = await fetchImpl(endpoint, {
+      method: 'POST',
+      redirect: 'manual',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${reportToken.trim()}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel?.().catch(() => {});
+      return {
+        attempted: true,
+        ok: false,
+        status: res.status,
+        idempotentReplay: false,
+        displacedLatest: false,
+        error: 'REPORT_DELIVERY_REDIRECT_REJECTED',
+      };
+    }
+
+    const rawContentType = res.headers?.get?.('content-type') ?? '';
+    const mediaType = rawContentType.split(';')[0].trim().toLowerCase();
+    if (mediaType !== 'application/json') {
+      await res.body?.cancel?.().catch(() => {});
+      return {
+        attempted: true,
+        ok: false,
+        status: res.status,
+        idempotentReplay: false,
+        displacedLatest: false,
+        error: 'REPORT_DELIVERY_NON_JSON',
+      };
+    }
+
+    const bounded = await readBoundedResponseText(res, maxResponseBytes);
+    if (bounded.tooLarge) {
+      return {
+        attempted: true,
+        ok: false,
+        status: res.status,
+        idempotentReplay: false,
+        displacedLatest: false,
+        error: 'REPORT_DELIVERY_RESPONSE_TOO_LARGE',
+      };
+    }
+
+    let body;
+    try {
+      body = JSON.parse(bounded.text);
+    } catch {
+      return {
+        attempted: true,
+        ok: false,
+        status: res.status,
+        idempotentReplay: false,
+        displacedLatest: false,
+        error: 'REPORT_DELIVERY_INVALID_JSON',
+      };
+    }
+
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return {
+        attempted: true,
+        ok: false,
+        status: res.status,
+        idempotentReplay: false,
+        displacedLatest: false,
+        error: 'REPORT_DELIVERY_INVALID_JSON',
+      };
+    }
+
+    if (res.status !== 200 && res.status !== 201) {
+      const rawCode = typeof body?.error?.code === 'string' ? body.error.code.trim().toUpperCase() : '';
+      const code = SAFE_ERR_CODE_RE.test(rawCode) ? ` (${rawCode})` : '';
+      return {
+        attempted: true,
+        ok: false,
+        status: res.status,
+        idempotentReplay: false,
+        displacedLatest: false,
+        error: `REPORT_DELIVERY_FAILED: HTTP ${res.status}${code}`,
+      };
+    }
+
+    if (res.status === 201 && (body.ok !== true || body.idempotentReplay !== false)) {
+      return {
+        attempted: true,
+        ok: false,
+        status: res.status,
+        idempotentReplay: false,
+        displacedLatest: false,
+        error: 'REPORT_DELIVERY_INVALID_ACK: HTTP 201 must return ok=true and idempotentReplay=false',
+      };
+    }
+    if (res.status === 200 && (body.ok !== true || body.idempotentReplay !== true)) {
+      return {
+        attempted: true,
+        ok: false,
+        status: res.status,
+        idempotentReplay: false,
+        displacedLatest: false,
+        error: 'REPORT_DELIVERY_INVALID_ACK: HTTP 200 must return ok=true and idempotentReplay=true',
+      };
+    }
+    if (body.drillId !== payload?.drillId) {
+      return {
+        attempted: true,
+        ok: false,
+        status: res.status,
+        idempotentReplay: false,
+        displacedLatest: false,
+        error: 'REPORT_DELIVERY_INVALID_ACK: drillId mismatch',
+      };
+    }
+    if (body.status !== payload?.status) {
+      return {
+        attempted: true,
+        ok: false,
+        status: res.status,
+        idempotentReplay: false,
+        displacedLatest: false,
+        error: 'REPORT_DELIVERY_INVALID_ACK: status mismatch',
+      };
+    }
+    if (typeof body.displacedLatest !== 'boolean') {
+      return {
+        attempted: true,
+        ok: false,
+        status: res.status,
+        idempotentReplay: false,
+        displacedLatest: false,
+        error: 'REPORT_DELIVERY_INVALID_ACK: displacedLatest must be a boolean',
+      };
+    }
+    const expectedTs = payload?.verifiedAt ?? payload?.recoveryCompletedAt ?? payload?.restoreStartedAt;
+    if (!isCanonicalUtcIsoEqual(body.eventTimestamp, expectedTs)) {
+      return {
+        attempted: true,
+        ok: false,
+        status: res.status,
+        idempotentReplay: false,
+        displacedLatest: false,
+        error: 'REPORT_DELIVERY_INVALID_ACK: eventTimestamp mismatch',
+      };
+    }
+
+    return {
+      attempted: true,
+      ok: true,
+      status: res.status,
+      idempotentReplay: body.idempotentReplay,
+      displacedLatest: body.displacedLatest,
+      drillId: body.drillId,
+      eventTimestamp: body.eventTimestamp,
+    };
+  } catch (err) {
+    if (controller.signal.aborted || (err && typeof err === 'object' && err.name === 'AbortError')) {
+      return {
+        attempted: true,
+        ok: false,
+        status: null,
+        idempotentReplay: false,
+        displacedLatest: false,
+        error: 'REPORT_DELIVERY_TIMEOUT',
+      };
+    }
+    return {
+      attempted: true,
+      ok: false,
+      status: null,
+      idempotentReplay: false,
+      displacedLatest: false,
+      error: `REPORT_DELIVERY_FAILED: ${sanitizeErrorCode(deriveDrillErrorCode(err))}`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function runDrill(opts = {}) {
+  const resolvedAppDir = opts.appDir ? path.resolve(opts.appDir) : REPO_ROOT;
+  if (!fs.existsSync(path.join(resolvedAppDir, '.next', 'BUILD_ID'))) {
     throw new Error('NEXT_BUILD_MISSING: run npm run build before npm run ops:drill:t19');
   }
+  const buildReleaseIdentity = readBuildReleaseIdentity(resolvedAppDir);
 
   const reportUrl = opts.reportUrl ? validateReportUrl(opts.reportUrl) : null;
   const reportToken = reportUrl ? opts.reportToken : undefined;
@@ -633,6 +864,7 @@ async function runDrill(opts = {}) {
 
     // Boot isolated source app briefly to capture a REAL pre-backup signed session cookie
     sourceApp = await startIsolatedAppServer({
+      appDir: resolvedAppDir,
       databaseUrl: srcDbUrl,
       storageRoot: srcStorageRoot,
       betterAuthSecret,
@@ -680,6 +912,11 @@ async function runDrill(opts = {}) {
       environment: 'local',
       setName: 't19',
       backupHostId: 'lawoffice-drill-local',
+      appDir: resolvedAppDir,
+      appReleaseVersion: buildReleaseIdentity.appReleaseVersion,
+      gitRevision: buildReleaseIdentity.gitRevision,
+      nextBuildId: buildReleaseIdentity.nextBuildId,
+      buildArtifactSha256: buildReleaseIdentity.buildArtifactSha256,
     });
 
     // Snapshot exact backup-status.json bytes immediately after backup
@@ -717,6 +954,10 @@ async function runDrill(opts = {}) {
     dstStarted = true;
     await waitForPg(dstDbUrl);
     hostReadyAt = new Date();
+
+    if (opts.faultInject === 'beforeRestoreSchema') {
+      throw new Error('FAULT_INJECTED_BEFORE_RESTORE_SCHEMA: simulated failure before Stage 1 restore');
+    }
 
     // Stage 1: Clean restore in RESTORE_MODE (leaves status='STARTED')
     process.env.RESTORE_MODE = 'true';
@@ -765,6 +1006,7 @@ async function runDrill(opts = {}) {
 
     // Boot isolated restored app in RESTORE_MODE=true
     restoredApp = await startIsolatedAppServer({
+      appDir: resolvedAppDir,
       databaseUrl: dstDbUrl,
       storageRoot: dstStorageRoot,
       betterAuthSecret: decryptedEscrow.betterAuthSecret,
@@ -856,6 +1098,12 @@ async function runDrill(opts = {}) {
         hearingId,
         expectedDate: '2026-10-30',
       },
+      expectedReleaseIdentity: {
+        appReleaseVersion: buildReleaseIdentity.appReleaseVersion,
+        gitRevision: buildReleaseIdentity.gitRevision,
+        nextBuildId: buildReleaseIdentity.nextBuildId,
+        buildArtifactSha256: buildReleaseIdentity.buildArtifactSha256,
+      },
       workerBlockedVerified,
     });
 
@@ -901,7 +1149,9 @@ async function runDrill(opts = {}) {
         verifiedAt: certifiedResult.recoveryCompletedAt,
         rpoGapSeconds: certifiedResult.rpoGapSeconds,
         rtoDurationSeconds: certifiedResult.rtoDurationSeconds,
-        scriptDurationSeconds: restoreResult.scriptDurationSeconds,
+        scriptDurationMs: certifiedResult.scriptDurationMs,
+        scriptDurationSeconds: certifiedResult.scriptDurationSeconds,
+        totalRecoveryElapsedMs: certifiedResult.totalRecoveryElapsedMs,
         rpoTargetMet: certifiedResult.rpoTargetMet,
         rtoTargetMet: certifiedResult.rtoTargetMet,
         manifestFileCount: restoreResult.manifestFileCount,
@@ -921,8 +1171,15 @@ async function runDrill(opts = {}) {
 
     const report = {
       ok: reportDelivery.attempted ? reportDelivery.ok : true,
+      drillIntegrityOk: true,
       drillId,
       drillMode: 'LOCAL_SAME_HOST_DISPOSABLE_CONTAINERS',
+      releaseIdentity: {
+        appReleaseVersion: buildReleaseIdentity.appReleaseVersion,
+        gitRevision: buildReleaseIdentity.gitRevision,
+        nextBuildId: buildReleaseIdentity.nextBuildId,
+        buildArtifactSha256: buildReleaseIdentity.buildArtifactSha256,
+      },
       backupMarkerUnchangedAfterRestore: true,
       backupMarkerSha256: markerShaAfterBackup,
       hardware: {
@@ -943,7 +1200,9 @@ async function runDrill(opts = {}) {
         recoveryCompletedAt: certifiedResult.recoveryCompletedAt,
       },
       measuredDowntimeMs: backupResult.measuredDowntimeMs,
-      scriptDurationSeconds: restoreResult.scriptDurationSeconds,
+      scriptDurationMs: certifiedResult.scriptDurationMs,
+      scriptDurationSeconds: certifiedResult.scriptDurationSeconds,
+      totalRecoveryElapsedMs: certifiedResult.totalRecoveryElapsedMs,
       rpoGapSeconds: certifiedResult.rpoGapSeconds,
       rpoTargetSeconds: certifiedResult.rpoTargetSeconds,
       rpoTargetMet: certifiedResult.rpoTargetMet,
@@ -961,10 +1220,13 @@ async function runDrill(opts = {}) {
       ],
     };
 
-    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    if (opts.suppressStdout !== true) {
+      process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    }
     if (reportDelivery.attempted && !reportDelivery.ok) {
       throw new Error(reportDelivery.error || 'REPORT_DELIVERY_FAILED');
     }
+    return report;
   } catch (err) {
     const errorCode = sanitizeErrorCode(deriveDrillErrorCode(err));
     if (reportUrl && reportToken && !certifiedResult) {
@@ -981,7 +1243,9 @@ async function runDrill(opts = {}) {
         verifiedAt: null,
         rpoGapSeconds: null,
         rtoDurationSeconds: null,
+        scriptDurationMs: restoreResult?.scriptDurationMs ?? null,
         scriptDurationSeconds: restoreResult?.scriptDurationSeconds ?? null,
+        totalRecoveryElapsedMs: null,
         rpoTargetMet: null,
         rtoTargetMet: null,
         manifestFileCount: restoreResult?.manifestFileCount ?? 0,
@@ -1015,12 +1279,15 @@ async function runDrill(opts = {}) {
   }
 }
 
-const flags = parseCliFlags(process.argv.slice(2));
-assertNoSecretCliFlags(flags, ['report-token', 'restic-password', 'database-url', 'escrow-passphrase']);
-runDrill({
-  reportUrl: flags['report-url'] ?? process.env.OPS_DRILL_REPORT_URL,
-  reportToken: readSecretEnvOrFile('OPS_DRILL_REPORT_TOKEN', 'OPS_DRILL_REPORT_TOKEN_FILE'),
-}).catch((err) => {
-  process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
-  process.exitCode = 1;
-});
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  const flags = parseCliFlags(process.argv.slice(2));
+  assertNoSecretCliFlags(flags, ['report-token', 'restic-password', 'database-url', 'escrow-passphrase']);
+  runDrill({
+    reportUrl: flags['report-url'] ?? process.env.OPS_DRILL_REPORT_URL,
+    reportToken: readSecretEnvOrFile('OPS_DRILL_REPORT_TOKEN', 'OPS_DRILL_REPORT_TOKEN_FILE'),
+    appDir: flags['app-dir'],
+  }).catch((err) => {
+    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+    process.exitCode = 1;
+  });
+}

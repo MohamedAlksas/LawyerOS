@@ -2,19 +2,14 @@
 import { pathToFileURL } from 'node:url';
 import {
   assertNoSecretCliFlags,
+  computeLegacyDoublePrefixHostId,
   estimateR2StorageProjection,
+  isRestoreModeValue,
   parseCliFlags,
   readSecretEnvOrFile,
   resolveBackupSetIdentity,
   runRestic,
 } from './backup-lib.mjs';
-
-function isRestoreModeEnv() {
-  const raw = process.env.RESTORE_MODE;
-  if (!raw) return false;
-  const norm = raw.trim().toLowerCase();
-  return norm !== '' && norm !== 'false' && norm !== '0';
-}
 
 function snapshotIdOf(snap) {
   const raw = snap?.id ?? snap?.short_id ?? '';
@@ -48,6 +43,11 @@ function partitionSnapshots(snapshots, identity) {
   const scoped = [];
   const unclassified = [];
   const unrelated = [];
+  const legacyHostMismatch = [];
+  const legacyDoublePrefixHostId = computeLegacyDoublePrefixHostId({
+    officeId: identity.officeId,
+    environment: identity.environment,
+  });
   for (const snap of snapshots) {
     const id = snapshotIdOf(snap);
     if (!id) continue;
@@ -60,12 +60,16 @@ function partitionSnapshots(snapshots, identity) {
       unclassified.push(id);
     } else {
       unrelated.push(id);
+      if (hasScopedTag && (snap?.hostname !== identity.hostId || snap?.hostname === legacyDoublePrefixHostId)) {
+        legacyHostMismatch.push(id);
+      }
     }
   }
   return {
     scopedSnapshotIds: sortUnique(scoped),
     unclassifiedSnapshotIds: sortUnique(unclassified),
     unrelatedSnapshotIds: sortUnique(unrelated),
+    legacyHostMismatchSnapshotIds: sortUnique(legacyHostMismatch),
   };
 }
 
@@ -138,7 +142,7 @@ export function runRetentionPolicy({
   backupHostId,
   backupSetId,
 }) {
-  if (isRestoreModeEnv()) {
+  if (isRestoreModeValue(process.env.RESTORE_MODE)) {
     throw new Error('RESTORE_MODE_ACTIVE: retention/prune is blocked while RESTORE_MODE is enabled');
   }
   if (!Number.isInteger(keepDaily) || keepDaily < 0) {
@@ -255,6 +259,7 @@ export function runRetentionPolicy({
     preservedSnapshotCount: preservedSnapshotIds.length,
     unclassifiedSnapshotIds: prePartition.unclassifiedSnapshotIds,
     unrelatedSnapshotIds: prePartition.unrelatedSnapshotIds,
+    legacyHostMismatchSnapshotIds: prePartition.legacyHostMismatchSnapshotIds,
     otherSnapshotsPreservedCount:
       prePartition.unclassifiedSnapshotIds.length + prePartition.unrelatedSnapshotIds.length,
     checkAfterPruneOk: checkOk,
