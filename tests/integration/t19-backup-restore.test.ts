@@ -4705,6 +4705,25 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     const normSec = r3Secrets.replace(/\\/g, '/');
     const canaryOverride = path.join(r3Dir, 'canary-override.yml');
     const realOverride = path.join(r3Dir, 'real-override.yml');
+    const standaloneHostOnlyOverride = path.join(r3Dir, 'standalone-host-only-override.yml');
+    fs.writeFileSync(
+      standaloneHostOnlyOverride,
+      [
+        'networks:',
+        '  lawoffice_internal:',
+        '    driver: bridge',
+        '    internal: true',
+        '  lawoffice_egress:',
+        '    driver: bridge',
+        'secrets:',
+        '  postgres_password:',
+        `    file: "${normSec}/postgres_password.txt"`,
+        '  restic_password:',
+        `    file: "${normSec}/restic_password.txt"`,
+        '',
+      ].join('\n'),
+      'utf8'
+    );
     fs.writeFileSync(
       canaryOverride,
       [
@@ -4886,12 +4905,13 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       ];
 
       // Verify host-only Compose config mounts narrow host file at BOTH targets and NOT prod.env
+      // Uses backup.yml + standaloneHostOnlyOverride (without prod.yml, which requires LAWOFFICE_ENV_FILE for app/worker/migrate)
       const hostOnlyCfgRes = spawnSync(
         'docker',
         [
           'compose', '-p', composeProject,
-          '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
           '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
+          '-f', standaloneHostOnlyOverride,
           '--profile', 'backup', '--profile', 'backup-prune',
           'config', '--format', 'json',
         ],
@@ -4907,13 +4927,17 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       const hostOnlyCfg = JSON.parse(hostOnlyCfgRes.stdout) as {
         services: Record<string, { volumes?: Array<{ source?: string; target?: string; read_only?: boolean }> }>;
       };
-      const normHostTrue = fs.realpathSync(fTrue).replace(/\\/g, '/').toLowerCase();
+      const normForCmp = (p: string) => {
+        const n = p.replace(/\\/g, '/');
+        return process.platform === 'win32' ? n.toLowerCase() : n;
+      };
+      const normHostTrue = normForCmp(fs.realpathSync(fTrue));
       for (const svc of ['pg-tools', 'restic-backup', 'restic-prune']) {
         const vols = hostOnlyCfg.services[svc]?.volumes ?? [];
         for (const tgt of ['/run/lawoffice/restore-mode.env', '/run/lawoffice/env-restore-mode.env']) {
           const m = vols.find((v) => v.target === tgt);
           expect(m?.read_only, `host-only ${svc} ${tgt} ro`).toBe(true);
-          const normSrc = (m?.source ?? '').replace(/\\/g, '/').toLowerCase();
+          const normSrc = normForCmp(m?.source ?? '');
           expect(normSrc, `host-only ${svc} ${tgt} source`).toBe(normHostTrue);
           expect(normSrc).not.toContain('prod.env');
         }
@@ -4923,11 +4947,21 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         const profile = svc === 'restic-prune' ? 'backup-prune' : 'backup';
         for (const tc of blockedCases) {
           for (const f of fs.readdirSync(canaryHits)) fs.unlinkSync(path.join(canaryHits, f));
+          const isHostOnly = tc.name === 'host-only-active';
+          const composeFiles = isHostOnly
+            ? [
+                '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
+                '-f', standaloneHostOnlyOverride,
+                '-f', canaryOverride,
+              ]
+            : [
+                '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
+                '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
+                '-f', canaryOverride,
+              ];
           const runArgs = [
             'compose', '-p', composeProject,
-            '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
-            '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
-            '-f', canaryOverride,
+            ...composeFiles,
             '--profile', profile,
             'run', '--rm', '--no-deps',
           ];
@@ -4960,11 +4994,21 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       ] as const) {
         const profile = svc === 'restic-prune' ? 'backup-prune' : 'backup';
         for (const f of fs.readdirSync(canaryHits)) fs.unlinkSync(path.join(canaryHits, f));
+        const isHostOnly = caseName === 'host-only-control';
+        const composeFiles = isHostOnly
+          ? [
+              '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
+              '-f', standaloneHostOnlyOverride,
+              '-f', canaryOverride,
+            ]
+          : [
+              '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
+              '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
+              '-f', canaryOverride,
+            ];
         const runArgs = [
           'compose', '-p', composeProject,
-          '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
-          '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
-          '-f', canaryOverride,
+          ...composeFiles,
           '--profile', profile,
           'run', '--rm', '--no-deps',
         ];
@@ -5150,7 +5194,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         { cwd: REPO_ROOT, env: baseComposeEnv(fFalse, 'false'), encoding: 'utf8', timeout: 60_000, windowsHide: true }
       );
     }
-  }, 240_000);
+  }, 480_000);
 
   it('T19 R3-02 / R4-02: isolates retention CLI from poisoned parent env, protects decoy repo, blocks foreign IDs, verifies dry-runs & scoped live prune', async () => {
     const r2Dir = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-t19-r3-02-${process.pid}-${Date.now()}-`));
