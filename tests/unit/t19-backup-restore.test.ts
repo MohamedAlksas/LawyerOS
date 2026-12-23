@@ -44,13 +44,18 @@ import {
 import { runCoordinatedBackup } from '../../ops/scripts/run-backup.mjs';
 import {
   parseRetentionCliArgs as parseRetentionCliArgsRaw,
-  runRetentionPolicy,
+  runRetentionPolicy as runRetentionPolicyRaw,
 } from '../../ops/scripts/run-retention.mjs';
 import {
-  certifyRestoredEnvironment,
+  certifyRestoredEnvironment as certifyRestoredEnvironmentRaw,
   parseRestoreCliArgs as parseRestoreCliArgsRaw,
   runCleanRestore,
 } from '../../ops/scripts/run-restore.mjs';
+
+const runRetentionPolicy = runRetentionPolicyRaw as unknown as (opts: Record<string, unknown>) => unknown;
+const certifyRestoredEnvironment = certifyRestoredEnvironmentRaw as unknown as (
+  opts: Record<string, unknown>
+) => Promise<unknown>;
 import {
   LEGACY_C6A7495_COMMIT,
   LEGACY_C6A7495_PINS,

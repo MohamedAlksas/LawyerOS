@@ -6961,7 +6961,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         })
       ).rejects.toThrow(/RESTORE_MODE_CONFLICT/);
       await expect(
-        certifyRestoredEnvironmentRaw({ targetDbUrl: 'postgresql://invalid', drillId: 'unused', observedVerification: {} })
+        certifyRestoredEnvironment({ targetDbUrl: 'postgresql://invalid', drillId: 'unused', observedVerification: {} })
       ).rejects.toThrow(/RESTORE_MODE_CONFLICT/);
 
       resetRm({ LAWOFFICE_RESTORE_MODE_FILE: fComment, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue });
@@ -6983,7 +6983,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         })
       ).rejects.toThrow(/RESTORE_MODE_REQUIRED/);
       await expect(
-        certifyRestoredEnvironmentRaw({ targetDbUrl: 'postgresql://invalid', drillId: 'unused', observedVerification: {} })
+        certifyRestoredEnvironment({ targetDbUrl: 'postgresql://invalid', drillId: 'unused', observedVerification: {} })
       ).rejects.toThrow(/RESTORE_MODE_REQUIRED/);
 
       console.info(
@@ -7257,6 +7257,9 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
             if (tc.allowComposeRejectMixedSep && !combined.includes(tc.expectCode!)) {
               // Compose rejected the raw colon line before starting the container; record diagnostic and verify guard directly
               mixedSepComposeDiagnostic = combined.trim().slice(0, 240);
+              expect(mixedSepComposeDiagnostic, `${role} [${tc.name}] expected Compose env-file parse diagnostic`).toMatch(
+                /env|parse|syntax|invalid|variable|RESTORE_MODE/i
+              );
               const directGuard = spawnSync(
                 'docker',
                 [
