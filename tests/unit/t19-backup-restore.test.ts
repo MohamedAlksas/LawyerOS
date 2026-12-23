@@ -1970,6 +1970,8 @@ const parseStrictBooleanValue = parseStrictBooleanValueRaw as unknown as (raw: u
 const resolveEffectiveRestoreMode = resolveEffectiveRestoreModeRaw as unknown as (opts?: {
   env?: Record<string, string | undefined>;
   envFilePath?: string;
+  defaultEnvFilePath?: string;
+  platform?: NodeJS.Platform;
 }) => {
   effective: boolean;
   source: 'both' | 'file' | 'shell' | 'default';
@@ -3513,6 +3515,307 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
       ).rejects.toThrow(/RESTORE_MODE_REQUIRED/);
     } finally {
       resetRm(saved);
+    }
+  });
+
+  it('R7-01: inspects default production runtime file on Linux hosts when LAWOFFICE_ENV_FILE is omitted, validates all sources, and preserves standalone/local isolation', () => {
+    const dir = makeTmp('t19-r7-01-unit-');
+    const prodDir = path.join(dir, 'etc-lawoffice');
+    fs.mkdirSync(prodDir, { recursive: true });
+    const defaultProdEnv = path.join(prodDir, 'prod.env');
+    const writeFile = (filePath: string, content: string): string => {
+      fs.writeFileSync(filePath, content, 'utf8');
+      return filePath;
+    };
+
+    const dedicatedComment = writeFile(path.join(dir, 'dedicated-comment.env'), '# comment only\n');
+    const dedicatedFalse = writeFile(path.join(dir, 'dedicated-false.env'), 'RESTORE_MODE=false\n');
+    const dedicatedTrue = writeFile(path.join(dir, 'dedicated-true.env'), 'RESTORE_MODE=true\n');
+    const customFalse = writeFile(path.join(dir, 'custom-false.env'), 'RESTORE_MODE=false\n');
+    const customTrue = writeFile(path.join(dir, 'custom-true.env'), 'RESTORE_MODE=true\n');
+    const mountedFalse = writeFile(path.join(dir, 'mounted-false.env'), 'RESTORE_MODE=false\n');
+
+    // A. Default active file with omitted LAWOFFICE_ENV_FILE
+    writeFile(defaultProdEnv, 'RESTORE_MODE=true\n');
+    expect(
+      resolveEffectiveRestoreMode({ env: {}, defaultEnvFilePath: defaultProdEnv, platform: 'linux' }),
+      'default active prod.env with no exports'
+    ).toMatchObject({ effective: true, source: 'file', filePresent: true, fileValue: true });
+
+    // B. Comment-only dedicated file must NOT hide active default
+    expect(
+      resolveEffectiveRestoreMode({
+        env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: dedicatedComment },
+        defaultEnvFilePath: defaultProdEnv,
+        platform: 'linux',
+      }),
+      'comment-only dedicated + active default'
+    ).toMatchObject({ effective: true, source: 'file', filePresent: true, fileValue: true });
+
+    // B. Conflicts against active default in all input channels
+    for (const [label, env] of [
+      ['dedicated false vs default true', { LAWOFFICE_RESTORE_MODE_HOST_FILE: dedicatedFalse }],
+      ['mounted false vs default true', { LAWOFFICE_RESTORE_MODE_FILE: mountedFalse }],
+      ['secondary false vs default true', { LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: mountedFalse }],
+      ['direct RESTORE_MODE=false vs default true', { RESTORE_MODE: 'false' }],
+      ['forwarded shell false vs default true', { LAWOFFICE_SHELL_RESTORE_MODE: 'false' }],
+    ] as const) {
+      expect(
+        () => resolveEffectiveRestoreMode({ env, defaultEnvFilePath: defaultProdEnv, platform: 'linux' }),
+        label
+      ).toThrow(/RESTORE_MODE_CONFLICT/);
+    }
+    expect(
+      () =>
+        resolveEffectiveRestoreMode({
+          envFilePath: dedicatedFalse,
+          env: {},
+          defaultEnvFilePath: defaultProdEnv,
+          platform: 'linux',
+        }),
+      'envFilePath false vs default true'
+    ).toThrow(/RESTORE_MODE_CONFLICT/);
+
+    // B. Matching true succeeds
+    expect(
+      resolveEffectiveRestoreMode({
+        env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: dedicatedTrue, RESTORE_MODE: 'true' },
+        defaultEnvFilePath: defaultProdEnv,
+        platform: 'linux',
+      }),
+      'matching true across dedicated, default, and direct'
+    ).toMatchObject({ effective: true, source: 'both', fileValue: true, shellValue: true });
+
+    // B. Reverse conflict (default=false vs dedicated/direct=true)
+    writeFile(defaultProdEnv, 'RESTORE_MODE=false\n');
+    expect(
+      () =>
+        resolveEffectiveRestoreMode({
+          env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: dedicatedTrue },
+          defaultEnvFilePath: defaultProdEnv,
+          platform: 'linux',
+        }),
+      'dedicated true vs default false'
+    ).toThrow(/RESTORE_MODE_CONFLICT/);
+    expect(
+      () =>
+        resolveEffectiveRestoreMode({
+          env: { RESTORE_MODE: 'true' },
+          defaultEnvFilePath: defaultProdEnv,
+          platform: 'linux',
+        }),
+      'direct true vs default false'
+    ).toThrow(/RESTORE_MODE_CONFLICT/);
+    expect(
+      resolveEffectiveRestoreMode({ env: {}, defaultEnvFilePath: defaultProdEnv, platform: 'linux' }),
+      'default inactive prod.env'
+    ).toMatchObject({ effective: false, source: 'file', filePresent: true, fileValue: false });
+
+    // C. Explicit LAWOFFICE_ENV_FILE replaces the default in both opposite-value directions
+    writeFile(defaultProdEnv, 'RESTORE_MODE=true\n');
+    expect(
+      resolveEffectiveRestoreMode({
+        env: { LAWOFFICE_ENV_FILE: customFalse },
+        defaultEnvFilePath: defaultProdEnv,
+        platform: 'linux',
+      }),
+      'explicit custom false replaces default true'
+    ).toMatchObject({ effective: false, source: 'file', filePresent: true, fileValue: false });
+    expect(
+      resolveEffectiveRestoreMode({
+        env: { LAWOFFICE_ENV_FILE: defaultProdEnv, LAWOFFICE_RESTORE_MODE_HOST_FILE: dedicatedTrue },
+        defaultEnvFilePath: defaultProdEnv,
+        platform: 'linux',
+      }),
+      'explicit same path as default deduplicated'
+    ).toMatchObject({ effective: true, source: 'file', filePresent: true, fileValue: true });
+
+    writeFile(defaultProdEnv, 'RESTORE_MODE=false\n');
+    expect(
+      resolveEffectiveRestoreMode({
+        env: { LAWOFFICE_ENV_FILE: customTrue },
+        defaultEnvFilePath: defaultProdEnv,
+        platform: 'linux',
+      }),
+      'explicit custom true replaces default false'
+    ).toMatchObject({ effective: true, source: 'file', filePresent: true, fileValue: true });
+
+    // C. Hard-link physical alias to default prod.env
+    const hardLinkAlias = path.join(dir, 'prod-hardlink.env');
+    let hardLinkOk = false;
+    try {
+      fs.linkSync(defaultProdEnv, hardLinkAlias);
+      hardLinkOk = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EXDEV')) {
+        throw err;
+      }
+    }
+    if (hardLinkOk) {
+      writeFile(defaultProdEnv, 'RESTORE_MODE=true\n');
+      expect(
+        resolveEffectiveRestoreMode({
+          env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: hardLinkAlias },
+          defaultEnvFilePath: defaultProdEnv,
+          platform: 'linux',
+        }),
+        'hard-link alias to default deduplicated'
+      ).toMatchObject({ effective: true, source: 'file', fileValue: true });
+    }
+
+    // D. Invalid explicit overrides and default file errors
+    for (const [label, env] of [
+      ['empty LAWOFFICE_ENV_FILE', { LAWOFFICE_ENV_FILE: '' }],
+      ['whitespace LAWOFFICE_ENV_FILE', { LAWOFFICE_ENV_FILE: '   ' }],
+    ] as const) {
+      expect(
+        () => resolveEffectiveRestoreMode({ env, defaultEnvFilePath: defaultProdEnv, platform: 'linux' }),
+        label
+      ).toThrow(/UNREADABLE_RESTORE_MODE_FILE/);
+    }
+
+    for (const [label, content, errRe] of [
+      ['invalid boolean', 'RESTORE_MODE=maybe\n', /INVALID_RESTORE_MODE/],
+      ['duplicate same value', 'RESTORE_MODE=true\nRESTORE_MODE=true\n', /CONTRADICTORY_RESTORE_MODE/],
+      ['duplicate opposite value', 'RESTORE_MODE=true\nRESTORE_MODE=false\n', /CONTRADICTORY_RESTORE_MODE/],
+      ['mixed = and :', 'RESTORE_MODE=false\nRESTORE_MODE: true\n', /CONTRADICTORY_RESTORE_MODE/],
+      ['multiline bare CR', 'RESTORE_MODE=true\rEXTRA=1\n', /INVALID_RESTORE_MODE/],
+      ['unclosed quote', 'RESTORE_MODE="true\n', /INVALID_RESTORE_MODE/],
+      ['reserved sentinel', 'RESTORE_MODE=__UNSET__\n', /INVALID_RESTORE_MODE/],
+    ] as const) {
+      writeFile(defaultProdEnv, content);
+      expect(
+        () => resolveEffectiveRestoreMode({ env: {}, defaultEnvFilePath: defaultProdEnv, platform: 'linux' }),
+        label
+      ).toThrow(errRe);
+    }
+
+    // D. Directory as prod.env
+    fs.unlinkSync(defaultProdEnv);
+    fs.mkdirSync(defaultProdEnv);
+    expect(
+      () => resolveEffectiveRestoreMode({ env: {}, defaultEnvFilePath: defaultProdEnv, platform: 'linux' }),
+      'directory as default prod.env'
+    ).toThrow(/UNREADABLE_RESTORE_MODE_FILE/);
+
+    // D. Missing prod.env when config dir exists
+    fs.rmSync(defaultProdEnv, { recursive: true, force: true });
+    expect(
+      () => resolveEffectiveRestoreMode({ env: {}, defaultEnvFilePath: defaultProdEnv, platform: 'linux' }),
+      'missing default prod.env inside existing config dir'
+    ).toThrow(/UNREADABLE_RESTORE_MODE_FILE/);
+
+    // D. Symlink and dangling symlink as prod.env (when platform permits creating symlinks)
+    const symlinkTarget = writeFile(path.join(dir, 'sym-target.env'), 'RESTORE_MODE=true\n');
+    let symlinksOk = false;
+    try {
+      fs.symlinkSync(symlinkTarget, defaultProdEnv);
+      symlinksOk = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) {
+        throw err;
+      }
+    }
+    if (symlinksOk) {
+      expect(
+        () => resolveEffectiveRestoreMode({ env: {}, defaultEnvFilePath: defaultProdEnv, platform: 'linux' }),
+        'symlink default prod.env rejected'
+      ).toThrow(/UNREADABLE_RESTORE_MODE_FILE/);
+      fs.unlinkSync(defaultProdEnv);
+      fs.symlinkSync(path.join(dir, 'does-not-exist.env'), defaultProdEnv);
+      expect(
+        () => resolveEffectiveRestoreMode({ env: {}, defaultEnvFilePath: defaultProdEnv, platform: 'linux' }),
+        'dangling symlink default prod.env rejected'
+      ).toThrow(/UNREADABLE_RESTORE_MODE_FILE/);
+      fs.unlinkSync(defaultProdEnv);
+
+      // Symlinked config directory rejected
+      const symConfigDir = path.join(dir, 'sym-etc-lawoffice');
+      fs.symlinkSync(prodDir, symConfigDir);
+      expect(
+        () =>
+          resolveEffectiveRestoreMode({
+            env: {},
+            defaultEnvFilePath: path.join(symConfigDir, 'prod.env'),
+            platform: 'linux',
+          }),
+        'symlinked config dir rejected'
+      ).toThrow(/UNREADABLE_RESTORE_MODE_FILE/);
+      fs.unlinkSync(symConfigDir);
+    }
+
+    // D. Non-directory config path rejected
+    const fileConfigPath = writeFile(path.join(dir, 'not-a-dir'), 'x\n');
+    expect(
+      () =>
+        resolveEffectiveRestoreMode({
+          env: {},
+          defaultEnvFilePath: path.join(fileConfigPath, 'prod.env'),
+          platform: 'linux',
+        }),
+      'regular file as config dir rejected'
+    ).toThrow(/UNREADABLE_RESTORE_MODE_FILE/);
+
+    // F. Missing config dir: clean host defaults false, but production secret hint fails closed
+    const absentDir = path.join(dir, 'absent-lawoffice');
+    const absentDefaultEnv = path.join(absentDir, 'prod.env');
+    expect(
+      resolveEffectiveRestoreMode({ env: {}, defaultEnvFilePath: absentDefaultEnv, platform: 'linux' }),
+      'clean host without config dir defaults false'
+    ).toMatchObject({ effective: false, source: 'default', filePresent: false, shellPresent: false });
+    expect(
+      resolveEffectiveRestoreMode({
+        env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: dedicatedTrue },
+        defaultEnvFilePath: absentDefaultEnv,
+        platform: 'linux',
+      }),
+      'standalone dedicated file without config dir'
+    ).toMatchObject({ effective: true, source: 'file', filePresent: true, fileValue: true });
+    expect(
+      () =>
+        resolveEffectiveRestoreMode({
+          env: { LAWOFFICE_SECRETS_DIR: path.join(absentDir, 'secrets') },
+          defaultEnvFilePath: absentDefaultEnv,
+          platform: 'linux',
+        }),
+      'missing config dir with LAWOFFICE_SECRETS_DIR hint fails closed'
+    ).toThrow(/UNREADABLE_RESTORE_MODE_FILE/);
+    expect(
+      () =>
+        resolveEffectiveRestoreMode({
+          env: { DATABASE_URL_FILE: path.join(absentDir, 'secrets', 'db_url') },
+          defaultEnvFilePath: absentDefaultEnv,
+          platform: 'linux',
+        }),
+      'missing config dir with DATABASE_URL_FILE hint fails closed'
+    ).toThrow(/UNREADABLE_RESTORE_MODE_FILE/);
+
+    // F. Windows platform skips implicit POSIX /etc/lawoffice lookup
+    writeFile(defaultProdEnv, 'RESTORE_MODE=true\n');
+    expect(
+      resolveEffectiveRestoreMode({ env: {}, defaultEnvFilePath: defaultProdEnv, platform: 'win32' }),
+      'win32 skips implicit default prod.env'
+    ).toMatchObject({ effective: false, source: 'default', filePresent: false });
+
+    // Package script entry points & runbook source-selection parity
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+      scripts: Record<string, string>;
+    };
+    expect(pkg.scripts['ops:backup']).toBe('node ops/scripts/run-backup.mjs');
+    expect(pkg.scripts['ops:backup:retention']).toBe('node ops/scripts/run-retention.mjs');
+    expect(pkg.scripts['ops:restore']).toBe('node ops/scripts/run-restore.mjs');
+
+    const backupRunbook = fs.readFileSync(path.resolve(process.cwd(), 'ops/runbooks/backup-and-recovery.md'), 'utf8');
+    const deployRunbook = fs.readFileSync(path.resolve(process.cwd(), 'ops/runbooks/deployment-and-access.md'), 'utf8');
+    for (const [name, content] of [
+      ['backup-and-recovery.md', backupRunbook],
+      ['deployment-and-access.md', deployRunbook],
+    ] as const) {
+      expect(content, `${name} documents default /etc/lawoffice/prod.env for direct Node`).toContain('/etc/lawoffice/prod.env');
+      expect(content, `${name} documents LAWOFFICE_ENV_FILE empty difference`).toContain('UNREADABLE_RESTORE_MODE_FILE');
+      expect(content, `${name} documents standalone overlay`).toContain('docker-compose.backup.standalone.yml');
     }
   });
 });

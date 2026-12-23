@@ -8119,4 +8119,408 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       fs.rmSync(r6Dir, { recursive: true, force: true });
     }
   }, 360_000);
+
+  it('T19 R7-01: direct Node host commands inspect literal /etc/lawoffice/prod.env in isolated Linux container across Cases A-G', async () => {
+    assertActiveDockerContextIsLocal();
+    const PINNED_NODE_IMAGE =
+      'public.ecr.aws/docker/library/node:26.13.0-bookworm-slim@sha256:add5c17c14752c54d2f3d519ec46a3815684d41c33f198bcb09fb998f7dcbf68';
+
+    // Ensure pinned digest Node image is available locally (pull explicitly if absent on fresh CI runner; never use --pull always)
+    const imgCheck = spawnSync('docker', ['image', 'inspect', PINNED_NODE_IMAGE], {
+      env: buildIsolatedTestEnv(),
+      encoding: 'utf8',
+      timeout: 15_000,
+      windowsHide: true,
+    });
+    if (imgCheck.status !== 0) {
+      const pullRes = spawnSync('docker', ['pull', PINNED_NODE_IMAGE], {
+        env: buildIsolatedTestEnv(),
+        encoding: 'utf8',
+        timeout: 180_000,
+        windowsHide: true,
+      });
+      expect(pullRes.status, `failed to pull pinned Node image: ${pullRes.stderr}`).toBe(0);
+    }
+
+    // Verify package.json entry points match the scripts tested below
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(REPO_ROOT, 'package.json'), 'utf8')) as {
+      scripts: Record<string, string>;
+    };
+    expect(pkg.scripts['ops:backup']).toBe('node ops/scripts/run-backup.mjs');
+    expect(pkg.scripts['ops:backup:retention']).toBe('node ops/scripts/run-retention.mjs');
+    expect(pkg.scripts['ops:restore']).toBe('node ops/scripts/run-restore.mjs');
+
+    const r7Dir = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-t19-r7-01-${process.pid}-${Date.now()}-`));
+    createdTempDirs.push(r7Dir);
+
+    const scriptsHostDir = path.resolve(REPO_ROOT, 'ops/scripts').replace(/\\/g, '/');
+    const nodeModulesHostDir = path.resolve(REPO_ROOT, 'node_modules').replace(/\\/g, '/');
+    const preloadHostPath = path.join(r7Dir, 'r7-preload.mjs');
+    const runnerHostPath = path.join(r7Dir, 'r7-fn-runner.mjs');
+    const extraDir = path.join(r7Dir, 'extra-env');
+    fs.mkdirSync(extraDir, { recursive: true });
+
+    const writeFixture = (dirPath: string, name: string, content: string): string => {
+      const p = path.join(dirPath, name);
+      fs.writeFileSync(p, content, 'utf8');
+      if (process.platform !== 'win32') fs.chmodSync(p, 0o644);
+      return p;
+    };
+
+    writeFixture(extraDir, 'comment.env', '# comment only\n');
+    writeFixture(extraDir, 'false.env', 'RESTORE_MODE=false\n');
+    writeFixture(extraDir, 'true.env', 'RESTORE_MODE=true\n');
+    writeFixture(extraDir, 'custom-false.env', 'RESTORE_MODE=false\n');
+    writeFixture(extraDir, 'custom-true.env', 'RESTORE_MODE=true\n');
+
+    // --import preload installed BEFORE any CLI module loads; intercepts every child_process.spawnSync call
+    fs.writeFileSync(
+      preloadHostPath,
+      [
+        "import cp from 'node:child_process';",
+        "import fs from 'node:fs';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        'const logPath = process.env.R7_CALL_LOG;',
+        "if (!logPath) { process.stderr.write('R7_PRELOAD_MISSING_LOG\\n'); process.exit(96); }",
+        'const calls = [];',
+        'const flush = () => fs.writeFileSync(logPath, JSON.stringify(calls), "utf8");',
+        'flush();',
+        'cp.spawnSync = (cmd, args = []) => {',
+        '  const argv = Array.isArray(args) ? args.map(String) : [];',
+        '  const isVersion = String(cmd) === "restic" && argv.length === 1 && (argv[0] === "--version" || argv[0] === "version");',
+        '  const getArgVal = (flag) => { const idx = argv.indexOf(flag); return idx >= 0 && idx + 1 < argv.length ? argv[idx + 1] : null; };',
+        '  calls.push({',
+        '    cmd: String(cmd),',
+        '    args: argv,',
+        '    isVersion,',
+        '    isSnapshots: argv.includes("snapshots"),',
+        '    isForget: argv.includes("forget"),',
+        '    isPrune: argv.includes("forget") && argv.includes("--prune"),',
+        '    isDryRun: argv.includes("forget") && argv.includes("--dry-run"),',
+        '    host: getArgVal("--host"),',
+        '    tag: getArgVal("--tag"),',
+        '    keepDaily: getArgVal("--keep-daily"),',
+        '    keepWeekly: getArgVal("--keep-weekly"),',
+        '    keepMonthly: getArgVal("--keep-monthly"),',
+        '  });',
+        '  flush();',
+        '  if (isVersion) return { status: 0, stdout: "restic 0.17.3 synthetic", stderr: "", pid: 1, output: [null, "", ""], signal: null };',
+        '  return { status: 0, stdout: "[]", stderr: "", pid: 1, output: [null, "[]", ""], signal: null };',
+        '};',
+        'syncBuiltinESMExports();',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    // Helper script to exercise the 4 exported operations directly inside a fresh Node process
+    fs.writeFileSync(
+      runnerHostPath,
+      [
+        "import { runCoordinatedBackup } from '/scripts/run-backup.mjs';",
+        "import { runRetentionPolicy } from '/scripts/run-retention.mjs';",
+        "import { runCleanRestore, certifyRestoredEnvironment } from '/scripts/run-restore.mjs';",
+        'const op = process.argv[2];',
+        'try {',
+        '  if (op === "backup") {',
+        '    await runCoordinatedBackup({ databaseUrl: "postgresql://invalid", storageRoot: "/tmp/nonexistent-storage", resticRepo: "/nonexistent", resticPassword: "synthetic" });',
+        '  } else if (op === "retention") {',
+        '    runRetentionPolicy({ resticRepo: "/nonexistent", resticPassword: "synthetic", dryRun: true });',
+        '  } else if (op === "restore") {',
+        '    await runCleanRestore({ targetDbUrl: "postgresql://invalid", sourceDbUrl: "postgresql://invalid", targetStorageRoot: "/tmp/nonexistent-restore", resticRepo: "/nonexistent", resticPassword: "synthetic" });',
+        '  } else if (op === "certify") {',
+        '    await certifyRestoredEnvironment({ targetDbUrl: "postgresql://invalid", drillId: "unused-r7", observedVerification: {} });',
+        '  } else {',
+        '    throw new Error("UNKNOWN_OP");',
+        '  }',
+        '  process.exit(0);',
+        '} catch (err) {',
+        '  process.stderr.write((err instanceof Error ? err.message : String(err)) + "\\n");',
+        '  process.exit(1);',
+        '}',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    // Create isolated read-only fixture dirs for active, inactive, and comment-only prod.env
+    const etcActive = path.join(r7Dir, 'etc-active');
+    const etcInactive = path.join(r7Dir, 'etc-inactive');
+    const etcComment = path.join(r7Dir, 'etc-comment');
+    for (const d of [etcActive, etcInactive, etcComment]) fs.mkdirSync(d, { recursive: true });
+    writeFixture(etcActive, 'prod.env', 'RESTORE_MODE=true\n');
+    writeFixture(etcInactive, 'prod.env', 'RESTORE_MODE=false\n');
+    writeFixture(etcComment, 'prod.env', '# comment only\n');
+
+    type InterceptedCall = {
+      cmd: string;
+      args: string[];
+      isVersion: boolean;
+      isSnapshots: boolean;
+      isForget: boolean;
+      isPrune: boolean;
+      isDryRun: boolean;
+      host: string | null;
+      tag: string | null;
+      keepDaily: string | null;
+      keepWeekly: string | null;
+      keepMonthly: string | null;
+    };
+
+    type ProbeResult = {
+      exitStatus: number | null;
+      stdout: string;
+      stderr: string;
+      calls: InterceptedCall[];
+      preloadInitialized: boolean;
+    };
+
+    const runLinuxProbe = (opts: {
+      etcMode: 'active' | 'inactive' | 'comment' | 'none' | 'tmpfs';
+      shellSetup?: string;
+      nodeArgs: string[];
+      env?: Record<string, string>;
+      mountNodeModules?: boolean;
+      cwd?: string;
+    }): ProbeResult => {
+      const dockerArgs = [
+        'run', '--pull', 'never', '--network', 'none', '--read-only', '--rm',
+        '--user', '10001:10001',
+        '--cap-drop', 'ALL',
+        '--tmpfs', '/tmp:rw,uid=10001,gid=10001,mode=0755',
+        '-v', `${scriptsHostDir}:/scripts:ro`,
+        '-v', `${extraDir.replace(/\\/g, '/')}:/extra:ro`,
+        '-v', `${preloadHostPath.replace(/\\/g, '/')}:/preload.mjs:ro`,
+        '-v', `${runnerHostPath.replace(/\\/g, '/')}:/fn-runner.mjs:ro`,
+      ];
+      if (opts.mountNodeModules !== false) {
+        dockerArgs.push('-v', `${nodeModulesHostDir}:/node_modules:ro`);
+      }
+      if (opts.etcMode === 'active') {
+        dockerArgs.push('-v', `${etcActive.replace(/\\/g, '/')}:/etc/lawoffice:ro`);
+      } else if (opts.etcMode === 'inactive') {
+        dockerArgs.push('-v', `${etcInactive.replace(/\\/g, '/')}:/etc/lawoffice:ro`);
+      } else if (opts.etcMode === 'comment') {
+        dockerArgs.push('-v', `${etcComment.replace(/\\/g, '/')}:/etc/lawoffice:ro`);
+      } else if (opts.etcMode === 'tmpfs') {
+        dockerArgs.push('--tmpfs', '/etc/lawoffice:rw,uid=10001,gid=10001,mode=0755');
+      }
+
+      // Narrow container env; NODE_ENV intentionally omitted to prove no NODE_ENV assumption
+      dockerArgs.push(
+        '-e', 'R7_CALL_LOG=/tmp/r7-calls.json',
+        '-e', 'RESTIC_REPOSITORY=/nonexistent',
+        '-e', 'RESTIC_PASSWORD=synthetic',
+        '-e', 'DATABASE_URL_FILE=/no/sentinel',
+        '-e', 'RESTORE_DATABASE_URL_FILE=/no/sentinel',
+        '-e', 'SOURCE_DATABASE_URL_FILE=/no/sentinel',
+        '-e', 'KEY_ESCROW_PASSPHRASE_FILE=/no/sentinel'
+      );
+      if (opts.env) {
+        for (const [k, v] of Object.entries(opts.env)) {
+          dockerArgs.push('-e', `${k}=${v}`);
+        }
+      }
+      const workdir = opts.cwd ?? '/tmp';
+      const innerCmd = [
+        opts.shellSetup ? `(${opts.shellSetup}) || exit 95` : '',
+        `cd ${workdir}`,
+        'node --import /preload.mjs ' + opts.nodeArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(' '),
+        'rc=$?',
+        'if [ -f /tmp/r7-calls.json ]; then printf "\\n__R7_CALLS__=%s\\n" "$(cat /tmp/r7-calls.json)"; else printf "\\n__R7_CALLS__=MISSING\\n"; fi',
+        'exit $rc',
+      ]
+        .filter(Boolean)
+        .join('; ');
+
+      dockerArgs.push('--entrypoint', '/bin/sh', PINNED_NODE_IMAGE, '-c', innerCmd);
+
+      // Poison ambient parent env in test process; buildIsolatedTestEnv must exclude all ambient vars
+      const r = spawnSync('docker', dockerArgs, {
+        env: buildIsolatedTestEnv({
+          baseEnv: {
+            ...process.env,
+            RESTIC_REPOSITORY: 's3:https://ambient-poison.invalid/bucket',
+            RESTIC_PRUNE_REPOSITORY: 's3:https://ambient-poison.invalid/prune',
+            AWS_ACCESS_KEY_ID: 'AMBIENTPOISON',
+            LAWOFFICE_ENV_FILE: '/ambient/poison.env',
+            RESTORE_MODE: 'false',
+          },
+        }),
+        encoding: 'utf8',
+        timeout: 45_000,
+        windowsHide: true,
+      });
+      if (r.error) throw r.error;
+      const combinedOut = r.stdout ?? '';
+      expect(r.status, `container setup failed (rc=95): ${r.stderr}`).not.toBe(95);
+      const markerIdx = combinedOut.lastIndexOf('\n__R7_CALLS__=');
+      expect(markerIdx, `probe missing call-log marker: ${r.stderr}`).toBeGreaterThanOrEqual(0);
+      const rawCalls = combinedOut.slice(markerIdx + '\n__R7_CALLS__='.length).trim();
+      const stdout = combinedOut.slice(0, markerIdx);
+      const preloadInitialized = rawCalls !== 'MISSING';
+      expect(preloadInitialized, `preload failed to initialize: ${r.stderr}`).toBe(true);
+      const calls = JSON.parse(rawCalls) as InterceptedCall[];
+      return {
+        exitStatus: r.status,
+        stdout,
+        stderr: r.stderr ?? '',
+        calls,
+        preloadInitialized,
+      };
+    };
+
+    const caseOutcomes: Array<{ caseId: string; op: string; effective: string; exit: number | null; calls: number; prunes: number; dryRuns: number }> = [];
+    let blockedToolCalls = 0;
+    let totalInterceptedPrunes = 0;
+    let totalInterceptedDryRuns = 0;
+    const assertAndRecord = (
+      caseId: string,
+      op: string,
+      effective: string,
+      res: ProbeResult,
+      expectation: {
+        exitNonZero: boolean;
+        diagContains: string;
+        exactCalls: number;
+        exactPrunes?: number;
+        exactDryRuns?: number;
+      }
+    ) => {
+      const combined = `${res.stdout}\n${res.stderr}`;
+      if (expectation.exitNonZero) {
+        expect(res.exitStatus, `${caseId}: expected non-zero exit (${combined})`).not.toBe(0);
+      } else {
+        expect(res.exitStatus, `${caseId}: expected exit 0 (${combined})`).toBe(0);
+      }
+      if (expectation.diagContains) {
+        expect(combined, `${caseId}: diagnostic`).toContain(expectation.diagContains);
+      }
+      expect(res.calls.length, `${caseId}: intercepted tool calls`).toBe(expectation.exactCalls);
+      const prunes = res.calls.filter((c) => c.isPrune).length;
+      const dryRuns = res.calls.filter((c) => c.isDryRun).length;
+      if (expectation.exactPrunes !== undefined) {
+        expect(prunes, `${caseId}: prune count`).toBe(expectation.exactPrunes);
+      }
+      if (expectation.exactDryRuns !== undefined) {
+        expect(dryRuns, `${caseId}: dry-run count`).toBe(expectation.exactDryRuns);
+      }
+      if (expectation.exactCalls === 0) blockedToolCalls += res.calls.length;
+      totalInterceptedPrunes += prunes;
+      totalInterceptedDryRuns += dryRuns;
+      caseOutcomes.push({
+        caseId,
+        op,
+        effective,
+        exit: res.exitStatus,
+        calls: res.calls.length,
+        prunes,
+        dryRuns,
+      });
+    };
+
+    // --- Case A: Default active (/etc/lawoffice/prod.env = true, no LAWOFFICE_ENV_FILE) ---
+    assertAndRecord('A1-retention-no-args', 'retention-cli', 'active', runLinuxProbe({ etcMode: 'active', nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_ACTIVE', exactCalls: 0, exactPrunes: 0, exactDryRuns: 0 });
+    assertAndRecord('A2-retention-live-flag', 'retention-cli', 'active', runLinuxProbe({ etcMode: 'active', nodeArgs: ['/scripts/run-retention.mjs', '--dry-run=false'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_ACTIVE', exactCalls: 0, exactPrunes: 0, exactDryRuns: 0 });
+    assertAndRecord('A3-retention-dry-run', 'retention-cli', 'active', runLinuxProbe({ etcMode: 'active', nodeArgs: ['/scripts/run-retention.mjs', '--dry-run'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_ACTIVE', exactCalls: 0, exactPrunes: 0, exactDryRuns: 0 });
+    assertAndRecord('A4-backup-no-exports', 'backup-cli', 'active', runLinuxProbe({ etcMode: 'active', nodeArgs: ['/scripts/run-backup.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_ACTIVE', exactCalls: 0 });
+    assertAndRecord('A5-restore-no-exports', 'restore-cli', 'active', runLinuxProbe({ etcMode: 'active', nodeArgs: ['/scripts/run-restore.mjs'] }), { exitNonZero: true, diagContains: '/no/sentinel', exactCalls: 0 });
+    assertAndRecord('A6-retention-explicit-default', 'retention-cli', 'active', runLinuxProbe({ etcMode: 'active', env: { LAWOFFICE_ENV_FILE: '/etc/lawoffice/prod.env' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_ACTIVE', exactCalls: 0 });
+    assertAndRecord('A7-retention-direct-true', 'retention-cli', 'active', runLinuxProbe({ etcMode: 'active', env: { RESTORE_MODE: 'true' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_ACTIVE', exactCalls: 0 });
+
+    // --- Case B: Additional sources & conflicts ---
+    assertAndRecord('B1-dedicated-comment-plus-default-true', 'retention-cli', 'active', runLinuxProbe({ etcMode: 'active', env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: '/extra/comment.env' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_ACTIVE', exactCalls: 0 });
+    assertAndRecord('B2-dedicated-false-vs-default-true', 'retention-cli', 'conflict', runLinuxProbe({ etcMode: 'active', env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: '/extra/false.env' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_CONFLICT', exactCalls: 0 });
+    assertAndRecord('B3-mounted-false-vs-default-true', 'retention-cli', 'conflict', runLinuxProbe({ etcMode: 'active', env: { LAWOFFICE_RESTORE_MODE_FILE: '/extra/false.env' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_CONFLICT', exactCalls: 0 });
+    assertAndRecord('B4-direct-false-vs-default-true', 'retention-cli', 'conflict', runLinuxProbe({ etcMode: 'active', env: { RESTORE_MODE: 'false' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_CONFLICT', exactCalls: 0 });
+    assertAndRecord('B5-forwarded-false-vs-default-true', 'retention-cli', 'conflict', runLinuxProbe({ etcMode: 'active', env: { LAWOFFICE_SHELL_RESTORE_MODE: 'false' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_CONFLICT', exactCalls: 0 });
+    assertAndRecord('B6-reverse-dedicated-true-vs-default-false', 'retention-cli', 'conflict', runLinuxProbe({ etcMode: 'inactive', env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: '/extra/true.env' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_CONFLICT', exactCalls: 0 });
+    assertAndRecord('B7-matching-true', 'retention-cli', 'active', runLinuxProbe({ etcMode: 'active', env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: '/extra/true.env', RESTORE_MODE: 'true' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_ACTIVE', exactCalls: 0 });
+
+    // --- Case C: Explicit selection, physical alias & late conflict ---
+    const c1 = runLinuxProbe({ etcMode: 'active', env: { LAWOFFICE_ENV_FILE: '/extra/custom-false.env' }, nodeArgs: ['/scripts/run-retention.mjs', '--dry-run'] });
+    assertAndRecord('C1-custom-false-replaces-default-true', 'retention-cli', 'inactive', c1, { exitNonZero: false, diagContains: '"dryRun": true', exactCalls: 3, exactPrunes: 0, exactDryRuns: 1 });
+    assertAndRecord('C2-custom-true-replaces-default-false', 'retention-cli', 'active', runLinuxProbe({ etcMode: 'inactive', env: { LAWOFFICE_ENV_FILE: '/extra/custom-true.env' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_ACTIVE', exactCalls: 0 });
+    assertAndRecord('C3-repeated-same-path', 'retention-cli', 'active', runLinuxProbe({ etcMode: 'active', env: { LAWOFFICE_ENV_FILE: '/etc/lawoffice/prod.env', LAWOFFICE_RESTORE_MODE_FILE: '/etc/lawoffice/prod.env' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_ACTIVE', exactCalls: 0 });
+    assertAndRecord('C4-hardlink-alias', 'retention-cli', 'active', runLinuxProbe({ etcMode: 'tmpfs', shellSetup: 'printf "RESTORE_MODE=true\\n" > /etc/lawoffice/prod.env && ln /etc/lawoffice/prod.env /etc/lawoffice/prod-link.env', env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: '/etc/lawoffice/prod-link.env' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_ACTIVE', exactCalls: 0 });
+    assertAndRecord('C5-late-conflicting-input', 'retention-cli', 'conflict', runLinuxProbe({ etcMode: 'comment', env: { LAWOFFICE_RESTORE_MODE_FILE: '/extra/false.env', LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: '/extra/true.env' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_CONFLICT', exactCalls: 0 });
+
+    // --- Case D: Invalid inputs, symlinks, missing file & unreadable UID 10001 ---
+    assertAndRecord('D1-empty-override', 'retention-cli', 'error', runLinuxProbe({ etcMode: 'active', env: { LAWOFFICE_ENV_FILE: '' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'UNREADABLE_RESTORE_MODE_FILE', exactCalls: 0 });
+    assertAndRecord('D2-invalid-boolean', 'retention-cli', 'error', runLinuxProbe({ etcMode: 'tmpfs', shellSetup: 'printf "RESTORE_MODE=maybe\\n" > /etc/lawoffice/prod.env', nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'INVALID_RESTORE_MODE', exactCalls: 0 });
+    assertAndRecord('D3-dup-same', 'retention-cli', 'error', runLinuxProbe({ etcMode: 'tmpfs', shellSetup: 'printf "RESTORE_MODE=true\\nRESTORE_MODE=true\\n" > /etc/lawoffice/prod.env', nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'CONTRADICTORY_RESTORE_MODE', exactCalls: 0 });
+    assertAndRecord('D4-dup-opposite', 'retention-cli', 'error', runLinuxProbe({ etcMode: 'tmpfs', shellSetup: 'printf "RESTORE_MODE=true\\nRESTORE_MODE=false\\n" > /etc/lawoffice/prod.env', nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'CONTRADICTORY_RESTORE_MODE', exactCalls: 0 });
+    assertAndRecord('D5-dup-mixed-eq-colon', 'retention-cli', 'error', runLinuxProbe({ etcMode: 'tmpfs', shellSetup: 'printf "RESTORE_MODE=false\\nRESTORE_MODE: true\\n" > /etc/lawoffice/prod.env', nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'CONTRADICTORY_RESTORE_MODE', exactCalls: 0 });
+    assertAndRecord('D6-multiline-cr', 'retention-cli', 'error', runLinuxProbe({ etcMode: 'tmpfs', shellSetup: 'printf "RESTORE_MODE=true\\rEXTRA=1\\n" > /etc/lawoffice/prod.env', nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'INVALID_RESTORE_MODE', exactCalls: 0 });
+    assertAndRecord('D7-directory-as-prod-env', 'retention-cli', 'error', runLinuxProbe({ etcMode: 'tmpfs', shellSetup: 'mkdir /etc/lawoffice/prod.env', nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'UNREADABLE_RESTORE_MODE_FILE', exactCalls: 0 });
+    assertAndRecord('D8-symlink-prod-env', 'retention-cli', 'error', runLinuxProbe({ etcMode: 'tmpfs', shellSetup: 'ln -s /extra/true.env /etc/lawoffice/prod.env', nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'UNREADABLE_RESTORE_MODE_FILE', exactCalls: 0 });
+    assertAndRecord('D9-dangling-symlink', 'retention-cli', 'error', runLinuxProbe({ etcMode: 'tmpfs', shellSetup: 'ln -s /extra/does-not-exist.env /etc/lawoffice/prod.env', nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'UNREADABLE_RESTORE_MODE_FILE', exactCalls: 0 });
+    assertAndRecord('D10-missing-prod-env-in-dir', 'retention-cli', 'error', runLinuxProbe({ etcMode: 'tmpfs', nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'UNREADABLE_RESTORE_MODE_FILE', exactCalls: 0 });
+    assertAndRecord('D11-unreadable-mode-0000-uid10001', 'retention-cli', 'error', runLinuxProbe({ etcMode: 'tmpfs', shellSetup: 'printf "RESTORE_MODE=true\\n" > /etc/lawoffice/prod.env && chmod 0000 /etc/lawoffice/prod.env', nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'UNREADABLE_RESTORE_MODE_FILE', exactCalls: 0 });
+    assertAndRecord('D12-untraversable-dir-uid10001', 'retention-cli', 'error', runLinuxProbe({ etcMode: 'tmpfs', shellSetup: 'printf "RESTORE_MODE=true\\n" > /etc/lawoffice/prod.env && chmod 0000 /etc/lawoffice', nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'UNREADABLE_RESTORE_MODE_FILE', exactCalls: 0 });
+
+    // --- Case E: Inactive controls (verify interception is live and args match policy) ---
+    const e1 = runLinuxProbe({ etcMode: 'inactive', nodeArgs: ['/scripts/run-retention.mjs'] });
+    assertAndRecord('E1-inactive-live-retention', 'retention-cli', 'inactive', e1, { exitNonZero: false, diagContains: '"dryRun": false', exactCalls: 5, exactPrunes: 1, exactDryRuns: 0 });
+    const e1Forget = e1.calls.find((c) => c.isForget);
+    expect(e1Forget?.isPrune).toBe(true);
+    expect(e1Forget?.host).toBe('lawoffice-default-prod');
+    expect(e1Forget?.tag).toBe('backup-set:lawoffice-default:prod:primary');
+    expect(e1Forget?.keepDaily).toBe('14');
+    expect(e1Forget?.keepWeekly).toBe('8');
+    expect(e1Forget?.keepMonthly).toBe('12');
+
+    const e2 = runLinuxProbe({ etcMode: 'inactive', nodeArgs: ['/scripts/run-retention.mjs', '--dry-run'] });
+    assertAndRecord('E2-inactive-dry-run-retention', 'retention-cli', 'inactive', e2, { exitNonZero: false, diagContains: '"dryRun": true', exactCalls: 3, exactPrunes: 0, exactDryRuns: 1 });
+    assertAndRecord('E3-inactive-backup-reaches-sentinel', 'backup-cli', 'inactive', runLinuxProbe({ etcMode: 'inactive', nodeArgs: ['/scripts/run-backup.mjs'] }), { exitNonZero: true, diagContains: '/no/sentinel', exactCalls: 0 });
+    assertAndRecord('E4-inactive-restore-required', 'restore-cli', 'inactive', runLinuxProbe({ etcMode: 'inactive', nodeArgs: ['/scripts/run-restore.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_REQUIRED', exactCalls: 0 });
+
+    // --- Case F: Isolation (clean host without /etc/lawoffice vs secret-path hint) ---
+    const f1 = runLinuxProbe({ etcMode: 'none', nodeArgs: ['/scripts/run-retention.mjs', '--dry-run'] });
+    assertAndRecord('F1-clean-host-no-etc-dry-run', 'retention-cli', 'default-false', f1, { exitNonZero: false, diagContains: '"dryRun": true', exactCalls: 3, exactPrunes: 0, exactDryRuns: 1 });
+    assertAndRecord('F2-clean-host-restore-required', 'restore-cli', 'default-false', runLinuxProbe({ etcMode: 'none', nodeArgs: ['/scripts/run-restore.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_REQUIRED', exactCalls: 0 });
+    assertAndRecord('F3-missing-etc-with-secret-hint', 'retention-cli', 'error', runLinuxProbe({ etcMode: 'none', env: { DATABASE_URL_FILE: '/etc/lawoffice/secrets/db_url' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'UNREADABLE_RESTORE_MODE_FILE', exactCalls: 0 });
+    assertAndRecord('F4-standalone-dedicated-no-etc', 'retention-cli', 'active', runLinuxProbe({ etcMode: 'none', env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: '/extra/true.env' }, nodeArgs: ['/scripts/run-retention.mjs'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_ACTIVE', exactCalls: 0 });
+
+    // --- Case G: All 4 exported operations under default active and inactive ---
+    assertAndRecord('G1-fn-backup-active', 'runCoordinatedBackup', 'active', runLinuxProbe({ etcMode: 'active', nodeArgs: ['/fn-runner.mjs', 'backup'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_ACTIVE', exactCalls: 0 });
+    assertAndRecord('G2-fn-retention-active', 'runRetentionPolicy', 'active', runLinuxProbe({ etcMode: 'active', nodeArgs: ['/fn-runner.mjs', 'retention'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_ACTIVE', exactCalls: 0 });
+    assertAndRecord('G3-fn-restore-inactive', 'runCleanRestore', 'inactive', runLinuxProbe({ etcMode: 'inactive', nodeArgs: ['/fn-runner.mjs', 'restore'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_REQUIRED', exactCalls: 0 });
+    assertAndRecord('G4-fn-certify-inactive', 'certifyRestoredEnvironment', 'inactive', runLinuxProbe({ etcMode: 'inactive', nodeArgs: ['/fn-runner.mjs', 'certify'] }), { exitNonZero: true, diagContains: 'RESTORE_MODE_REQUIRED', exactCalls: 0 });
+
+    expect(blockedToolCalls).toBe(0);
+    expect(totalInterceptedPrunes).toBe(1);
+    expect(totalInterceptedDryRuns).toBe(3);
+
+    const gitRev = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true }).stdout.trim();
+    console.info(
+      'R7_01_NODE_DEFAULT_MODE_PROOF',
+      JSON.stringify({
+        revision: gitRev,
+        casesVerified: caseOutcomes.length,
+        caseIds: caseOutcomes.map((c) => c.caseId),
+        blockedCases: caseOutcomes.filter((c) => c.calls === 0).length,
+        blockedToolCalls,
+        interceptedPruneCount: totalInterceptedPrunes,
+        interceptedDryRunCount: totalInterceptedDryRuns,
+        cliScriptsVerified: ['run-backup.mjs', 'run-retention.mjs', 'run-restore.mjs'],
+        exportedFunctionsVerified: [
+          'runCoordinatedBackup',
+          'runRetentionPolicy',
+          'runCleanRestore',
+          'certifyRestoredEnvironment',
+        ],
+        inactivePolicyVerified: {
+          host: e1Forget?.host,
+          tag: e1Forget?.tag,
+          keepDaily: e1Forget?.keepDaily,
+          keepWeekly: e1Forget?.keepWeekly,
+          keepMonthly: e1Forget?.keepMonthly,
+        },
+        cleanHostIsolationVerified: true,
+        secretHintFailClosedVerified: true,
+        poisonedAmbientEnvNeutralized: true,
+      })
+    );
+  }, 360_000);
 });
