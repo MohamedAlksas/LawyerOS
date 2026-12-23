@@ -41,8 +41,16 @@ import {
   verifyManifestFilesOnDisk,
   writeBackupStatusMarkerAtomic as writeBackupStatusMarkerAtomicRaw,
 } from '../../ops/scripts/backup-lib.mjs';
-import { parseRetentionCliArgs as parseRetentionCliArgsRaw } from '../../ops/scripts/run-retention.mjs';
-import { parseRestoreCliArgs as parseRestoreCliArgsRaw } from '../../ops/scripts/run-restore.mjs';
+import { runCoordinatedBackup } from '../../ops/scripts/run-backup.mjs';
+import {
+  parseRetentionCliArgs as parseRetentionCliArgsRaw,
+  runRetentionPolicy,
+} from '../../ops/scripts/run-retention.mjs';
+import {
+  certifyRestoredEnvironment,
+  parseRestoreCliArgs as parseRestoreCliArgsRaw,
+  runCleanRestore,
+} from '../../ops/scripts/run-restore.mjs';
 import {
   LEGACY_C6A7495_COMMIT,
   LEGACY_C6A7495_PINS,
@@ -1298,12 +1306,39 @@ describe('T19 Round 2 unit: B identity/restore-mode/compose, C sender, D release
 
     // Retention & unified RESTORE_MODE wiring across maintenance services (no env_file or app secrets copied)
     const prodCompose = fs.readFileSync(path.resolve(process.cwd(), 'ops/docker-compose.prod.yml'), 'utf8');
+    const entrypointSh = fs.readFileSync(path.resolve(process.cwd(), 'ops/docker/entrypoint.sh'), 'utf8');
     const guardSh = fs.readFileSync(path.resolve(process.cwd(), 'ops/docker/restore-mode-guard.sh'), 'utf8');
     expect(prodCompose).toContain('LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}');
     expect(prodCompose).toContain('LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env');
     expect(prodCompose).toContain(
       '${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro'
     );
+
+    // R5-02: Both app and worker in prod compose MUST declare secondary mode file and mount raw LAWOFFICE_ENV_FILE (never falling back to HOST_FILE)
+    const extractServiceBlock = (yaml: string, serviceName: string): string => {
+      const startRe = new RegExp(`^  ${serviceName}:\\r?\\n`, 'm');
+      const m = startRe.exec(yaml);
+      if (!m) throw new Error(`Service block "${serviceName}" not found`);
+      const rest = yaml.slice(m.index + m[0].length);
+      const nextService = rest.search(/^  [a-z][a-z0-9_-]*:\r?\n/m);
+      return nextService === -1 ? rest : rest.slice(0, nextService);
+    };
+    for (const role of ['app', 'worker'] as const) {
+      const block = extractServiceBlock(prodCompose, role);
+      expect(block, `${role} LAWOFFICE_RESTORE_MODE_FILE`).toContain(
+        'LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env'
+      );
+      expect(block, `${role} LAWOFFICE_RESTORE_MODE_SECONDARY_FILE`).toContain(
+        'LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: /run/lawoffice/env-restore-mode.env'
+      );
+      expect(block, `${role} secondary mount`).toContain(
+        '${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/env-restore-mode.env:ro'
+      );
+      expect(block, `${role} secondary mount must not fall back to HOST_FILE`).not.toContain(
+        '${LAWOFFICE_ENV_FILE:-${LAWOFFICE_RESTORE_MODE_HOST_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/env-restore-mode.env:ro'
+      );
+    }
+    expect(entrypointSh).toContain('${LAWOFFICE_RESTORE_MODE_SECONDARY_FILE+set}');
 
     expect(compose).toContain('LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}');
     expect(compose).toContain('LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env');
@@ -2827,5 +2862,600 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
     }>;
     expect(prodFileObs.length).toBeGreaterThan(0);
     expect(prodFileObs.every((o) => !o.testRepo && o.otherRepo && o.otherCredential && !o.isPrune)).toBe(true);
+  });
+
+  it('R5-01: reconciles every Node restore-mode file input across table matrix, CLIs (intercepted zero-call), and exported functions', async () => {
+    const dir = makeTmp('t19-r5-01-unit-');
+    const writeEnv = (name: string, content: string): string => {
+      const p = path.join(dir, name);
+      fs.writeFileSync(p, content, 'utf8');
+      return p;
+    };
+
+    const fTrue = writeEnv('true.env', 'RESTORE_MODE=true\n');
+    const fFalse = writeEnv('false.env', 'RESTORE_MODE=false\n');
+    const fCommentOnly = writeEnv('comment.env', '# no restore mode setting here\nOTHER_KEY=val\n');
+    const fDupMixed = writeEnv('dup-mixed.env', 'RESTORE_MODE=false\nRESTORE_MODE: true\n');
+    const fMaybe = writeEnv('maybe.env', 'RESTORE_MODE=maybe\n');
+    const fSentinel = writeEnv('sentinel.env', 'RESTORE_MODE=__UNSET__\n');
+    const fMissing = path.join(dir, 'does-not-exist.env');
+    const fDir = path.join(dir, 'dir-as-secondary');
+    fs.mkdirSync(fDir);
+
+    // Hard link alias (regular file sharing dev:ino) and symlink alias (must be rejected)
+    const fHardLink = path.join(dir, 'true-hardlink.env');
+    let hardLinkCreated = false;
+    try {
+      fs.linkSync(fTrue, fHardLink);
+      hardLinkCreated = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EXDEV')) {
+        throw err;
+      }
+    }
+    const fSymlink = path.join(dir, 'true-symlink.env');
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(fTrue, fSymlink);
+      symlinkCreated = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) {
+        throw err;
+      }
+    }
+    const fRelTrue = path.relative(process.cwd(), fTrue);
+
+    type MatrixCase = {
+      name: string;
+      envFilePath?: string;
+      env: Record<string, string | undefined>;
+      expectedEffective?: boolean;
+      expectedSource?: 'file' | 'shell' | 'both' | 'default';
+      expectedError?: RegExp;
+    };
+
+    const matrix: MatrixCase[] = [
+      // Both conflict directions across mounted, both, host, and envFilePath combinations
+      {
+        name: 'mounted false vs true',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue },
+        expectedError: /RESTORE_MODE_CONFLICT/,
+      },
+      {
+        name: 'mounted true vs false',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fTrue, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fFalse },
+        expectedError: /RESTORE_MODE_CONFLICT/,
+      },
+      {
+        name: 'both (FILE vs ENV_FILE) false vs true',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_ENV_FILE: fTrue },
+        expectedError: /RESTORE_MODE_CONFLICT/,
+      },
+      {
+        name: 'both (FILE vs ENV_FILE) true vs false',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fTrue, LAWOFFICE_ENV_FILE: fFalse },
+        expectedError: /RESTORE_MODE_CONFLICT/,
+      },
+      {
+        name: 'host (HOST_FILE vs ENV_FILE) false vs true',
+        env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: fFalse, LAWOFFICE_ENV_FILE: fTrue },
+        expectedError: /RESTORE_MODE_CONFLICT/,
+      },
+      {
+        name: 'host (HOST_FILE vs ENV_FILE) true vs false',
+        env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: fTrue, LAWOFFICE_ENV_FILE: fFalse },
+        expectedError: /RESTORE_MODE_CONFLICT/,
+      },
+      {
+        name: 'envFilePath false vs LAWOFFICE_RESTORE_MODE_FILE true',
+        envFilePath: fFalse,
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fTrue },
+        expectedError: /RESTORE_MODE_CONFLICT/,
+      },
+      {
+        name: 'envFilePath true vs LAWOFFICE_RESTORE_MODE_SECONDARY_FILE false',
+        envFilePath: fTrue,
+        env: { LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fFalse },
+        expectedError: /RESTORE_MODE_CONFLICT/,
+      },
+      {
+        name: 'envFilePath false vs LAWOFFICE_ENV_FILE true',
+        envFilePath: fFalse,
+        env: { LAWOFFICE_ENV_FILE: fTrue },
+        expectedError: /RESTORE_MODE_CONFLICT/,
+      },
+      // Secondary-only and comment-only primary
+      {
+        name: 'secondary-only true',
+        env: { LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue },
+        expectedEffective: true,
+        expectedSource: 'file',
+      },
+      {
+        name: 'primary comment-only + secondary true',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fCommentOnly, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue },
+        expectedEffective: true,
+        expectedSource: 'file',
+      },
+      {
+        name: 'primary comment-only + ENV_FILE true',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fCommentOnly, LAWOFFICE_ENV_FILE: fTrue },
+        expectedEffective: true,
+        expectedSource: 'file',
+      },
+      // Matching controls
+      {
+        name: 'matching true+true',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fTrue, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue },
+        expectedEffective: true,
+        expectedSource: 'file',
+      },
+      {
+        name: 'matching false+false',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fFalse },
+        expectedEffective: false,
+        expectedSource: 'file',
+      },
+      // Same-file aliases (identical path, relative vs absolute)
+      {
+        name: 'identical path alias',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fTrue, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue, LAWOFFICE_ENV_FILE: fTrue },
+        expectedEffective: true,
+        expectedSource: 'file',
+      },
+      {
+        name: 'relative vs absolute path alias',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fTrue, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fRelTrue },
+        expectedEffective: true,
+        expectedSource: 'file',
+      },
+      // 3+ distinct files with a later disagreement
+      {
+        name: '4 files with last disagreeing',
+        envFilePath: fFalse,
+        env: {
+          LAWOFFICE_RESTORE_MODE_FILE: fCommentOnly,
+          LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fFalse,
+          LAWOFFICE_ENV_FILE: fTrue,
+        },
+        expectedError: /RESTORE_MODE_CONFLICT/,
+      },
+      {
+        name: '3 files all agreeing true',
+        env: {
+          LAWOFFICE_RESTORE_MODE_FILE: fCommentOnly,
+          LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue,
+          LAWOFFICE_ENV_FILE: fTrue,
+        },
+        expectedEffective: true,
+        expectedSource: 'file',
+      },
+      // Mixed-separator duplicates in primary and secondary
+      {
+        name: 'mixed-separator duplicate in primary',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fDupMixed },
+        expectedError: /CONTRADICTORY_RESTORE_MODE/,
+      },
+      {
+        name: 'mixed-separator duplicate in secondary alongside valid primary',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fDupMixed },
+        expectedError: /CONTRADICTORY_RESTORE_MODE/,
+      },
+      // Invalid & unreadable secondary sources
+      {
+        name: 'secondary invalid maybe',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fMaybe },
+        expectedError: /INVALID_RESTORE_MODE/,
+      },
+      {
+        name: 'secondary literal __UNSET__',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fSentinel },
+        expectedError: /INVALID_RESTORE_MODE/,
+      },
+      {
+        name: 'secondary missing file',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fMissing },
+        expectedError: /UNREADABLE_RESTORE_MODE_FILE/,
+      },
+      {
+        name: 'secondary empty path',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: '' },
+        expectedError: /UNREADABLE_RESTORE_MODE_FILE/,
+      },
+      {
+        name: 'secondary whitespace path',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: '   ' },
+        expectedError: /UNREADABLE_RESTORE_MODE_FILE/,
+      },
+      {
+        name: 'secondary directory path',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fDir },
+        expectedError: /UNREADABLE_RESTORE_MODE_FILE/,
+      },
+      // Direct and forwarded overrides + __UNSET__ sentinel rules
+      {
+        name: 'secondary true vs direct RESTORE_MODE=false',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fCommentOnly, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue, RESTORE_MODE: 'false' },
+        expectedError: /RESTORE_MODE_CONFLICT/,
+      },
+      {
+        name: 'secondary true vs forwarded LAWOFFICE_SHELL_RESTORE_MODE=false',
+        env: {
+          LAWOFFICE_RESTORE_MODE_FILE: fCommentOnly,
+          LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue,
+          LAWOFFICE_SHELL_RESTORE_MODE: 'false',
+        },
+        expectedError: /RESTORE_MODE_CONFLICT/,
+      },
+      {
+        name: 'secondary true + matching direct + forwarded __UNSET__',
+        env: {
+          LAWOFFICE_RESTORE_MODE_FILE: fCommentOnly,
+          LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue,
+          LAWOFFICE_SHELL_RESTORE_MODE: RESTORE_MODE_UNSET_SENTINEL,
+          RESTORE_MODE: 'true',
+        },
+        expectedEffective: true,
+        expectedSource: 'both',
+      },
+      {
+        name: 'literal direct RESTORE_MODE=__UNSET__ rejected',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fCommentOnly, RESTORE_MODE: RESTORE_MODE_UNSET_SENTINEL },
+        expectedError: /INVALID_RESTORE_MODE/,
+      },
+      {
+        name: 'all absent defaults false',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fCommentOnly, LAWOFFICE_SHELL_RESTORE_MODE: RESTORE_MODE_UNSET_SENTINEL },
+        expectedEffective: false,
+        expectedSource: 'default',
+      },
+    ];
+
+    if (hardLinkCreated) {
+      matrix.push({
+        name: 'hard link alias deduplicated without error',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fTrue, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fHardLink },
+        expectedEffective: true,
+        expectedSource: 'file',
+      });
+    }
+    if (symlinkCreated) {
+      matrix.push({
+        name: 'symlink alias to primary rejected before dedup',
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fTrue, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fSymlink },
+        expectedError: /UNREADABLE_RESTORE_MODE_FILE/,
+      });
+    }
+
+    for (const tc of matrix) {
+      if (tc.expectedError) {
+        expect(
+          () => resolveEffectiveRestoreMode({ envFilePath: tc.envFilePath, env: tc.env }),
+          tc.name
+        ).toThrow(tc.expectedError);
+      } else {
+        expect(
+          resolveEffectiveRestoreMode({ envFilePath: tc.envFilePath, env: tc.env }),
+          tc.name
+        ).toMatchObject({
+          effective: tc.expectedEffective,
+          source: tc.expectedSource,
+        });
+      }
+    }
+
+    // Inherited prototype property must NOT be treated as supplied
+    const protoEnv = Object.create({ LAWOFFICE_ENV_FILE: fTrue, RESTORE_MODE: 'true' }) as Record<string, string | undefined>;
+    expect(resolveEffectiveRestoreMode({ env: protoEnv })).toMatchObject({
+      effective: false,
+      source: 'default',
+    });
+
+    // Real subprocess CLI tests with --import spawnSync interception and nonexistent sentinel secret files
+    const preloadPath = path.join(dir, 'r5-01-intercept.mjs');
+    const logPath = path.join(dir, 'r5-01-calls.json');
+    fs.writeFileSync(
+      preloadPath,
+      [
+        "import childProcess from 'node:child_process';",
+        "import fs from 'node:fs';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        'const logFile = process.env.T19_R5_CALL_LOG;',
+        "const expectedRepo = process.env.T19_R5_EXPECTED_REPO ?? '';",
+        "const expectedPw = process.env.T19_R5_EXPECTED_PW ?? '';",
+        "const decoyRepo = process.env.T19_R5_DECOY_REPO ?? '';",
+        "const decoySecret = process.env.T19_R5_DECOY_SECRET ?? '';",
+        'const normPath = (p) => { const n = String(p || "").replace(/\\\\/g, "/").replace(/\\/+$/, ""); return process.platform === "win32" ? n.toLowerCase() : n; };',
+        'const extractRepo = (cmd, argv, e) => {',
+        '  if (String(cmd) === "docker") {',
+        '    for (let i = 0; i < argv.length - 1; i += 1) {',
+        '      if (argv[i] === "-v") {',
+        '        const m = /^(.*):\\/repo(?::[a-z,]+)?$/i.exec(argv[i + 1]);',
+        '        if (m) return m[1];',
+        '      }',
+        '    }',
+        '  }',
+        '  return String(e.RESTIC_REPOSITORY || "");',
+        '};',
+        'const calls = [];',
+        'childProcess.spawnSync = (cmd, args = [], opts = {}) => {',
+        '  const argv = Array.isArray(args) ? args.map(String) : [];',
+        '  const childEnv = opts && opts.env ? opts.env : {};',
+        '  const isVersionProbe = String(cmd) === "restic" && argv.length === 1 && (argv[0] === "--version" || argv[0] === "version");',
+        '  const repoVal = extractRepo(cmd, argv, childEnv);',
+        '  const pwVal = String(childEnv.RESTIC_PASSWORD || "");',
+        '  calls.push({',
+        '    cmd: String(cmd),',
+        '    args: argv,',
+        '    isVersionProbe,',
+        '    isForget: argv.includes("forget"),',
+        '    isPrune: argv.includes("--prune"),',
+        '    usedExpectedRepo: Boolean(expectedRepo) && normPath(repoVal) === normPath(expectedRepo),',
+        '    usedExpectedPw: Boolean(expectedPw) && pwVal === expectedPw,',
+        '    usedDecoyRepo: Boolean(decoyRepo) && normPath(repoVal) === normPath(decoyRepo),',
+        '    usedDecoySecret: Boolean(decoySecret) && pwVal === decoySecret,',
+        '  });',
+        '  if (logFile) fs.writeFileSync(logFile, JSON.stringify(calls));',
+        '  if (isVersionProbe) {',
+        '    return { status: 0, stdout: "restic 0.17.3 synthetic", stderr: "", pid: 1, output: [null, "", ""], signal: null };',
+        '  }',
+        '  if (argv.includes("snapshots")) {',
+        '    return { status: 0, stdout: "[]", stderr: "", pid: 1, output: [null, "[]", ""], signal: null };',
+        '  }',
+        '  return { status: 0, stdout: "[]", stderr: "", pid: 1, output: [null, "[]", ""], signal: null };',
+        '};',
+        'syncBuiltinESMExports();',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const preloadUrl = pathToFileURL(preloadPath).href;
+    const nonexistentSecret = path.join(dir, 'sentinel-missing-secret.txt');
+    const fixtureRepo = path.join(dir, 'fixture-repo');
+    const decoyRepo = path.join(dir, 'decoy-repo');
+    fs.mkdirSync(fixtureRepo, { recursive: true });
+    fs.mkdirSync(decoyRepo, { recursive: true });
+
+    const runCli = (
+      scriptRel: string,
+      args: string[],
+      extraEnv: Record<string, string | undefined>,
+      usePinnedFixture = false
+    ) => {
+      if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
+      let env: NodeJS.ProcessEnv;
+      if (usePinnedFixture) {
+        const pinned = buildIsolatedResticCliEnv({
+          repoPath: fixtureRepo,
+          ownedRoot: dir,
+          password: 'fixture-only-password-r5',
+          extra: {
+            RESTIC_PRUNE_REPOSITORY_SENTINEL: 'ignored',
+            T19_R5_CALL_LOG: logPath,
+            T19_R5_EXPECTED_REPO: fixtureRepo,
+            T19_R5_EXPECTED_PW: 'fixture-only-password-r5',
+            T19_R5_DECOY_REPO: decoyRepo,
+            T19_R5_DECOY_SECRET: 'decoy-secret-r5',
+            ...extraEnv,
+          },
+        });
+        env = pinned.env;
+      } else {
+        env = buildIsolatedTestEnv({
+          extra: {
+            DATABASE_URL_FILE: nonexistentSecret,
+            RESTORE_DATABASE_URL_FILE: nonexistentSecret,
+            SOURCE_DATABASE_URL_FILE: nonexistentSecret,
+            RESTIC_PASSWORD_FILE: nonexistentSecret,
+            RESTIC_PRUNE_PASSWORD_FILE: nonexistentSecret,
+            KEY_ESCROW_PASSPHRASE_FILE: nonexistentSecret,
+            T19_R5_CALL_LOG: logPath,
+            ...extraEnv,
+          },
+        });
+      }
+      const res = spawnSync(
+        process.execPath,
+        ['--import', preloadUrl, path.resolve(process.cwd(), scriptRel), ...args],
+        { cwd: process.cwd(), env, encoding: 'utf8', windowsHide: true, timeout: 30_000 }
+      );
+      const calls = fs.existsSync(logPath)
+        ? (JSON.parse(fs.readFileSync(logPath, 'utf8')) as Array<{
+            cmd: string;
+            args: string[];
+            isVersionProbe: boolean;
+            isForget: boolean;
+            isPrune: boolean;
+            usedExpectedRepo: boolean;
+            usedExpectedPw: boolean;
+            usedDecoyRepo: boolean;
+            usedDecoySecret: boolean;
+          }>)
+        : [];
+      return { status: res.status, stdout: res.stdout, stderr: res.stderr, calls };
+    };
+
+    const blockedCliCases: Array<{
+      name: string;
+      script: string;
+      args: string[];
+      env: Record<string, string | undefined>;
+      expectedMsg: string;
+    }> = [
+      {
+        name: 'backup mounted conflict',
+        script: 'ops/scripts/run-backup.mjs',
+        args: [],
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue },
+        expectedMsg: 'RESTORE_MODE_CONFLICT',
+      },
+      {
+        name: 'backup both conflict',
+        script: 'ops/scripts/run-backup.mjs',
+        args: [],
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_ENV_FILE: fTrue },
+        expectedMsg: 'RESTORE_MODE_CONFLICT',
+      },
+      {
+        name: 'backup secondary-only active',
+        script: 'ops/scripts/run-backup.mjs',
+        args: [],
+        env: { LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue },
+        expectedMsg: 'RESTORE_MODE_ACTIVE',
+      },
+      {
+        name: 'retention live mounted conflict',
+        script: 'ops/scripts/run-retention.mjs',
+        args: ['--dry-run=false'],
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue },
+        expectedMsg: 'RESTORE_MODE_CONFLICT',
+      },
+      {
+        name: 'retention live both conflict',
+        script: 'ops/scripts/run-retention.mjs',
+        args: ['--dry-run=false'],
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_ENV_FILE: fTrue },
+        expectedMsg: 'RESTORE_MODE_CONFLICT',
+      },
+      {
+        name: 'retention live host conflict',
+        script: 'ops/scripts/run-retention.mjs',
+        args: ['--dry-run=false'],
+        env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: fFalse, LAWOFFICE_ENV_FILE: fTrue },
+        expectedMsg: 'RESTORE_MODE_CONFLICT',
+      },
+      {
+        name: 'retention dry-run mounted conflict',
+        script: 'ops/scripts/run-retention.mjs',
+        args: ['--dry-run=true'],
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fTrue, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fFalse },
+        expectedMsg: 'RESTORE_MODE_CONFLICT',
+      },
+      {
+        name: 'retention dry-run active',
+        script: 'ops/scripts/run-retention.mjs',
+        args: ['--dry-run=true'],
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fCommentOnly, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue },
+        expectedMsg: 'RESTORE_MODE_ACTIVE',
+      },
+      {
+        name: 'restore mounted conflict',
+        script: 'ops/scripts/run-restore.mjs',
+        args: [],
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fTrue, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fFalse },
+        expectedMsg: 'RESTORE_MODE_CONFLICT',
+      },
+      {
+        name: 'restore inactive',
+        script: 'ops/scripts/run-restore.mjs',
+        args: [],
+        env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fFalse },
+        expectedMsg: 'RESTORE_MODE_REQUIRED',
+      },
+    ];
+
+    for (const tc of blockedCliCases) {
+      const out = runCli(tc.script, tc.args, tc.env, false);
+      expect(out.status, tc.name).not.toBe(0);
+      expect(`${out.stdout}\n${out.stderr}`, tc.name).toContain(tc.expectedMsg);
+      expect(out.calls.length, `${tc.name} must make zero tool calls`).toBe(0);
+    }
+
+    // Intercepted positive control: competing inherited RESTIC_PRUNE_* vars stripped by buildIsolatedResticCliEnv
+    const prevPruneRepo = process.env.RESTIC_PRUNE_REPOSITORY;
+    const prevPrunePw = process.env.RESTIC_PRUNE_PASSWORD;
+    try {
+      process.env.RESTIC_PRUNE_REPOSITORY = decoyRepo;
+      process.env.RESTIC_PRUNE_PASSWORD = 'decoy-secret-r5';
+      const pos = runCli(
+        'ops/scripts/run-retention.mjs',
+        ['--dry-run=false'],
+        {},
+        true
+      );
+      expect(pos.status, `fixture positive control: ${pos.stderr}`).toBe(0);
+      const forgetCalls = pos.calls.filter((c) => c.isForget);
+      expect(forgetCalls.length).toBe(1);
+      expect(forgetCalls[0].isPrune).toBe(true);
+      const repoCalls = pos.calls.filter((c) => !c.isVersionProbe);
+      expect(repoCalls.length).toBeGreaterThan(0);
+      expect(
+        repoCalls.every((c) => c.usedExpectedRepo && c.usedExpectedPw && !c.usedDecoyRepo && !c.usedDecoySecret)
+      ).toBe(true);
+    } finally {
+      if (prevPruneRepo === undefined) delete process.env.RESTIC_PRUNE_REPOSITORY;
+      else process.env.RESTIC_PRUNE_REPOSITORY = prevPruneRepo;
+      if (prevPrunePw === undefined) delete process.env.RESTIC_PRUNE_PASSWORD;
+      else process.env.RESTIC_PRUNE_PASSWORD = prevPrunePw;
+    }
+
+    // Direct exported function checks (save, clear, and restore all 6 restore-mode env vars)
+    const rmKeys = [
+      'RESTORE_MODE',
+      'LAWOFFICE_SHELL_RESTORE_MODE',
+      'LAWOFFICE_RESTORE_MODE_FILE',
+      'LAWOFFICE_RESTORE_MODE_SECONDARY_FILE',
+      'LAWOFFICE_RESTORE_MODE_HOST_FILE',
+      'LAWOFFICE_ENV_FILE',
+    ] as const;
+    const saved = Object.fromEntries(
+      rmKeys.map((k) => [k, Object.hasOwn(process.env, k) ? process.env[k] : undefined])
+    );
+    const resetRm = (next: Record<string, string | undefined>) => {
+      for (const k of rmKeys) delete process.env[k];
+      for (const [k, v] of Object.entries(next)) {
+        if (v !== undefined) process.env[k] = v;
+      }
+    };
+    try {
+      // Conflict before side effects
+      resetRm({ LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue });
+      await expect(
+        runCoordinatedBackup({ databaseUrl: 'postgresql://invalid', storageRoot: dir, resticRepo: fixtureRepo, resticPassword: 'x' })
+      ).rejects.toThrow(/RESTORE_MODE_CONFLICT/);
+      expect(() =>
+        runRetentionPolicy({ resticRepo: fixtureRepo, resticPassword: 'x', dryRun: true })
+      ).toThrow(/RESTORE_MODE_CONFLICT/);
+      await expect(
+        runCleanRestore({
+          targetDbUrl: 'postgresql://invalid',
+          sourceDbUrl: 'postgresql://invalid',
+          targetStorageRoot: path.join(dir, 'unused-restore'),
+          resticRepo: fixtureRepo,
+          resticPassword: 'x',
+        })
+      ).rejects.toThrow(/RESTORE_MODE_CONFLICT/);
+      await expect(
+        certifyRestoredEnvironment({ targetDbUrl: 'postgresql://invalid', drillId: 'unused-drill', observedVerification: {} })
+      ).rejects.toThrow(/RESTORE_MODE_CONFLICT/);
+
+      // Active blocks backup & retention
+      resetRm({ LAWOFFICE_RESTORE_MODE_FILE: fCommentOnly, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue });
+      await expect(
+        runCoordinatedBackup({ databaseUrl: 'postgresql://invalid', storageRoot: dir, resticRepo: fixtureRepo, resticPassword: 'x' })
+      ).rejects.toThrow(/RESTORE_MODE_ACTIVE/);
+      expect(() =>
+        runRetentionPolicy({ resticRepo: fixtureRepo, resticPassword: 'x', dryRun: true })
+      ).toThrow(/RESTORE_MODE_ACTIVE/);
+
+      // Inactive blocks restore & certification
+      resetRm({ LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fFalse });
+      await expect(
+        runCleanRestore({
+          targetDbUrl: 'postgresql://invalid',
+          sourceDbUrl: 'postgresql://invalid',
+          targetStorageRoot: path.join(dir, 'unused-restore'),
+          resticRepo: fixtureRepo,
+          resticPassword: 'x',
+        })
+      ).rejects.toThrow(/RESTORE_MODE_REQUIRED/);
+      await expect(
+        certifyRestoredEnvironment({ targetDbUrl: 'postgresql://invalid', drillId: 'unused-drill', observedVerification: {} })
+      ).rejects.toThrow(/RESTORE_MODE_REQUIRED/);
+    } finally {
+      resetRm(saved);
+    }
   });
 });

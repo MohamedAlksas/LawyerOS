@@ -5590,9 +5590,17 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     ensureLocalResticRepoInitialized({ repo: r3Repo, password: r3ResticPw });
 
     let src52Prisma: PrismaClient | null = null;
-    const prevRestoreMode = process.env.RESTORE_MODE;
-    const prevShellRestoreMode = process.env.LAWOFFICE_SHELL_RESTORE_MODE;
-    const prevRestoreFile = process.env.LAWOFFICE_RESTORE_MODE_FILE;
+    const r303RestoreModeKeys = [
+      'RESTORE_MODE',
+      'LAWOFFICE_SHELL_RESTORE_MODE',
+      'LAWOFFICE_RESTORE_MODE_FILE',
+      'LAWOFFICE_RESTORE_MODE_SECONDARY_FILE',
+      'LAWOFFICE_RESTORE_MODE_HOST_FILE',
+      'LAWOFFICE_ENV_FILE',
+    ] as const;
+    const savedR303RestoreModeEnv = Object.fromEntries(
+      r303RestoreModeKeys.map((k) => [k, Object.hasOwn(process.env, k) ? process.env[k] : undefined])
+    );
 
     const countPublicTables = async (dbUrl: string): Promise<number> => {
       const c = new Client({ connectionString: dbUrl });
@@ -5846,8 +5854,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       });
 
       // Enable RESTORE_MODE=true cleanly for current restore calls
-      delete process.env.LAWOFFICE_SHELL_RESTORE_MODE;
-      delete process.env.LAWOFFICE_RESTORE_MODE_FILE;
+      for (const k of r303RestoreModeKeys) delete process.env[k];
       process.env.RESTORE_MODE = 'true';
 
       // NEGATIVE 1: No waiver -> MISSING_RELEASE_IDENTITY, target DB & storage stay completely empty
@@ -6595,12 +6602,755 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       for (const db of allDbs) {
         await dropSiblingDb(baseTestDbUrl, db);
       }
-      if (prevRestoreMode === undefined) delete process.env.RESTORE_MODE;
-      else process.env.RESTORE_MODE = prevRestoreMode;
-      if (prevShellRestoreMode === undefined) delete process.env.LAWOFFICE_SHELL_RESTORE_MODE;
-      else process.env.LAWOFFICE_SHELL_RESTORE_MODE = prevShellRestoreMode;
-      if (prevRestoreFile === undefined) delete process.env.LAWOFFICE_RESTORE_MODE_FILE;
-      else process.env.LAWOFFICE_RESTORE_MODE_FILE = prevRestoreFile;
+      for (const k of r303RestoreModeKeys) {
+        if (savedR303RestoreModeEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = savedR303RestoreModeEnv[k];
+      }
+    }
+  }, 300_000);
+
+  it('T19 R5-01: enforces multi-file Node restore-mode reconciliation across real CLIs and exported functions with zero unintended tool calls', async () => {
+    const r5Dir = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-t19-r5-01-${process.pid}-${Date.now()}-`));
+    const writeEnv = (name: string, content: string): string => {
+      const p = path.join(r5Dir, name);
+      fs.writeFileSync(p, content, 'utf8');
+      return p;
+    };
+
+    const rmKeys = [
+      'RESTORE_MODE',
+      'LAWOFFICE_SHELL_RESTORE_MODE',
+      'LAWOFFICE_RESTORE_MODE_FILE',
+      'LAWOFFICE_RESTORE_MODE_SECONDARY_FILE',
+      'LAWOFFICE_RESTORE_MODE_HOST_FILE',
+      'LAWOFFICE_ENV_FILE',
+    ] as const;
+    const savedRm = Object.fromEntries(
+      rmKeys.map((k) => [k, Object.hasOwn(process.env, k) ? process.env[k] : undefined])
+    );
+    const savedPruneRepo = process.env.RESTIC_PRUNE_REPOSITORY;
+    const savedPrunePw = process.env.RESTIC_PRUNE_PASSWORD;
+
+    const resetRm = (next: Record<string, string | undefined>) => {
+      for (const k of rmKeys) delete process.env[k];
+      for (const [k, v] of Object.entries(next)) {
+        if (v !== undefined) process.env[k] = v;
+      }
+    };
+
+    try {
+      const fTrue = writeEnv('true.env', 'RESTORE_MODE=true\n');
+      const fFalse = writeEnv('false.env', 'RESTORE_MODE=false\n');
+      const fComment = writeEnv('comment.env', '# no restore mode\nOTHER=1\n');
+      const fMalformed = writeEnv('malformed.env', 'RESTORE_MODE=maybe\n');
+      const fMissing = path.join(r5Dir, 'missing-secondary.env');
+      const nonexistentSecret = path.join(r5Dir, 'nonexistent-secret.txt');
+
+      const fixtureRepo = path.join(r5Dir, 'fixture-repo');
+      const decoyRepo = path.join(r5Dir, 'decoy-repo');
+      fs.mkdirSync(fixtureRepo, { recursive: true });
+      fs.mkdirSync(decoyRepo, { recursive: true });
+
+      const preloadPath = path.join(r5Dir, 'intercept-spawn.mjs');
+      const logPath = path.join(r5Dir, 'spawn-log.json');
+      fs.writeFileSync(
+        preloadPath,
+        [
+          "import childProcess from 'node:child_process';",
+          "import fs from 'node:fs';",
+          "import { syncBuiltinESMExports } from 'node:module';",
+          'const logFile = process.env.T19_R5_INT_LOG;',
+          "const expectedRepo = process.env.T19_R5_INT_EXPECTED_REPO ?? '';",
+          "const expectedPw = process.env.T19_R5_INT_EXPECTED_PW ?? '';",
+          "const decoyRepo = process.env.T19_R5_INT_DECOY_REPO ?? '';",
+          "const decoyPw = process.env.T19_R5_INT_DECOY_PW ?? '';",
+          'const normPath = (p) => { const n = String(p || "").replace(/\\\\/g, "/").replace(/\\/+$/, ""); return process.platform === "win32" ? n.toLowerCase() : n; };',
+          'const extractRepo = (cmd, argv, e) => {',
+          '  if (String(cmd) === "docker") {',
+          '    for (let i = 0; i < argv.length - 1; i += 1) {',
+          '      if (argv[i] === "-v") {',
+          '        const m = /^(.*):\\/repo(?::[a-z,]+)?$/i.exec(argv[i + 1]);',
+          '        if (m) return m[1];',
+          '      }',
+          '    }',
+          '  }',
+          '  return String(e.RESTIC_REPOSITORY || "");',
+          '};',
+          'const calls = [];',
+          'childProcess.spawnSync = (cmd, args = [], opts = {}) => {',
+          '  const argv = Array.isArray(args) ? args.map(String) : [];',
+          '  const e = opts && opts.env ? opts.env : {};',
+          '  const isVersionProbe = String(cmd) === "restic" && argv.length === 1 && (argv[0] === "--version" || argv[0] === "version");',
+          '  const repoVal = extractRepo(cmd, argv, e);',
+          '  const pwVal = String(e.RESTIC_PASSWORD || "");',
+          '  calls.push({',
+          '    cmd: String(cmd),',
+          '    args: argv,',
+          '    isVersionProbe,',
+          '    isForget: argv.includes("forget"),',
+          '    isPrune: argv.includes("--prune"),',
+          '    isDryRun: argv.includes("--dry-run"),',
+          '    expectedRepoHit: Boolean(expectedRepo) && normPath(repoVal) === normPath(expectedRepo),',
+          '    expectedPwHit: Boolean(expectedPw) && pwVal === expectedPw,',
+          '    decoyRepoHit: Boolean(decoyRepo) && normPath(repoVal) === normPath(decoyRepo),',
+          '    decoyPwHit: Boolean(decoyPw) && pwVal === decoyPw,',
+          '  });',
+          '  if (logFile) fs.writeFileSync(logFile, JSON.stringify(calls));',
+          '  if (isVersionProbe) {',
+          '    return { status: 0, stdout: "restic 0.17.3 synthetic", stderr: "", pid: 1, output: [null, "", ""], signal: null };',
+          '  }',
+          '  return { status: 0, stdout: "[]", stderr: "", pid: 1, output: [null, "[]", ""], signal: null };',
+          '};',
+          'syncBuiltinESMExports();',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+      const preloadUrl = pathToFileURL(preloadPath).href;
+
+      const runInterceptedCli = (
+        scriptRel: string,
+        args: string[],
+        envOverrides: Record<string, string | undefined>,
+        usePinnedFixture = false
+      ) => {
+        if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
+        const env = usePinnedFixture
+          ? buildIsolatedResticCliEnv({
+              repoPath: fixtureRepo,
+              ownedRoot: r5Dir,
+              password: 'fixture-int-password-r5',
+              extra: {
+                T19_R5_INT_LOG: logPath,
+                T19_R5_INT_EXPECTED_REPO: fixtureRepo,
+                T19_R5_INT_EXPECTED_PW: 'fixture-int-password-r5',
+                T19_R5_INT_DECOY_REPO: decoyRepo,
+                T19_R5_INT_DECOY_PW: 'decoy-int-pw-r5',
+                ...envOverrides,
+              },
+            }).env
+          : buildIsolatedTestEnv({
+              extra: {
+                DATABASE_URL_FILE: nonexistentSecret,
+                RESTORE_DATABASE_URL_FILE: nonexistentSecret,
+                SOURCE_DATABASE_URL_FILE: nonexistentSecret,
+                RESTIC_PASSWORD_FILE: nonexistentSecret,
+                RESTIC_PRUNE_PASSWORD_FILE: nonexistentSecret,
+                KEY_ESCROW_PASSPHRASE_FILE: nonexistentSecret,
+                T19_R5_INT_LOG: logPath,
+                ...envOverrides,
+              },
+            });
+        const res = spawnSync(
+          process.execPath,
+          ['--import', preloadUrl, path.resolve(REPO_ROOT, scriptRel), ...args],
+          { cwd: REPO_ROOT, env, encoding: 'utf8', windowsHide: true, timeout: 30_000 }
+        );
+        const calls = fs.existsSync(logPath)
+          ? (JSON.parse(fs.readFileSync(logPath, 'utf8')) as Array<{
+              isVersionProbe: boolean;
+              isForget: boolean;
+              isPrune: boolean;
+              isDryRun: boolean;
+              expectedRepoHit: boolean;
+              expectedPwHit: boolean;
+              decoyRepoHit: boolean;
+              decoyPwHit: boolean;
+            }>)
+          : [];
+        return { status: res.status, stdout: res.stdout, stderr: res.stderr, calls };
+      };
+
+      const cliCases: Array<{
+        name: string;
+        script: string;
+        args: string[];
+        env: Record<string, string | undefined>;
+        expectCode: string;
+        kind: 'conflict' | 'active' | 'inactive' | 'invalid';
+      }> = [
+        // mounted (both orders) across backup, retention (live & dry-run), and restore
+        {
+          name: 'mounted-false-true retention live',
+          script: 'ops/scripts/run-retention.mjs',
+          args: ['--dry-run=false'],
+          env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue },
+          expectCode: 'RESTORE_MODE_CONFLICT',
+          kind: 'conflict',
+        },
+        {
+          name: 'mounted-true-false retention live',
+          script: 'ops/scripts/run-retention.mjs',
+          args: ['--dry-run=false'],
+          env: { LAWOFFICE_RESTORE_MODE_FILE: fTrue, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fFalse },
+          expectCode: 'RESTORE_MODE_CONFLICT',
+          kind: 'conflict',
+        },
+        {
+          name: 'mounted-false-true retention dry-run',
+          script: 'ops/scripts/run-retention.mjs',
+          args: ['--dry-run=true'],
+          env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue },
+          expectCode: 'RESTORE_MODE_CONFLICT',
+          kind: 'conflict',
+        },
+        {
+          name: 'mounted-false-true backup',
+          script: 'ops/scripts/run-backup.mjs',
+          args: [],
+          env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue },
+          expectCode: 'RESTORE_MODE_CONFLICT',
+          kind: 'conflict',
+        },
+        {
+          name: 'mounted-true-false restore',
+          script: 'ops/scripts/run-restore.mjs',
+          args: [],
+          env: { LAWOFFICE_RESTORE_MODE_FILE: fTrue, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fFalse },
+          expectCode: 'RESTORE_MODE_CONFLICT',
+          kind: 'conflict',
+        },
+        // both (FILE vs ENV_FILE, both orders)
+        {
+          name: 'both-false-true retention live',
+          script: 'ops/scripts/run-retention.mjs',
+          args: ['--dry-run=false'],
+          env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_ENV_FILE: fTrue },
+          expectCode: 'RESTORE_MODE_CONFLICT',
+          kind: 'conflict',
+        },
+        {
+          name: 'both-true-false backup',
+          script: 'ops/scripts/run-backup.mjs',
+          args: [],
+          env: { LAWOFFICE_RESTORE_MODE_FILE: fTrue, LAWOFFICE_ENV_FILE: fFalse },
+          expectCode: 'RESTORE_MODE_CONFLICT',
+          kind: 'conflict',
+        },
+        {
+          name: 'both-false-true restore',
+          script: 'ops/scripts/run-restore.mjs',
+          args: [],
+          env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_ENV_FILE: fTrue },
+          expectCode: 'RESTORE_MODE_CONFLICT',
+          kind: 'conflict',
+        },
+        // host pair
+        {
+          name: 'host-false-true retention live',
+          script: 'ops/scripts/run-retention.mjs',
+          args: ['--dry-run=false'],
+          env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: fFalse, LAWOFFICE_ENV_FILE: fTrue },
+          expectCode: 'RESTORE_MODE_CONFLICT',
+          kind: 'conflict',
+        },
+        // 3-file conflict (last file disagrees)
+        {
+          name: '3-file-conflict retention live',
+          script: 'ops/scripts/run-retention.mjs',
+          args: ['--dry-run=false'],
+          env: {
+            LAWOFFICE_RESTORE_MODE_FILE: fFalse,
+            LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fFalse,
+            LAWOFFICE_ENV_FILE: fTrue,
+          },
+          expectCode: 'RESTORE_MODE_CONFLICT',
+          kind: 'conflict',
+        },
+        // secondary-only active and primary-absent + secondary-active
+        {
+          name: 'secondary-only-active backup',
+          script: 'ops/scripts/run-backup.mjs',
+          args: [],
+          env: { LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue },
+          expectCode: 'RESTORE_MODE_ACTIVE',
+          kind: 'active',
+        },
+        {
+          name: 'primary-absent-secondary-active retention dry-run',
+          script: 'ops/scripts/run-retention.mjs',
+          args: ['--dry-run=true'],
+          env: { LAWOFFICE_RESTORE_MODE_FILE: fComment, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue },
+          expectCode: 'RESTORE_MODE_ACTIVE',
+          kind: 'active',
+        },
+        // malformed & unreadable secondary
+        {
+          name: 'malformed-secondary retention live',
+          script: 'ops/scripts/run-retention.mjs',
+          args: ['--dry-run=false'],
+          env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fMalformed },
+          expectCode: 'INVALID_RESTORE_MODE',
+          kind: 'invalid',
+        },
+        {
+          name: 'unreadable-secondary backup',
+          script: 'ops/scripts/run-backup.mjs',
+          args: [],
+          env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fMissing },
+          expectCode: 'UNREADABLE_RESTORE_MODE_FILE',
+          kind: 'invalid',
+        },
+        // inactive restore
+        {
+          name: 'matching-false restore',
+          script: 'ops/scripts/run-restore.mjs',
+          args: [],
+          env: { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fFalse },
+          expectCode: 'RESTORE_MODE_REQUIRED',
+          kind: 'inactive',
+        },
+      ];
+
+      let conflictBlockedCalls = 0;
+      let activeBlockedCalls = 0;
+      let inactiveBlockedCalls = 0;
+      for (const tc of cliCases) {
+        const out = runInterceptedCli(tc.script, tc.args, tc.env, false);
+        expect(out.status, tc.name).not.toBe(0);
+        expect(`${out.stdout}\n${out.stderr}`, tc.name).toContain(tc.expectCode);
+        expect(out.calls.length, `${tc.name} must invoke zero external commands`).toBe(0);
+        if (tc.kind === 'conflict') conflictBlockedCalls += out.calls.length;
+        if (tc.kind === 'active') activeBlockedCalls += out.calls.length;
+        if (tc.kind === 'inactive') inactiveBlockedCalls += out.calls.length;
+      }
+
+      // Matching false/false dry-run control + intercepted live-prune fixture control with competing inherited RESTIC_PRUNE_*
+      const dryControl = runInterceptedCli(
+        'ops/scripts/run-retention.mjs',
+        ['--dry-run=true'],
+        { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fFalse },
+        true
+      );
+      expect(dryControl.status, `matching false dry-run: ${dryControl.stderr}`).toBe(0);
+      expect(dryControl.calls.filter((c) => c.isForget && c.isDryRun && !c.isPrune).length).toBe(1);
+
+      process.env.RESTIC_PRUNE_REPOSITORY = decoyRepo;
+      process.env.RESTIC_PRUNE_PASSWORD = 'decoy-int-pw-r5';
+      const liveControl = runInterceptedCli(
+        'ops/scripts/run-retention.mjs',
+        ['--dry-run=false'],
+        { LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fFalse },
+        true
+      );
+      expect(liveControl.status, `fixture positive control: ${liveControl.stderr}`).toBe(0);
+      const liveForget = liveControl.calls.filter((c) => c.isForget);
+      expect(liveForget.length).toBe(1);
+      expect(liveForget[0].isPrune).toBe(true);
+      const liveRepoCalls = liveControl.calls.filter((c) => !c.isVersionProbe);
+      expect(liveRepoCalls.length).toBeGreaterThan(0);
+      expect(
+        liveRepoCalls.every((c) => c.expectedRepoHit && c.expectedPwHit && !c.decoyRepoHit && !c.decoyPwHit)
+      ).toBe(true);
+
+      // Exported function checks (all 4)
+      resetRm({ LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue });
+      await expect(
+        runCoordinatedBackup({ databaseUrl: 'postgresql://invalid', storageRoot: r5Dir, resticRepo: fixtureRepo, resticPassword: 'x' })
+      ).rejects.toThrow(/RESTORE_MODE_CONFLICT/);
+      expect(() =>
+        runRetentionPolicy({ resticRepo: fixtureRepo, resticPassword: 'x', dryRun: true })
+      ).toThrow(/RESTORE_MODE_CONFLICT/);
+      await expect(
+        runCleanRestore({
+          targetDbUrl: 'postgresql://invalid',
+          sourceDbUrl: 'postgresql://invalid',
+          targetStorageRoot: path.join(r5Dir, 'unused'),
+          resticRepo: fixtureRepo,
+          resticPassword: 'x',
+        })
+      ).rejects.toThrow(/RESTORE_MODE_CONFLICT/);
+      await expect(
+        certifyRestoredEnvironmentRaw({ targetDbUrl: 'postgresql://invalid', drillId: 'unused', observedVerification: {} })
+      ).rejects.toThrow(/RESTORE_MODE_CONFLICT/);
+
+      resetRm({ LAWOFFICE_RESTORE_MODE_FILE: fComment, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fTrue });
+      await expect(
+        runCoordinatedBackup({ databaseUrl: 'postgresql://invalid', storageRoot: r5Dir, resticRepo: fixtureRepo, resticPassword: 'x' })
+      ).rejects.toThrow(/RESTORE_MODE_ACTIVE/);
+      expect(() =>
+        runRetentionPolicy({ resticRepo: fixtureRepo, resticPassword: 'x', dryRun: true })
+      ).toThrow(/RESTORE_MODE_ACTIVE/);
+
+      resetRm({ LAWOFFICE_RESTORE_MODE_FILE: fFalse, LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: fFalse });
+      await expect(
+        runCleanRestore({
+          targetDbUrl: 'postgresql://invalid',
+          sourceDbUrl: 'postgresql://invalid',
+          targetStorageRoot: path.join(r5Dir, 'unused'),
+          resticRepo: fixtureRepo,
+          resticPassword: 'x',
+        })
+      ).rejects.toThrow(/RESTORE_MODE_REQUIRED/);
+      await expect(
+        certifyRestoredEnvironmentRaw({ targetDbUrl: 'postgresql://invalid', drillId: 'unused', observedVerification: {} })
+      ).rejects.toThrow(/RESTORE_MODE_REQUIRED/);
+
+      console.info(
+        'R5_01_NODE_MODE_PROOF',
+        JSON.stringify({
+          casesVerified: cliCases.length + 2,
+          conflictBlockedCalls,
+          activeBlockedCalls,
+          inactiveBlockedCalls,
+          positiveControlHits: liveForget.length,
+          exportedFunctionsVerified: 4,
+          cliScriptsVerified: 3,
+        })
+      );
+    } finally {
+      resetRm(savedRm);
+      if (savedPruneRepo === undefined) delete process.env.RESTIC_PRUNE_REPOSITORY;
+      else process.env.RESTIC_PRUNE_REPOSITORY = savedPruneRepo;
+      if (savedPrunePw === undefined) delete process.env.RESTIC_PRUNE_PASSWORD;
+      else process.env.RESTIC_PRUNE_PASSWORD = savedPrunePw;
+      fs.rmSync(r5Dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('T19 R5-02: preserves original runtime declarations on app and worker across merged Compose, mounts, UID 10001 readability, and child-marker matrix', () => {
+    assertActiveDockerContextIsLocal();
+    const r5Dir = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-t19-r5-02-${process.pid}-${Date.now()}-`));
+    const secretsDir = path.join(r5Dir, 'secrets');
+    const markerDir = path.join(r5Dir, 'markers');
+    const envDir = path.join(r5Dir, 'envs');
+    fs.mkdirSync(secretsDir, { recursive: true });
+    fs.mkdirSync(markerDir, { recursive: true });
+    fs.mkdirSync(envDir, { recursive: true });
+    if (process.platform !== 'win32') {
+      fs.chmodSync(markerDir, 0o777);
+    }
+
+    const secretNames = [
+      'postgres_password.txt',
+      'postgres_app_password.txt',
+      'migrate_database_url.txt',
+      'app_database_url.txt',
+      'better_auth_secret.txt',
+      'party_identity_encryption_key.txt',
+      'party_identity_previous_keys.txt',
+      'party_idempotency_secret.txt',
+      'tunnel_token.txt',
+      'restic_password.txt',
+    ];
+    for (const sName of secretNames) {
+      const p = path.join(secretsDir, sName);
+      fs.writeFileSync(p, `synthetic-${sName}\n`, 'utf8');
+      if (process.platform !== 'win32') fs.chmodSync(p, 0o644);
+    }
+
+    const writeEnv = (name: string, content: string): string => {
+      const p = path.join(envDir, name);
+      fs.writeFileSync(p, content, 'utf8');
+      if (process.platform !== 'win32') fs.chmodSync(p, 0o644);
+      return p;
+    };
+
+    const dedicatedFile = writeEnv('dedicated.env', '# dedicated\n');
+    const runtimeFile = writeEnv('runtime.env', 'RESTORE_MODE=false\n');
+    const dockerOpsDir = path.resolve(REPO_ROOT, 'ops/docker').replace(/\\/g, '/');
+    const normMarkerDir = markerDir.replace(/\\/g, '/');
+    const overridePath = path.join(r5Dir, 'app-worker-override.yml');
+    fs.writeFileSync(
+      overridePath,
+      [
+        'services:',
+        '  app:',
+        '    user: "10001:10001"',
+        '    entrypoint: ["/bin/sh", "/probe/entrypoint.sh"]',
+        '    volumes:',
+        `      - "${dockerOpsDir}:/probe:ro"`,
+        `      - "${normMarkerDir}:/marker-out:rw"`,
+        '  worker:',
+        '    user: "10001:10001"',
+        '    entrypoint: ["/bin/sh", "/probe/entrypoint.sh"]',
+        '    volumes:',
+        `      - "${dockerOpsDir}:/probe:ro"`,
+        `      - "${normMarkerDir}:/marker-out:rw"`,
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const project = `t19-r502-${process.pid}-${Date.now()}`;
+    const composeEnv = (
+      runtimeEnvFile: string,
+      dedicatedModeFile: string | undefined,
+      shellRestoreMode: string | undefined
+    ) =>
+      buildIsolatedTestEnv({
+        forCompose: true,
+        extra: {
+          LAWOFFICE_RUNTIME_IMAGE: PINNED_POSTGRES_IMAGE,
+          LAWOFFICE_MIGRATOR_IMAGE: 'lawoffice-dummy:test',
+          LAWOFFICE_SECRETS_DIR: secretsDir,
+          LAWOFFICE_ENV_FILE: runtimeEnvFile,
+          ...(dedicatedModeFile === undefined
+            ? { LAWOFFICE_RESTORE_MODE_HOST_FILE: undefined }
+            : { LAWOFFICE_RESTORE_MODE_HOST_FILE: dedicatedModeFile }),
+          ...(shellRestoreMode === undefined
+            ? { RESTORE_MODE: undefined }
+            : { RESTORE_MODE: shellRestoreMode }),
+          RESTIC_REPOSITORY: '/nonexistent',
+          BACKUP_STAGE_DIR: r5Dir,
+          DOCUMENTS_STORAGE_DIR: r5Dir,
+        },
+      });
+
+    const composeExec = (
+      files: string[],
+      args: string[],
+      runtimeEnvFile: string,
+      dedicatedModeFile: string | undefined,
+      shellRestoreMode: string | undefined
+    ) => {
+      const fileArgs = files.flatMap((f) => ['-f', f]);
+      return spawnSync('docker', ['compose', '-p', project, ...fileArgs, ...args], {
+        cwd: REPO_ROOT,
+        env: composeEnv(runtimeEnvFile, dedicatedModeFile, shellRestoreMode),
+        encoding: 'utf8',
+        timeout: 60_000,
+        windowsHide: true,
+      });
+    };
+
+    const prodOnlyFiles = [path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml')];
+    const mergedFiles = [
+      path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
+      path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
+      overridePath,
+    ];
+    const normForCmp = (p: string) => {
+      const n = p.replace(/\\/g, '/');
+      return process.platform === 'win32' ? n.toLowerCase() : n;
+    };
+
+    const clearMarkers = () => {
+      for (const f of fs.readdirSync(markerDir)) {
+        fs.unlinkSync(path.join(markerDir, f));
+      }
+    };
+
+    try {
+      // 1. Rendered config assertions for prod-only AND merged prod+backup (dual-file AND single-file default)
+      for (const [cfgLabel, files, dedFile] of [
+        ['prod-only-dual', prodOnlyFiles, dedicatedFile],
+        ['prod-only-single-default', prodOnlyFiles, undefined],
+        ['merged-dual', mergedFiles, dedicatedFile],
+        ['merged-single-default', mergedFiles, undefined],
+      ] as const) {
+        const cfgRes = composeExec(
+          files,
+          ['--profile', 'backup', '--profile', 'backup-prune', 'config', '--format', 'json'],
+          runtimeFile,
+          dedFile,
+          undefined
+        );
+        expect(cfgRes.status, `${cfgLabel}: ${cfgRes.stderr}`).toBe(0);
+        const cfg = JSON.parse(cfgRes.stdout) as {
+          services: Record<
+            string,
+            {
+              environment?: Record<string, string>;
+              volumes?: Array<{ source?: string; target?: string; read_only?: boolean }>;
+            }
+          >;
+        };
+        const expectedPrimary = normForCmp(fs.realpathSync(dedFile ?? runtimeFile));
+        const expectedSecondary = normForCmp(fs.realpathSync(runtimeFile));
+        for (const role of ['app', 'worker'] as const) {
+          const svc = cfg.services[role];
+          expect(svc?.environment?.LAWOFFICE_RESTORE_MODE_FILE, `${cfgLabel} ${role}`).toBe(
+            '/run/lawoffice/restore-mode.env'
+          );
+          expect(svc?.environment?.LAWOFFICE_RESTORE_MODE_SECONDARY_FILE, `${cfgLabel} ${role}`).toBe(
+            '/run/lawoffice/env-restore-mode.env'
+          );
+          const m1 = (svc?.volumes ?? []).find((v) => v.target === '/run/lawoffice/restore-mode.env');
+          const m2 = (svc?.volumes ?? []).find((v) => v.target === '/run/lawoffice/env-restore-mode.env');
+          expect(m1?.read_only, `${cfgLabel} ${role} primary ro`).toBe(true);
+          expect(m2?.read_only, `${cfgLabel} ${role} secondary ro`).toBe(true);
+          expect(normForCmp(m1?.source ?? ''), `${cfgLabel} ${role} primary src`).toBe(expectedPrimary);
+          expect(normForCmp(m2?.source ?? ''), `${cfgLabel} ${role} secondary src`).toBe(expectedSecondary);
+        }
+      }
+
+      // 2. Full Section 5 matrix + extra edge cases for BOTH app and worker under merged Compose as UID 10001
+      type RoleCase = {
+        name: string;
+        dedicated: string | undefined; // undefined -> single-file default (HOST_FILE unset)
+        runtime: string;
+        direct?: string;
+        shell?: string;
+        expectExitZero: boolean;
+        expectEffective?: 'true' | 'false';
+        expectCode?: string;
+        allowComposeRejectMixedSep?: boolean;
+      };
+      const cases: RoleCase[] = [
+        // Section 5 core 9 rows
+        { name: 'comment | true | absent', dedicated: '# no setting\n', runtime: 'RESTORE_MODE=true\n', expectExitZero: true, expectEffective: 'true' },
+        { name: 'comment | true | direct=false', dedicated: '# no setting\n', runtime: 'RESTORE_MODE=true\n', direct: 'false', expectExitZero: false, expectCode: 'RESTORE_MODE_CONFLICT' },
+        { name: 'true | true | direct=false', dedicated: 'RESTORE_MODE=true\n', runtime: 'RESTORE_MODE=true\n', direct: 'false', expectExitZero: false, expectCode: 'RESTORE_MODE_CONFLICT' },
+        { name: 'false | dup(true,false) | absent', dedicated: 'RESTORE_MODE=false\n', runtime: 'RESTORE_MODE=true\nRESTORE_MODE=false\n', expectExitZero: false, expectCode: 'CONTRADICTORY_RESTORE_MODE' },
+        { name: 'comment | false | direct=true', dedicated: '# no setting\n', runtime: 'RESTORE_MODE=false\n', direct: 'true', expectExitZero: false, expectCode: 'RESTORE_MODE_CONFLICT' },
+        { name: 'true | false | absent', dedicated: 'RESTORE_MODE=true\n', runtime: 'RESTORE_MODE=false\n', expectExitZero: false, expectCode: 'RESTORE_MODE_CONFLICT' },
+        { name: 'true | false | direct=true', dedicated: 'RESTORE_MODE=true\n', runtime: 'RESTORE_MODE=false\n', direct: 'true', expectExitZero: false, expectCode: 'RESTORE_MODE_CONFLICT' },
+        { name: 'false | false | absent', dedicated: 'RESTORE_MODE=false\n', runtime: 'RESTORE_MODE=false\n', expectExitZero: true, expectEffective: 'false' },
+        { name: 'true | true | direct=true', dedicated: 'RESTORE_MODE=true\n', runtime: 'RESTORE_MODE=true\n', direct: 'true', expectExitZero: true, expectEffective: 'true' },
+        // Additional required cases
+        { name: 'false | mixed-sep-dup(false,colon-true) | absent', dedicated: 'RESTORE_MODE=false\n', runtime: 'RESTORE_MODE=false\nRESTORE_MODE: true\n', expectExitZero: false, expectCode: 'CONTRADICTORY_RESTORE_MODE', allowComposeRejectMixedSep: true },
+        { name: 'false | same-value-dup(true,true) | absent', dedicated: 'RESTORE_MODE=false\n', runtime: 'RESTORE_MODE=true\nRESTORE_MODE=true\n', expectExitZero: false, expectCode: 'CONTRADICTORY_RESTORE_MODE' },
+        { name: 'false | malformed(maybe) | absent', dedicated: 'RESTORE_MODE=false\n', runtime: 'RESTORE_MODE=maybe\n', expectExitZero: false, expectCode: 'INVALID_RESTORE_MODE' },
+        { name: 'comment | false | shell=true', dedicated: '# no setting\n', runtime: 'RESTORE_MODE=false\n', shell: 'true', expectExitZero: false, expectCode: 'RESTORE_MODE_CONFLICT' },
+        { name: 'single-file-default false', dedicated: undefined, runtime: 'RESTORE_MODE=false\n', expectExitZero: true, expectEffective: 'false' },
+        { name: 'single-file-default true', dedicated: undefined, runtime: 'RESTORE_MODE=true\n', expectExitZero: true, expectEffective: 'true' },
+      ];
+
+      let blockedRuns = 0;
+      let blockedChildMarkerHits = 0;
+      let allowedControlHits = 0;
+      const appEffectiveModes: string[] = [];
+      const workerEffectiveModes: string[] = [];
+      let mixedSepComposeDiagnostic: string | null = null;
+
+      for (const tc of cases) {
+        fs.writeFileSync(runtimeFile, tc.runtime, 'utf8');
+        if (tc.dedicated !== undefined) {
+          fs.writeFileSync(dedicatedFile, tc.dedicated, 'utf8');
+        }
+        for (const role of ['app', 'worker'] as const) {
+          clearMarkers();
+          const markerFile = `/marker-out/${role}.hit`;
+          const runArgs = ['run', '--rm', '--no-deps', '--pull', 'never'];
+          if (tc.direct !== undefined) {
+            runArgs.push('-e', `RESTORE_MODE=${tc.direct}`);
+          }
+          runArgs.push(
+            role,
+            'sh',
+            '-c',
+            `printf '%s' "$RESTORE_MODE" > "${markerFile}" && printf 'EFFECTIVE=%s\\n' "$RESTORE_MODE"`
+          );
+          const res = composeExec(
+            mergedFiles,
+            runArgs,
+            runtimeFile,
+            tc.dedicated === undefined ? undefined : dedicatedFile,
+            tc.shell
+          );
+          const markerCount = fs.readdirSync(markerDir).length;
+
+          if (tc.expectExitZero) {
+            expect(res.status, `${role} [${tc.name}]: ${res.stderr}`).toBe(0);
+            expect(markerCount, `${role} [${tc.name}] marker count`).toBe(1);
+            expect(res.stdout, `${role} [${tc.name}] effective`).toContain(`EFFECTIVE=${tc.expectEffective}`);
+            const markerVal = fs.readFileSync(path.join(markerDir, `${role}.hit`), 'utf8');
+            expect(markerVal, `${role} [${tc.name}] marker value`).toBe(tc.expectEffective);
+            allowedControlHits += 1;
+            if (role === 'app') appEffectiveModes.push(markerVal);
+            else workerEffectiveModes.push(markerVal);
+          } else {
+            expect(res.status, `${role} [${tc.name}] must fail`).not.toBe(0);
+            expect(markerCount, `${role} [${tc.name}] child must not run`).toBe(0);
+            const combined = `${res.stdout}\n${res.stderr}`;
+            if (tc.allowComposeRejectMixedSep && !combined.includes(tc.expectCode!)) {
+              // Compose rejected the raw colon line before starting the container; record diagnostic and verify guard directly
+              mixedSepComposeDiagnostic = combined.trim().slice(0, 240);
+              const directGuard = spawnSync(
+                'docker',
+                [
+                  'run', '--rm', '--user', '10001:10001',
+                  '-v', `${dockerOpsDir}:/probe:ro`,
+                  '-v', `${dedicatedFile.replace(/\\/g, '/')}:/run/lawoffice/restore-mode.env:ro`,
+                  '-v', `${runtimeFile.replace(/\\/g, '/')}:/run/lawoffice/env-restore-mode.env:ro`,
+                  '-e', 'LAWOFFICE_SERVICE_ROLE=app',
+                  '-e', 'LAWOFFICE_RESTORE_MODE_FILE=/run/lawoffice/restore-mode.env',
+                  '-e', 'LAWOFFICE_RESTORE_MODE_SECONDARY_FILE=/run/lawoffice/env-restore-mode.env',
+                  '--entrypoint', 'sh',
+                  PINNED_POSTGRES_IMAGE,
+                  '-c',
+                  '. /probe/restore-mode-guard.sh && resolve_lawoffice_restore_mode',
+                ],
+                { env: buildIsolatedTestEnv({ forCompose: true }), encoding: 'utf8', timeout: 30_000, windowsHide: true }
+              );
+              expect(directGuard.status).not.toBe(0);
+              expect(`${directGuard.stdout}\n${directGuard.stderr}`).toContain('CONTRADICTORY_RESTORE_MODE');
+            } else {
+              expect(combined, `${role} [${tc.name}]`).toContain(tc.expectCode!);
+            }
+            blockedRuns += 1;
+            blockedChildMarkerHits += markerCount;
+          }
+        }
+      }
+
+      // 3. Direct guard checks for empty secondary path and symlink-to-primary secondary
+      fs.writeFileSync(dedicatedFile, 'RESTORE_MODE=false\n', 'utf8');
+      const emptySecRes = spawnSync(
+        'docker',
+        [
+          'run', '--rm', '--user', '10001:10001',
+          '-v', `${dockerOpsDir}:/probe:ro`,
+          '-v', `${dedicatedFile.replace(/\\/g, '/')}:/run/lawoffice/restore-mode.env:ro`,
+          '-e', 'LAWOFFICE_RESTORE_MODE_FILE=/run/lawoffice/restore-mode.env',
+          '-e', 'LAWOFFICE_RESTORE_MODE_SECONDARY_FILE=',
+          '--entrypoint', 'sh',
+          PINNED_POSTGRES_IMAGE,
+          '-c',
+          '. /probe/restore-mode-guard.sh && resolve_lawoffice_restore_mode',
+        ],
+        { env: buildIsolatedTestEnv({ forCompose: true }), encoding: 'utf8', timeout: 30_000, windowsHide: true }
+      );
+      expect(emptySecRes.status).not.toBe(0);
+      expect(`${emptySecRes.stdout}\n${emptySecRes.stderr}`).toContain('UNREADABLE_RESTORE_MODE_FILE');
+
+      const symlinkSecRes = spawnSync(
+        'docker',
+        [
+          'run', '--rm', '--user', '10001:10001',
+          '-v', `${dockerOpsDir}:/probe:ro`,
+          '-v', `${dedicatedFile.replace(/\\/g, '/')}:/run/lawoffice/restore-mode.env:ro`,
+          '-e', 'LAWOFFICE_RESTORE_MODE_FILE=/run/lawoffice/restore-mode.env',
+          '-e', 'LAWOFFICE_RESTORE_MODE_SECONDARY_FILE=/tmp/sec-link.env',
+          '--entrypoint', 'sh',
+          PINNED_POSTGRES_IMAGE,
+          '-c',
+          'ln -sf /run/lawoffice/restore-mode.env /tmp/sec-link.env && . /probe/restore-mode-guard.sh && resolve_lawoffice_restore_mode',
+        ],
+        { env: buildIsolatedTestEnv({ forCompose: true }), encoding: 'utf8', timeout: 30_000, windowsHide: true }
+      );
+      expect(symlinkSecRes.status).not.toBe(0);
+      expect(`${symlinkSecRes.stdout}\n${symlinkSecRes.stderr}`).toContain('UNREADABLE_RESTORE_MODE_FILE');
+
+      expect(blockedChildMarkerHits).toBe(0);
+      console.info(
+        'R5_02_COMPOSE_MODE_PROOF',
+        JSON.stringify({
+          matrixCasesPerRole: cases.length,
+          rolesVerified: ['app', 'worker'],
+          blockedRuns,
+          blockedChildMarkerHits,
+          allowedControlHits,
+          appEffectiveModes,
+          workerEffectiveModes,
+          prodOnlyConfigVerified: true,
+          mergedConfigVerified: true,
+          uid10001ReadabilityVerified: true,
+          emptySecondaryRejected: true,
+          symlinkSecondaryRejected: true,
+          mixedSepComposeRejectedBeforeEntry: mixedSepComposeDiagnostic !== null,
+        })
+      );
+    } finally {
+      composeExec(
+        mergedFiles,
+        ['--profile', 'backup', '--profile', 'backup-prune', 'down', '--volumes', '--remove-orphans'],
+        runtimeFile,
+        dedicatedFile,
+        undefined
+      );
+      fs.rmSync(r5Dir, { recursive: true, force: true });
     }
   }, 300_000);
 });
