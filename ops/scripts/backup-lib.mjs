@@ -54,6 +54,18 @@ const MAX_RELEASE_IDENTITY_BYTES = 16_384;
 const NEXT_BUILD_ID_RE = /^[^\s\x00-\x1f\x7f]{1,128}$/;
 
 export const RESTORE_MODE_UNSET_SENTINEL = '__UNSET__';
+export const DEFAULT_PRODUCTION_CONFIG_DIR = '/etc/lawoffice';
+export const DEFAULT_PRODUCTION_ENV_FILE = '/etc/lawoffice/prod.env';
+
+const PRODUCTION_CONFIG_PATH_HINT_ENV_KEYS = Object.freeze([
+  'LAWOFFICE_SECRETS_DIR',
+  'DATABASE_URL_FILE',
+  'RESTORE_DATABASE_URL_FILE',
+  'SOURCE_DATABASE_URL_FILE',
+  'RESTIC_PASSWORD_FILE',
+  'RESTIC_PRUNE_PASSWORD_FILE',
+  'KEY_ESCROW_PASSPHRASE_FILE',
+]);
 
 export function isRestoreModeValue(raw) {
   if (raw === undefined || raw === null) return false;
@@ -91,8 +103,9 @@ function resolvePhysicalRestoreModeFile(filePath, label = 'env file') {
   let stat;
   try {
     stat = fs.lstatSync(resolved, { bigint: true });
-  } catch {
-    throw new Error(`UNREADABLE_RESTORE_MODE_FILE: cannot stat ${resolved}`);
+  } catch (err) {
+    const code = err && typeof err === 'object' && typeof err.code === 'string' ? ` (${err.code})` : '';
+    throw new Error(`UNREADABLE_RESTORE_MODE_FILE: cannot stat ${resolved}${code}`);
   }
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new Error(`UNREADABLE_RESTORE_MODE_FILE: ${resolved} must be a regular non-symlink file`);
@@ -100,8 +113,9 @@ function resolvePhysicalRestoreModeFile(filePath, label = 'env file') {
   let realPath;
   try {
     realPath = fs.realpathSync.native ? fs.realpathSync.native(resolved) : fs.realpathSync(resolved);
-  } catch {
-    throw new Error(`UNREADABLE_RESTORE_MODE_FILE: cannot resolve ${resolved}`);
+  } catch (err) {
+    const code = err && typeof err === 'object' && typeof err.code === 'string' ? ` (${err.code})` : '';
+    throw new Error(`UNREADABLE_RESTORE_MODE_FILE: cannot resolve ${resolved}${code}`);
   }
   const physicalKey =
     stat.ino !== 0n
@@ -114,8 +128,9 @@ function parseRestoreModeFromValidatedFile(resolved) {
   let content;
   try {
     content = fs.readFileSync(resolved, 'utf8');
-  } catch {
-    throw new Error(`UNREADABLE_RESTORE_MODE_FILE: cannot read ${resolved}`);
+  } catch (err) {
+    const code = err && typeof err === 'object' && typeof err.code === 'string' ? ` (${err.code})` : '';
+    throw new Error(`UNREADABLE_RESTORE_MODE_FILE: cannot read ${resolved}${code}`);
   }
 
   if (content.startsWith('\uFEFF')) {
@@ -186,7 +201,68 @@ const RESTORE_MODE_FILE_ENV_KEYS = Object.freeze([
   'LAWOFFICE_ENV_FILE',
 ]);
 
-export function resolveEffectiveRestoreMode({ env = process.env, envFilePath } = {}) {
+function referencesDefaultConfigDir(env, defaultConfigDir) {
+  if (!env || typeof env !== 'object') return null;
+  const normalizedConfigDir = path.posix.resolve(defaultConfigDir.replace(/\\/g, '/'));
+  const prefix = normalizedConfigDir.endsWith('/')
+    ? normalizedConfigDir
+    : `${normalizedConfigDir}/`;
+  for (const key of PRODUCTION_CONFIG_PATH_HINT_ENV_KEYS) {
+    if (!Object.hasOwn(env, key) || typeof env[key] !== 'string') continue;
+    const raw = env[key].trim();
+    if (!raw) continue;
+    const normalizedHint = raw.replace(/\\/g, '/');
+    if (!path.posix.isAbsolute(normalizedHint) && !path.win32.isAbsolute(raw)) continue;
+    const resolvedHint = path.posix.resolve(normalizedHint);
+    if (resolvedHint === normalizedConfigDir || resolvedHint.startsWith(prefix)) {
+      return key;
+    }
+  }
+  return null;
+}
+
+function inspectDefaultProductionEnvFile(env, defaultEnvFilePath, platform) {
+  if (platform === 'win32') {
+    return null;
+  }
+  if (typeof defaultEnvFilePath !== 'string' || defaultEnvFilePath.trim().length === 0) {
+    throw new Error('UNREADABLE_RESTORE_MODE_FILE: default production runtime env file path is empty or invalid');
+  }
+  const resolvedDefaultFile = path.resolve(defaultEnvFilePath.trim());
+  const defaultConfigDir = path.dirname(resolvedDefaultFile);
+  let dirStat;
+  try {
+    dirStat = fs.lstatSync(defaultConfigDir);
+  } catch (err) {
+    const code = err && typeof err === 'object' && typeof err.code === 'string' ? err.code : '';
+    if (code === 'ENOENT') {
+      const hintKey = referencesDefaultConfigDir(env, defaultConfigDir);
+      if (hintKey) {
+        throw new Error(
+          `UNREADABLE_RESTORE_MODE_FILE: ${hintKey} references ${defaultConfigDir}, but default production runtime file ${resolvedDefaultFile} is missing (set LAWOFFICE_ENV_FILE explicitly to override)`
+        );
+      }
+      return null;
+    }
+    const suffix = code ? ` (${code})` : '';
+    throw new Error(
+      `UNREADABLE_RESTORE_MODE_FILE: cannot inspect default production config directory ${defaultConfigDir}${suffix}`
+    );
+  }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new Error(
+      `UNREADABLE_RESTORE_MODE_FILE: default production config path ${defaultConfigDir} must be a regular non-symlink directory`
+    );
+  }
+  return { label: `default:${resolvedDefaultFile}`, filePath: resolvedDefaultFile };
+}
+
+export function resolveEffectiveRestoreMode({
+  env = process.env,
+  envFilePath,
+  defaultEnvFilePath = DEFAULT_PRODUCTION_ENV_FILE,
+  platform = process.platform,
+} = {}) {
   const hasDirectShell = Object.hasOwn(env, 'RESTORE_MODE') && env.RESTORE_MODE !== undefined;
   const hasForwardedShell =
     Object.hasOwn(env, 'LAWOFFICE_SHELL_RESTORE_MODE') &&
@@ -205,6 +281,14 @@ export function resolveEffectiveRestoreMode({ env = process.env, envFilePath } =
   for (const key of RESTORE_MODE_FILE_ENV_KEYS) {
     if (Object.hasOwn(env, key) && env[key] !== undefined) {
       candidateFiles.push({ label: key, filePath: env[key] });
+    }
+  }
+  const hasExplicitEnvFile =
+    Object.hasOwn(env, 'LAWOFFICE_ENV_FILE') && env.LAWOFFICE_ENV_FILE !== undefined;
+  if (!hasExplicitEnvFile) {
+    const defaultCandidate = inspectDefaultProductionEnvFile(env, defaultEnvFilePath, platform);
+    if (defaultCandidate) {
+      candidateFiles.push(defaultCandidate);
     }
   }
 
