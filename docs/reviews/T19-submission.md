@@ -1,6 +1,6 @@
 # LawOffice OS — T19 Submission & Evidence Report
 
-- **Task ID:** `T19` (`docs/tasks/T19.md`) — Correction Round 6 (`R6-01` P1 Default-Path Parity & `R6-02` CP3 Reference Correction + Single-Session Owner Override)
+- **Task ID:** `T19` (`docs/tasks/T19.md`) — Correction Round 7 (`R7-01` P1 Direct Node Host Default Runtime File Parity + Single-Session Owner Override)
 - **Base commit (`origin/main`):** `fd2e78a9804d5b23424ad2e575bb1066e4128864` (T18 PR #37 and Diwan UI PR #38 merged into `main`)
 - **Branch / Upstream:** `feature/t19-backup-restore` / `origin/feature/t19-backup-restore`
 - **Draft PR:** `https://github.com/MohamedAlksas/LawyerOS/pull/39` (`OPEN`, `isDraft: true`, `autoMergeRequest: null` — kept open and draft; no merge, no auto-merge, no deploy, no T20 work)
@@ -10,13 +10,98 @@
 - **Round 3 Reviewed HEAD:** `77fcc47e3800f98afbb667aee9eefab5567692c4` (implementation `79056c957bb64d5c3869da7f2018c50d06453751`)
 - **Round 4 Reviewed HEAD:** `fd540210a7860a2a2dd17dd59d862e79a7e4aed8` (implementation `af35c620976b9ecbf20099acf290530e2dd4e6db`)
 - **Round 5 Reviewed HEAD:** `e9871482dd33ff5f3546d764292f2efdd0abe183` (implementation `7b4495eb05821bc89d01ca018d706c768b949074`)
-- **Round 6 Tested Implementation & Build SHA:** `1248fdff1d724618244190e06a9856d7b82d9a80` _(includes CP1 `ff70e3f6c4900d8cef26cd1ee7a2d4f0264466a8` and CP2 `1248fdff1d724618244190e06a9856d7b82d9a80` on top of `e9871482dd33ff5f3546d764292f2efdd0abe183`; production build `.next/release-identity.json` stamped to `1248fdff1d724618244190e06a9856d7b82d9a80` / `rel-0.1.0-1248fdff1d72` / `nextBuildId: jRmcS0nDiTkDYcXjuT3wc` / `buildArtifactSha256: 408eb939a2a883940c3ca0c3a271b2a1e10b91889f58ae21260863ad48bfa17e`; the report-only commit immediately following records this update; final pushed SHA and live GitHub Actions rollup are reported in PR #39 and the final handoff to avoid a self-referencing commit loop.)_
+- **Round 6 Reviewed HEAD:** `8706046d25793810cffe8e794343596f897cc622` (implementation `1248fdff1d724618244190e06a9856d7b82d9a80`)
+- **Round 7 Tested Implementation & Build SHA:** `567b3bc616c4c68e84eb9f63f76bb603762fff81` _(includes CP1 `71a0d6ab9fbc959a3c22a480c4b2c350eefdee0d` and CP2 `567b3bc616c4c68e84eb9f63f76bb603762fff81` on top of `8706046d25793810cffe8e794343596f897cc622`; production build `.next/release-identity.json` stamped to `567b3bc616c4c68e84eb9f63f76bb603762fff81` / `rel-0.1.0-567b3bc616c4` / `nextBuildId: v1pwrKph9L1XuczAE2xyP` / `buildArtifactSha256: 3f59fbaa8944fd448f9ceff7f84aa42cba438540aad1c94beeba89306f4db10b`; the report-only commit immediately following records this update; final pushed SHA and live GitHub Actions rollup are reported in PR #39 and the final handoff to avoid a self-referencing commit loop.)_
 
-> **Correction Notice (Round 5 → Round 6, `2026-12-23`):** Independent review of Round 5 (`e9871482`) confirmed both `R5-01` and `R5-02` pass their original reproductions, while identifying `R6-01` (P1 default-path mismatch on merged maintenance services when `LAWOFFICE_RESTORE_MODE_HOST_FILE` is set and `LAWOFFICE_ENV_FILE` is unset) and `R6-02` (Low erroneous CP3 commit SHA in the Round 5 submission). Round 5 through Round 0 evidence are preserved below as historical record (with `R6-02` corrected in place); the Round 6 section immediately below supersedes any earlier claim where merged maintenance secondary mount defaults, standalone overlay commands, or Round 6 metrics changed.
+> **Correction Notice (Round 6 → Round 7, `2026-12-23`):** Independent review of Round 6 (`8706046d`) closed `R6-01` and `R6-02` while identifying `R7-01` (P1 direct Node host commands could miss `/etc/lawoffice/prod.env` when `LAWOFFICE_ENV_FILE` is omitted, allowing `run-retention.mjs` to request `--prune` during active recovery). Round 6 through Round 0 evidence are preserved verbatim below as historical record; the Round 7 section immediately below supersedes direct Node default-path behavior and Round 7 verification metrics.
 
 ---
 
-## Round 6 (`2026-12-23`) — Single-Session Execution, `R6-01` & `R6-02` Corrections, Regressions & Recovery Proofs
+## Round 7 (`2026-12-23`) — Single-Session Execution, `R7-01` Correction, Regressions & Recovery Proofs
+
+> **Single-session execution statement (explicit owner override for T19 Round 7):** The owner requested single-session execution for T19 Round 7. Gemini performed implementation, testing and self-review in one session. No subagents were used. Independent owner review remains pending.
+
+### Skills Loaded (Read Directly as Reference Material)
+- `.agents/skills/lawoffice-delivery/SKILL.md`
+- `.agents/skills/lawoffice-security-operations/SKILL.md`
+- `.agents/skills/lawoffice-testing/SKILL.md`
+- `.agents/skills/engineering-devops-automator/SKILL.md`
+- `.agents/skills/testing-test-automation-engineer/SKILL.md`
+- `.agents/skills/engineering-database-reliability-engineer/SKILL.md`
+
+### Round 7 Checkpoints on `feature/t19-backup-restore`
+
+- `71a0d6ab9fbc959a3c22a480c4b2c350eefdee0d` — **CP1 (Shared Host-Mode Fix & Runbooks — `R7-01`):** Exported `DEFAULT_PRODUCTION_CONFIG_DIR = '/etc/lawoffice'` and `DEFAULT_PRODUCTION_ENV_FILE = '/etc/lawoffice/prod.env'` in `ops/scripts/backup-lib.mjs`; added `referencesDefaultConfigDir()` and `inspectDefaultProductionEnvFile()` so `resolveEffectiveRestoreMode()` automatically inspects `/etc/lawoffice/prod.env` on non-Windows hosts whenever `LAWOFFICE_ENV_FILE` is omitted (`undefined`) and `/etc/lawoffice` exists as a regular non-symlink directory (or fails closed when `/etc/lawoffice` is absent and a secret/config hint env var references `/etc/lawoffice/*`, or when `lstatSync` fails with a non-`ENOENT` error, or when `/etc/lawoffice` is a symlink/non-directory). Preserved explicit `LAWOFFICE_ENV_FILE` replacement, strict empty-path rejection (`UNREADABLE_RESTORE_MODE_FILE`), symlink-before-dedup checks, all 7 existing inputs, and safe error codes (`(${err.code})`) in `resolvePhysicalRestoreModeFile` / `parseRestoreModeFromValidatedFile`. Updated `ops/runbooks/backup-and-recovery.md` and `ops/runbooks/deployment-and-access.md` with source-selection tables (direct Node vs. merged Compose vs. standalone Compose), installation-recognition rules, manual/scheduled examples, permissions (`0755`/`0644`), diagnostics, and recovery steps.
+- `567b3bc616c4c68e84eb9f63f76bb603762fff81` — **CP2 (Permanent `R7-01` Unit & Linux Subprocess Regressions):** Added comprehensive `R7-01` unit test in `tests/unit/t19-backup-restore.test.ts` (Cases A–F, runbook parity, `package.json` entry-point assertions) and real Linux subprocess integration test `T19 R7-01` in `tests/integration/t19-backup-restore.test.ts` (43 cases `A1`–`G4` inside the digest-pinned `node:26.13.0-bookworm-slim` container with `--network none --read-only --user 10001:10001 --cap-drop ALL`, `NODE_ENV` unset, `cwd=/tmp`, literal `/etc/lawoffice` mounts/tmpfs, `--import` preload `spawnSync` interception, `rc=95` setup-error guard, all 3 CLIs, and all 4 exported operations), emitting `R7_01_NODE_DEFAULT_MODE_PROOF`.
+- **CP3 (submission update):** This commit records Round 7 findings, fresh recovery proofs, local verification results, and honest limits in `docs/reviews/T19-submission.md`.
+
+### Round 7 Self-Review Findings & Actions
+- Inspected `git diff 8706046...HEAD` across `ops/scripts/backup-lib.mjs`, both runbooks, and both T19 test suites.
+- Caught and fixed before committing CP2:
+  1. Fresh Ubuntu CI runners do not pre-pull `node:26.13.0-bookworm-slim@sha256:add5c17c14752c54d2f3d519ec46a3815684d41c33f198bcb09fb998f7dcbf68`; added explicit `docker pull` fallback only when `docker image inspect` returns non-zero (keeping every probe container `--pull never --network none`).
+  2. `C4-hardlink-alias` initially linked `/etc/lawoffice/prod.env` to `/tmp/prod-link.env` across separate `tmpfs` mounts (`EXDEV`); moved link inside `/etc/lawoffice/prod-link.env`.
+  3. Added `rc=95` shell setup guard so setup failures can never masquerade as guard errors, and added `D12-untraversable-dir-uid10001` (`chmod 0000 /etc/lawoffice`).
+  4. Reverted PowerShell 5.1 CRLF formatting churn on `outputs/Prompt-Skill-Validation.json` produced by `scripts/Validate-AntigravityKit.ps1`.
+- Confirmed all 7 call sites (`run-backup.mjs:247,1090`, `run-retention.mjs:298,428`, `run-restore.mjs:633,1422,1695`) run `resolveEffectiveRestoreMode()` before CLI flag parsing, secret reads, DB connections, storage writes, or subprocesses. Zero changes to Compose topology, 53 migrations, retention policy, or T18 release baselines.
+
+### Round 7 Findings Matrix (`R7-01`)
+
+| ID | Priority | Before (`8706046`) | Root Cause | After (`71a0d6a` / `567b3bc`) & Changed Paths | Red-vs-Green & Regression Tests | Checkpoints | Review Mode | Disposition |
+|---|---|---|---|---|---|---|---|---|
+| **R7-01** | **P1** | `reproduce-host.ps1` with `/etc/lawoffice/prod.env` = `RESTORE_MODE=true`: `default`, `dedicated` (`# comment only`), `shellfalse`, and `liveflag` all returned `effective: false`, `calls: 5`, `prunes: 1`, `exit: 0`; `dry` returned `effective: false`, `calls: 3`, `dry: 1`, `exit: 0`; `backup` absent hit `/no/sentinel` `ENOENT`; `restore` absent returned `RESTORE_MODE_REQUIRED`. Explicit path & direct `true` blocked (`calls: 0`, `exit: 1`). | `resolveEffectiveRestoreMode()` in `ops/scripts/backup-lib.mjs` only read explicitly supplied file paths and env vars, omitting the default Linux production runtime file `/etc/lawoffice/prod.env` when `LAWOFFICE_ENV_FILE` was unset. | `ops/scripts/backup-lib.mjs` now inspects `/etc/lawoffice/prod.env` when `LAWOFFICE_ENV_FILE` is omitted on non-Windows hosts with `/etc/lawoffice` present (or fails closed when absent with `/etc/lawoffice/*` secret hints or non-`ENOENT` errors), keeping all 7 existing inputs, strict parsing, symlink-before-dedup, and explicit replacement rules. Updated `ops/runbooks/backup-and-recovery.md` and `ops/runbooks/deployment-and-access.md`. | **Red on `8706046`:** `reproduce-host.ps1` reproduced all 5 live/dry bypasses; new `R7-01` unit test failed (`default active prod.env with no exports`: received `effective: false, filePresent: false, source: "default"`). **Green on `71a0d6a` / `567b3bc`:** `reproduce-host.ps1` + direct `shellfalse` blocked all maintenance (`RESTORE_MODE_ACTIVE` / `RESTORE_MODE_CONFLICT`, `calls: 0`, `exit: 1`), blocked `backup` before sentinel, and let `restore` reach sentinel; unit `25/25`; integration `T19 R7-01` `43/43` (`R7_01_NODE_DEFAULT_MODE_PROOF`: `casesVerified: 43`, `blockedCases: 39`, `blockedToolCalls: 0`, `interceptedPruneCount: 1`, `interceptedDryRunCount: 3`, `cleanHostIsolationVerified: true`, `secretHintFailClosedVerified: true`, `poisonedAmbientEnvNeutralized: true`). | `71a0d6a`, `567b3bc` | Single-session self-review (owner override; no subagents) | `READY FOR OWNER REVIEW` |
+
+### Round 7 Fresh Recovery & Retention Proofs (`567b3bc616c4c68e84eb9f63f76bb603762fff81`)
+
+1. **Historical `c6a7495` 52-Migration Archival Recovery (`T19 R3-03`, `STARTED` — NOT full Stage 2 certification):**
+   - Producer commit: `c6a7495b24daa9fc3313b0e49abcfca275d15239` (`gitHistoryCrossChecked: true`; pinned Git object IDs: `run-backup.mjs`=`6aca867c6aef18afb10a29692adb754e37116bdd`, `backup-lib.mjs`=`ab5b78120ec51ea82db7ffce9365dd401b3a2d73`, `prisma/migrations`=`9eeda6f52ad42f063226dd2598a425073eb953e5`, `prisma/schema.prisma`=`77b0d0c1bbc65994bdcad0bb199aa425e45f8537`).
+   - Full Snapshot ID / Backup ID: `0bc7d25b6755f30a72c7edd268c503bb1ceadc377c85e67c7c4e9908d5f90098` / `bkp-20261223T182021Z-9c67d910`.
+   - Schema provenance: `52` → `53` (`ARCHIVAL_LEGACY_INSPECTION`, `legacyReleaseMetadataWaived: true`, `reconciledInheritedBackupId: bkp-20261223T182021Z-9c67d910`, `reconciledInheritedGate: true`, `ordinaryCertifyRefused: true`, `missingTimingTableRefused: true`, `postImportHookResidualVerified: true`).
+2. **Oldest Retained Modern Snapshot Full Recovery (`T19 F05`, Stage 2 `VERIFIED`):**
+   - Triple equality: `expectedOldestRetainedId === actualOldestSurvivingId === restoredSnapshotId === 3a57e06bff297d620f49b1d296ac2242a38d6c0e2f052bde082a91bfdecf8356`.
+   - `oldestTimestamp`: `2025-12-15T12:00:00Z` | `oldestBundleBackupId`: `bkp-20261223T181050Z-2d167eef` | `survivingCount`: `29` | `removedCount`: `9` | `stage2Verified`: `true`.
+3. **Lost-Host Recovery Drill (`npm.cmd run ops:drill:t19`, `LOCAL_SAME_HOST_DISPOSABLE_CONTAINERS`):**
+   - `drillId`: `drill-20261223T180425Z-527d1b` (`ok: true`, `drillIntegrityOk: true`, `totalDrillElapsedMs: 92994`).
+   - `backupId`: `bkp-20261223T180443Z-9ee25ba5` (`drill:local:t19` / `lawoffice-drill-local`), `resticSnapshotId`: `8f2c2cf842d08f0bda39390ffd02ab5fab52147f4f012ba3d10c32ca9aceeb30`, `firstMissingPostSnapshotEntityId`: `0f003c52-6826-4a74-b51c-b98d6fded7a1` (`firstMissingConfirmedAbsent: true`).
+   - Release identity: `rel-0.1.0-567b3bc616c4` / `567b3bc616c4c68e84eb9f63f76bb603762fff81` / `nextBuildId: v1pwrKph9L1XuczAE2xyP` / `buildArtifactSha256: 3f59fbaa8944fd448f9ceff7f84aa42cba438540aad1c94beeba89306f4db10b`.
+   - Timings & targets: `measuredDowntimeMs: 3210`, `scriptDurationMs: 7654` (`8s`), `totalRecoveryElapsedMs: 49977` (`50s`), `rpoGapMs: 22556` (`23s` vs `<= 86400s` target, met), `rtoDurationMs: 49980` (`50s` vs `<= 14400s` target, met).
+   - Marker invariance: `backupMarkerUnchangedAfterRestore: true` (`SHA-256: 4725bc623913949abd8b6f2f85cb7657c4ae77cb1399c935fff5226507b6b1ec`).
+4. **Prior & New Regression Proofs (all re-verified green on `567b3bc`):**
+   - `R4_02_RETENTION_ISOLATION_PROOF`: `poisonedParentNeutralized: true`, `preLiveInterceptionCalls: 2`, `testRepoSelected: true`, `otherRepoSelected: false`, `otherCredentialSelected: false`, `foreignIdGuardBlocked: true`, `decoyBeforeCount: 18`, `decoyAfterCount: 18`, `decoyUntouched: true`, `dryRunFormsVerified: 5`, `beforeCount: 23`, `plannedRemoveCount: 4`, `actualRemovedCount: 4`, `afterCount: 19`, `checkReadDataOk: true`.
+   - `R4_03_PARTIAL_IMPORT_STATE_PROOF`: `preImportCleanVerified: true`, `atomicRollbackActualTables: 0`, `atomicRollbackReusable: true`, `atomicCliResidualVerified: true`, `nonAtomicPartialActualTables: 55`, `nonAtomicPartialReusable: false`, `dirtyDestinationRejected: true`, `freshDestinationSucceeded: true`, `unavailableInspectionState: "UNKNOWN"`, `unavailableInspectionReusable: false`, `credentialsRedacted: true`, `postImportHookResidualVerified: true`, `markerUnchanged: true`.
+   - `R4_01_RESTORE_MODE_MATRIX_PROOF`: `configRowsVerified: 7`, `hostOnlyMountVerified: true`, `blockedMaintenanceChecksPassed: 69`, `blockedCanaryHitsObserved: 0`, `allowedCanaryControlsHit: 5`, `appWorkerEffectiveModesVerified: true`, `nodeCliSubprocessesVerified: 11`, `normalNonRestorePruneDryRunPassed: true`.
+   - `R5_01_NODE_MODE_PROOF`: `casesVerified: 17`, `conflictBlockedCalls: 0`, `activeBlockedCalls: 0`, `inactiveBlockedCalls: 0`, `positiveControlHits: 1`, `exportedFunctionsVerified: 4`, `cliScriptsVerified: 3`.
+   - `R5_02_COMPOSE_MODE_PROOF`: `matrixCasesPerRole: 15`, `rolesVerified: ["app","worker"]`, `blockedRuns: 20`, `blockedChildMarkerHits: 0`, `allowedControlHits: 10`, `appEffectiveModes: ["true","false","true","false","true"]`, `workerEffectiveModes: ["true","false","true","false","true"]`, `prodOnlyConfigVerified: true`, `mergedConfigVerified: true`, `uid10001ReadabilityVerified: true`, `emptySecondaryRejected: true`, `symlinkSecondaryRejected: true`, `mixedSepComposeRejectedBeforeEntry: false`.
+   - `R6_01_COMPOSE_DEFAULTS_PROOF`: `configVariantsVerified: ["prod-only","merged-prod-backup","standalone"]`, `casesVerified: 22`, `appAllowedMarkerCount: 9`, `workerAllowedMarkerCount: 9`, `maintenanceAllowedHitCount: 15`, `blockedRuns: 71`, `blockedChildMarkerHits: 0`, `blockedMaintenanceToolHits: 0`, `standaloneMissingHostFileRejected: true`, `standaloneEmptyHostFileRejected: true`, `standaloneVerified: true`, `directF3GuardRejected: true`, `directG4UnreadableAppRejected: true`, `directG4UnreadableMaintRejected: true`, `totalRoleExecutions: 104`.
+   - `R7_01_NODE_DEFAULT_MODE_PROOF`: `revision: 567b3bc616c4c68e84eb9f63f76bb603762fff81`, `casesVerified: 43`, `blockedCases: 39`, `blockedToolCalls: 0`, `interceptedPruneCount: 1`, `interceptedDryRunCount: 3`, `cliScriptsVerified: ["run-backup.mjs","run-retention.mjs","run-restore.mjs"]`, `exportedFunctionsVerified: ["runCoordinatedBackup","runRetentionPolicy","runCleanRestore","certifyRestoredEnvironment"]`, `inactivePolicyVerified: {"host":"lawoffice-default-prod","tag":"backup-set:lawoffice-default:prod:primary","keepDaily":"14","keepWeekly":"8","keepMonthly":"12"}`, `cleanHostIsolationVerified: true`, `secretHintFailClosedVerified: true`, `poisonedAmbientEnvNeutralized: true`.
+
+### Round 7 Local Verification Summary (`567b3bc616c4c68e84eb9f63f76bb603762fff81`)
+
+| Command | Result | Exit |
+|---|---|---|
+| `git diff --check` & `git diff --check origin/main...HEAD` | Clean | `0` |
+| `docker compose` config validations (prod-only, merged, standalone, merged unset `--no-env-resolution`) | All valid (`COMPOSE_DISABLE_ENV_FILE=1`, synthetic temp env) | `0` |
+| `work/t19-review-8706046/reproduce-host.ps1` (pre-fix RED on `8706046` → post-fix GREEN on `71a0d6a`) + direct `shellfalse` | RED: `default`/`dedicated`/`shellfalse`/`liveflag` ran 5 calls (`prunes: 1`), `dry` ran 3 calls (`dry: 1`), `backup` hit sentinel, `restore` returned `RESTORE_MODE_REQUIRED`. GREEN: all active blocked (`calls: 0`), `shellfalse` threw `RESTORE_MODE_CONFLICT`, `backup` blocked before sentinel, `restore` reached sentinel | `0` |
+| `npm.cmd run lint` | `0` errors, `4` pre-existing unrelated warnings | `0` |
+| `npm.cmd run typecheck` | Clean (`tsc --noEmit`) | `0` |
+| `npm.cmd test` | `46/46` files, `686/686` tests (`222.03s`) | `0` |
+| `npm.cmd run build` | Clean (`rel-0.1.0-567b3bc616c4`, `nextBuildId: v1pwrKph9L1XuczAE2xyP`, `buildArtifactSha256: 3f59fbaa8944fd448f9ceff7f84aa42cba438540aad1c94beeba89306f4db10b`) | `0` |
+| `node node_modules/vitest/vitest.mjs run tests/unit/t19-backup-restore.test.ts --retry=0` | `25/25` passed (`7.51s`) | `0` |
+| `node node_modules/vitest/vitest.mjs run tests/integration/t19-backup-restore.test.ts --retry=0` | `22/22` passed (`1176.20s`; all 9 proof records emitted fresh) | `0` |
+| `node node_modules/vitest/vitest.mjs run tests/integration/startup-process.test.ts --retry=0` | `3/3` passed (`4.16s` with synthetic CI auth/crypto env; initial run without env timed out) | `0` |
+| `npm.cmd run ops:drill:t19` | `ok: true`, `drill-20261223T180425Z-527d1b` (`92,994 ms` elapsed) | `0` |
+| `npm.cmd run test:e2e:t18 -- --workers=1 --retries=0` | `11/11` passed (`1.1m` after `npx.cmd prisma migrate deploy` applied 53 migrations to disposable `lawoffice_test`; initial run blocked by `npx.ps1` ExecutionPolicy) | `0` |
+| `scripts/Validate-AntigravityKit.ps1` | `PASS` (`23` cards, `7` skills, `0` issues; CRLF churn on `outputs/Prompt-Skill-Validation.json` reverted) | `0` |
+| `scripts/Validate-AgencyAgentRouting.ps1 -VerifyInstalled` | `NOT RUN` locally (`pwsh` 7 unavailable on Windows; verified via Ubuntu CI `validate-planning`) | — |
+| Full local `test:integration` / full local `test:e2e` / `ops:verify:t18` (`linux/amd64` & `linux/arm64`) | `NOT RUN` in full locally (Windows runtime & PTY/`chown` limits; verified via Ubuntu CI — `22/22` T19 integration, `3/3` startup-process, and `11/11` T18 E2E verified locally) | — |
+
+### External / Unprovisioned Limits (`NOT RUN`)
+- Live Cloudflare R2 offsite bucket checks, physical rotating disconnected USB drive rotation, external deployed Cloudflare Worker Cron watchdog alert delivery, and production-volume archive RPO/RTO timing remain `NOT RUN` pending operator infrastructure provisioning and explicit authorization.
+
+---
+
+## Historical Round 6 (`2026-12-23`) — Single-Session Execution, `R6-01` & `R6-02` Corrections, Regressions & Recovery Proofs
+
+> **Historical Note:** Round 6 evidence below is retained verbatim for audit continuity. Round 7 above supersedes direct Node default-path behavior.
 
 > **Single-session execution statement (explicit owner override for T19 Round 6):** The owner requested single-session execution for T19 Round 6. Gemini performed implementation, testing and self-review in one session. No subagents were used. Independent owner review remains pending.
 
