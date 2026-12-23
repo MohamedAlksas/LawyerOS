@@ -1,0 +1,35 @@
+# Explicit standalone overlay for LawOffice OS T19 maintenance without prod.yml or /etc/lawoffice/prod.env.
+# DO NOT merge this file with ops/docker-compose.prod.yml.
+# Usage (requires a dedicated secret-free mode file; never falls back to prod.env):
+#   LAWOFFICE_RESTORE_MODE_HOST_FILE=/path/to/restore-mode.env \
+#     docker compose -f ops/docker-compose.backup.yml -f ops/docker-compose.backup.standalone.yml \
+#     --profile backup run --rm restic-backup snapshots
+
+networks:
+  lawoffice_internal:
+    driver: bridge
+    internal: true
+  lawoffice_egress:
+    driver: bridge
+
+secrets:
+  postgres_password:
+    file: ${LAWOFFICE_SECRETS_DIR:-/etc/lawoffice/secrets}/postgres_password.txt
+  restic_password:
+    file: ${LAWOFFICE_SECRETS_DIR:-/etc/lawoffice/secrets}/restic_password.txt
+
+services:
+  pg-tools:
+    volumes:
+      - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:?Set LAWOFFICE_RESTORE_MODE_HOST_FILE to a dedicated restore-mode file for standalone maintenance}:/run/lawoffice/restore-mode.env:ro
+      - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:?Set LAWOFFICE_RESTORE_MODE_HOST_FILE to a dedicated restore-mode file for standalone maintenance}:/run/lawoffice/env-restore-mode.env:ro
+
+  restic-backup:
+    volumes:
+      - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:?Set LAWOFFICE_RESTORE_MODE_HOST_FILE to a dedicated restore-mode file for standalone maintenance}:/run/lawoffice/restore-mode.env:ro
+      - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:?Set LAWOFFICE_RESTORE_MODE_HOST_FILE to a dedicated restore-mode file for standalone maintenance}:/run/lawoffice/env-restore-mode.env:ro
+
+  restic-prune:
+    volumes:
+      - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:?Set LAWOFFICE_RESTORE_MODE_HOST_FILE to a dedicated restore-mode file for standalone maintenance}:/run/lawoffice/restore-mode.env:ro
+      - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:?Set LAWOFFICE_RESTORE_MODE_HOST_FILE to a dedicated restore-mode file for standalone maintenance}:/run/lawoffice/env-restore-mode.env:ro

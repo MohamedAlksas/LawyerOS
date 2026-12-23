@@ -29,7 +29,7 @@ services:
     volumes:
       - ${BACKUP_STAGE_DIR:-./backup-stage}:/stage
       - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro
-      - ${LAWOFFICE_ENV_FILE:-${LAWOFFICE_RESTORE_MODE_HOST_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/env-restore-mode.env:ro
+      - ${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/env-restore-mode.env:ro
       - ./docker/restore-mode-guard.sh:/run/lawoffice/restore-mode-guard.sh:ro
     secrets:
       - postgres_password
@@ -79,7 +79,7 @@ services:
       - ${BACKUP_STAGE_DIR:-./backup-stage}:/backup-bundle:ro
       - ${DOCUMENTS_STORAGE_DIR:-./storage}:/storage:ro
       - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro
-      - ${LAWOFFICE_ENV_FILE:-${LAWOFFICE_RESTORE_MODE_HOST_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/env-restore-mode.env:ro
+      - ${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/env-restore-mode.env:ro
       - ./docker/restore-mode-guard.sh:/run/lawoffice/restore-mode-guard.sh:ro
     secrets:
       - restic_password
@@ -157,7 +157,7 @@ services:
       BACKUP_SET_ID: ${BACKUP_SET_ID:-}
     volumes:
       - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro
-      - ${LAWOFFICE_ENV_FILE:-${LAWOFFICE_RESTORE_MODE_HOST_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/env-restore-mode.env:ro
+      - ${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/env-restore-mode.env:ro
       - ./docker/restore-mode-guard.sh:/run/lawoffice/restore-mode-guard.sh:ro
     secrets:
       - restic_password
