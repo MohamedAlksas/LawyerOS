@@ -4705,25 +4705,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     const normSec = r3Secrets.replace(/\\/g, '/');
     const canaryOverride = path.join(r3Dir, 'canary-override.yml');
     const realOverride = path.join(r3Dir, 'real-override.yml');
-    const standaloneHostOnlyOverride = path.join(r3Dir, 'standalone-host-only-override.yml');
-    fs.writeFileSync(
-      standaloneHostOnlyOverride,
-      [
-        'networks:',
-        '  lawoffice_internal:',
-        '    driver: bridge',
-        '    internal: true',
-        '  lawoffice_egress:',
-        '    driver: bridge',
-        'secrets:',
-        '  postgres_password:',
-        `    file: "${normSec}/postgres_password.txt"`,
-        '  restic_password:',
-        `    file: "${normSec}/restic_password.txt"`,
-        '',
-      ].join('\n'),
-      'utf8'
-    );
+    const standaloneComposePath = path.resolve(REPO_ROOT, 'ops/docker-compose.backup.standalone.yml');
     fs.writeFileSync(
       canaryOverride,
       [
@@ -4905,13 +4887,13 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       ];
 
       // Verify host-only Compose config mounts narrow host file at BOTH targets and NOT prod.env
-      // Uses backup.yml + standaloneHostOnlyOverride (without prod.yml, which requires LAWOFFICE_ENV_FILE for app/worker/migrate)
+      // Uses the committed explicit standalone overlay ops/docker-compose.backup.standalone.yml
       const hostOnlyCfgRes = spawnSync(
         'docker',
         [
           'compose', '-p', composeProject,
           '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
-          '-f', standaloneHostOnlyOverride,
+          '-f', standaloneComposePath,
           '--profile', 'backup', '--profile', 'backup-prune',
           'config', '--format', 'json',
         ],
@@ -4951,7 +4933,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           const composeFiles = isHostOnly
             ? [
                 '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
-                '-f', standaloneHostOnlyOverride,
+                '-f', standaloneComposePath,
                 '-f', canaryOverride,
               ]
             : [
@@ -4998,7 +4980,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         const composeFiles = isHostOnly
           ? [
               '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
-              '-f', standaloneHostOnlyOverride,
+              '-f', standaloneComposePath,
               '-f', canaryOverride,
             ]
           : [
@@ -7356,4 +7338,785 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       fs.rmSync(r5Dir, { recursive: true, force: true });
     }
   }, 300_000);
+
+  it('T19 R6-01: enforces identical default and explicit runtime RESTORE_MODE resolution across all five merged services and explicit standalone maintenance (Cases A-J)', () => {
+    assertActiveDockerContextIsLocal();
+    const r6Dir = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-t19-r6-01-${process.pid}-${Date.now()}-`));
+    const secretsDir = path.join(r6Dir, 'secrets');
+    const envDir = path.join(r6Dir, 'envs');
+    const binDir = path.join(r6Dir, 'bin');
+    const markerDir = path.join(r6Dir, 'markers');
+    const stageDir = path.join(r6Dir, 'stage');
+    const storageDir = path.join(r6Dir, 'storage');
+    for (const d of [secretsDir, envDir, binDir, markerDir, stageDir, storageDir]) {
+      fs.mkdirSync(d, { recursive: true });
+    }
+    if (process.platform !== 'win32') {
+      fs.chmodSync(markerDir, 0o777);
+    }
+
+    const secretNames = [
+      'postgres_password.txt',
+      'postgres_app_password.txt',
+      'migrate_database_url.txt',
+      'app_database_url.txt',
+      'better_auth_secret.txt',
+      'party_identity_encryption_key.txt',
+      'party_identity_previous_keys.txt',
+      'party_idempotency_secret.txt',
+      'tunnel_token.txt',
+      'restic_password.txt',
+    ];
+    for (const sName of secretNames) {
+      const p = path.join(secretsDir, sName);
+      fs.writeFileSync(p, `synthetic-${sName}\n`, 'utf8');
+      if (process.platform !== 'win32') fs.chmodSync(p, 0o644);
+    }
+
+    const dedicatedFile = path.join(envDir, 'dedicated.env');
+    const defaultRuntimeFile = path.join(envDir, 'default-prod.env');
+    const normDefaultRuntime = defaultRuntimeFile.replace(/\\/g, '/');
+    const normDedicated = dedicatedFile.replace(/\\/g, '/');
+    const normBinDir = binDir.replace(/\\/g, '/');
+    const normMarkerDir = markerDir.replace(/\\/g, '/');
+    const dockerOpsDir = path.resolve(REPO_ROOT, 'ops/docker').replace(/\\/g, '/');
+    const opsDir = path.resolve(REPO_ROOT, 'ops').replace(/\\/g, '/');
+    const prodPath = path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml');
+    const backupPath = path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml');
+    const standalonePath = path.resolve(REPO_ROOT, 'ops/docker-compose.backup.standalone.yml');
+
+    const writeEnv = (filePath: string, content: string) => {
+      if (fs.existsSync(filePath) && fs.statSync(filePath).isDirectory()) {
+        fs.rmSync(filePath, { recursive: true, force: true });
+      }
+      fs.writeFileSync(filePath, content, 'utf8');
+      if (process.platform !== 'win32') fs.chmodSync(filePath, 0o644);
+    };
+    writeEnv(dedicatedFile, '# comment only\n');
+    writeEnv(defaultRuntimeFile, 'RESTORE_MODE=true\n');
+
+    // Harmless exit-97 canary executables (LF-only) recording tool, mode, and attempted arguments
+    fs.writeFileSync(
+      path.join(binDir, 'pg_dump'),
+      '#!/bin/sh\n' +
+        'printf "FAKE_PG_DUMP mode=%s args=%s\\n" "$RESTORE_MODE" "$*"\n' +
+        'printf "tool=pg_dump\\nmode=%s\\nargs=%s\\n" "$RESTORE_MODE" "$*" > "/marker-out/pg-tools.hit"\n' +
+        'exit 97\n',
+      { encoding: 'utf8', mode: 0o755 }
+    );
+    fs.writeFileSync(
+      path.join(binDir, 'restic'),
+      '#!/bin/sh\n' +
+        'printf "FAKE_RESTIC mode=%s args=%s\\n" "$RESTORE_MODE" "$*"\n' +
+        'printf "tool=restic\\nmode=%s\\nargs=%s\\n" "$RESTORE_MODE" "$*" > "/marker-out/${MARKER_ROLE:-restic}.hit"\n' +
+        'exit 97\n',
+      { encoding: 'utf8', mode: 0o755 }
+    );
+
+    // Relocated copies of prod.yml and backup.yml replacing ONLY literal /etc/lawoffice/prod.env
+    const relocatedProd = path.join(r6Dir, 'docker-compose.prod.yml');
+    const relocatedBackup = path.join(r6Dir, 'docker-compose.backup.yml');
+    fs.writeFileSync(relocatedProd, fs.readFileSync(prodPath, 'utf8').replaceAll('/etc/lawoffice/prod.env', normDefaultRuntime), 'utf8');
+    fs.writeFileSync(relocatedBackup, fs.readFileSync(backupPath, 'utf8').replaceAll('/etc/lawoffice/prod.env', normDefaultRuntime), 'utf8');
+
+    const mergedOverride = path.join(r6Dir, 'merged-override.yml');
+    fs.writeFileSync(
+      mergedOverride,
+      [
+        'services:',
+        '  app:',
+        '    user: "10001:10001"',
+        '    entrypoint: ["/bin/sh", "/probe/entrypoint.sh"]',
+        '    volumes:',
+        `      - "${dockerOpsDir}:/probe:ro"`,
+        `      - "${normMarkerDir}:/marker-out:rw"`,
+        '  worker:',
+        '    user: "10001:10001"',
+        '    entrypoint: ["/bin/sh", "/probe/entrypoint.sh"]',
+        '    volumes:',
+        `      - "${dockerOpsDir}:/probe:ro"`,
+        `      - "${normMarkerDir}:/marker-out:rw"`,
+        '  pg-tools:',
+        '    environment:',
+        '      PATH: /probe-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        '    volumes:',
+        `      - "${normBinDir}:/probe-bin:ro"`,
+        `      - "${normMarkerDir}:/marker-out:rw"`,
+        '  restic-backup:',
+        '    environment:',
+        '      PATH: /probe-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        '      MARKER_ROLE: restic-backup',
+        '    volumes:',
+        `      - "${normBinDir}:/probe-bin:ro"`,
+        `      - "${normMarkerDir}:/marker-out:rw"`,
+        '  restic-prune:',
+        '    environment:',
+        '      PATH: /probe-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        '      MARKER_ROLE: restic-prune',
+        '    volumes:',
+        `      - "${normBinDir}:/probe-bin:ro"`,
+        `      - "${normMarkerDir}:/marker-out:rw"`,
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const standaloneCanaryOverride = path.join(r6Dir, 'standalone-canary-override.yml');
+    fs.writeFileSync(
+      standaloneCanaryOverride,
+      [
+        'services:',
+        '  pg-tools:',
+        '    environment:',
+        '      PATH: /probe-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        '    volumes:',
+        `      - "${normBinDir}:/probe-bin:ro"`,
+        `      - "${normMarkerDir}:/marker-out:rw"`,
+        '  restic-backup:',
+        '    environment:',
+        '      PATH: /probe-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        '      MARKER_ROLE: restic-backup',
+        '    volumes:',
+        `      - "${normBinDir}:/probe-bin:ro"`,
+        `      - "${normMarkerDir}:/marker-out:rw"`,
+        '  restic-prune:',
+        '    environment:',
+        '      PATH: /probe-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        '      MARKER_ROLE: restic-prune',
+        '    volumes:',
+        `      - "${normBinDir}:/probe-bin:ro"`,
+        `      - "${normMarkerDir}:/marker-out:rw"`,
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const project = `t19-r601-${process.pid}-${Date.now()}`;
+    const allRoles = ['app', 'worker', 'pg-tools', 'restic-backup', 'restic-prune'] as const;
+    const appRoles = ['app', 'worker'] as const;
+    const maintRoles = ['pg-tools', 'restic-backup', 'restic-prune'] as const;
+    const normPath = (p: string) => {
+      const n = p.replace(/\\/g, '/');
+      return process.platform === 'win32' ? n.toLowerCase() : n;
+    };
+
+    const makeEnv = (opts: {
+      dedicated?: string;
+      runtimeEnv?: string; // undefined = unset, '' = explicitly empty
+      shellRestore?: string;
+    }) =>
+      buildIsolatedTestEnv({
+        forCompose: true,
+        extra: {
+          LAWOFFICE_RUNTIME_IMAGE: PINNED_POSTGRES_IMAGE,
+          LAWOFFICE_MIGRATOR_IMAGE: 'lawoffice-dummy:test',
+          LAWOFFICE_SECRETS_DIR: secretsDir,
+          DOCUMENTS_STORAGE_DIR: storageDir,
+          BACKUP_STAGE_DIR: stageDir,
+          RESTIC_REPOSITORY: '/nonexistent',
+          ...(opts.dedicated === undefined
+            ? { LAWOFFICE_RESTORE_MODE_HOST_FILE: undefined }
+            : { LAWOFFICE_RESTORE_MODE_HOST_FILE: opts.dedicated }),
+          ...(opts.runtimeEnv === undefined
+            ? { LAWOFFICE_ENV_FILE: undefined }
+            : { LAWOFFICE_ENV_FILE: opts.runtimeEnv }),
+          ...(opts.shellRestore === undefined
+            ? { RESTORE_MODE: undefined }
+            : { RESTORE_MODE: opts.shellRestore }),
+        },
+      });
+
+    const runCompose = (
+      files: string[],
+      args: string[],
+      envOpts: { dedicated?: string; runtimeEnv?: string; shellRestore?: string }
+    ) => {
+      const r = spawnSync(
+        'docker',
+        [
+          'compose', '-p', project,
+          '--project-directory', opsDir,
+          ...files.flatMap((f) => ['-f', f]),
+          '--profile', 'backup', '--profile', 'backup-prune',
+          ...args,
+        ],
+        {
+          cwd: REPO_ROOT,
+          env: makeEnv(envOpts),
+          encoding: 'utf8',
+          timeout: 60_000,
+          windowsHide: true,
+        }
+      );
+      if (r.error) throw r.error;
+      return r;
+    };
+
+    type RenderedCfg = {
+      services: Record<
+        string,
+        {
+          env_file?: Array<{ path?: string } | string>;
+          environment?: Record<string, string>;
+          volumes?: Array<{ source?: string; target?: string; read_only?: boolean }>;
+        }
+      >;
+    };
+
+    const getEnvMounts = (cfg: RenderedCfg, role: string) => {
+      const vols = cfg.services[role]?.volumes ?? [];
+      const primary = vols.find((v) => v.target === '/run/lawoffice/restore-mode.env');
+      const secondary = vols.find((v) => v.target === '/run/lawoffice/env-restore-mode.env');
+      return {
+        primarySrc: primary?.source ?? '',
+        primaryRo: primary?.read_only === true,
+        secondarySrc: secondary?.source ?? '',
+        secondaryRo: secondary?.read_only === true,
+      };
+    };
+
+    const clearMarkers = () => {
+      for (const f of fs.readdirSync(markerDir)) {
+        fs.unlinkSync(path.join(markerDir, f));
+      }
+    };
+
+    const sanitizeDiag = (text: string): string =>
+      text
+        .replace(/postgresql?:\/\/[^\s'"]+/gi, '[REDACTED_URL]')
+        .replace(/\r?\n/g, ' | ')
+        .trim()
+        .slice(0, 260);
+
+    const mergedExecFiles = [relocatedProd, relocatedBackup, mergedOverride];
+    try {
+      // 1. Render UNCHANGED production files with config --no-env-resolution --format json
+      const rawMountSnapshots: Record<string, Record<string, { primary: string; secondary: string }>> = {};
+      for (const [label, opts, expectPrimary, expectSecondary] of [
+        ['A-unset', { dedicated: normDedicated, runtimeEnv: undefined }, normDedicated, '/etc/lawoffice/prod.env'],
+        ['B-empty', { dedicated: normDedicated, runtimeEnv: '' }, normDedicated, '/etc/lawoffice/prod.env'],
+        ['C-explicit', { dedicated: normDedicated, runtimeEnv: normDefaultRuntime }, normDedicated, normDefaultRuntime],
+        ['I-default', { dedicated: undefined, runtimeEnv: undefined }, '/etc/lawoffice/prod.env', '/etc/lawoffice/prod.env'],
+        ['I-explicit', { dedicated: undefined, runtimeEnv: normDefaultRuntime }, normDefaultRuntime, normDefaultRuntime],
+      ] as const) {
+        // Production alone
+        const prodCfgRes = runCompose([prodPath], ['config', '--no-env-resolution', '--format', 'json'], opts);
+        expect(prodCfgRes.status, `prod-only config ${label}: ${sanitizeDiag(prodCfgRes.stderr)}`).toBe(0);
+        const prodCfg = JSON.parse(prodCfgRes.stdout) as RenderedCfg;
+        for (const role of appRoles) {
+          const m = getEnvMounts(prodCfg, role);
+          expect(m.primaryRo, `prod-only ${label} ${role} primary ro`).toBe(true);
+          expect(m.secondaryRo, `prod-only ${label} ${role} secondary ro`).toBe(true);
+          expect(normPath(m.primarySrc), `prod-only ${label} ${role} primary`).toBe(normPath(expectPrimary));
+          expect(normPath(m.secondarySrc), `prod-only ${label} ${role} secondary`).toBe(normPath(expectSecondary));
+          expect((prodCfg.services[role]?.env_file ?? []).length, `prod-only ${label} ${role} env_file`).toBe(1);
+        }
+
+        // Merged production + backup (ALL FIVE services must agree!)
+        const mergedCfgRes = runCompose([prodPath, backupPath], ['config', '--no-env-resolution', '--format', 'json'], opts);
+        expect(mergedCfgRes.status, `merged config ${label}: ${sanitizeDiag(mergedCfgRes.stderr)}`).toBe(0);
+        const mergedCfg = JSON.parse(mergedCfgRes.stdout) as RenderedCfg;
+        rawMountSnapshots[label] = {};
+        for (const role of allRoles) {
+          const m = getEnvMounts(mergedCfg, role);
+          expect(m.primaryRo, `merged ${label} ${role} primary ro`).toBe(true);
+          expect(m.secondaryRo, `merged ${label} ${role} secondary ro`).toBe(true);
+          expect(normPath(m.primarySrc), `merged ${label} ${role} primary`).toBe(normPath(expectPrimary));
+          expect(normPath(m.secondarySrc), `merged ${label} ${role} secondary`).toBe(normPath(expectSecondary));
+          if (role === 'pg-tools' || role === 'restic-backup' || role === 'restic-prune') {
+            expect(mergedCfg.services[role]?.env_file, `merged ${label} ${role} must not set env_file`).toBeUndefined();
+            expect(mergedCfg.services[role]?.environment?.BETTER_AUTH_SECRET, `${role} no auth secret`).toBeUndefined();
+            expect(mergedCfg.services[role]?.environment?.PARTY_IDENTITY_ENCRYPTION_KEY, `${role} no enc key`).toBeUndefined();
+          }
+          rawMountSnapshots[label][role] = { primary: m.primarySrc, secondary: m.secondarySrc };
+        }
+      }
+
+      // 2. Relocated execution equivalence check against unchanged raw config
+      for (const [label, opts] of [
+        ['A-unset', { dedicated: normDedicated, runtimeEnv: undefined }],
+        ['B-empty', { dedicated: normDedicated, runtimeEnv: '' }],
+        ['C-explicit', { dedicated: normDedicated, runtimeEnv: normDefaultRuntime }],
+        ['I-default', { dedicated: undefined, runtimeEnv: undefined }],
+        ['I-explicit', { dedicated: undefined, runtimeEnv: normDefaultRuntime }],
+      ] as const) {
+        const relocCfgRes = runCompose(mergedExecFiles, ['config', '--format', 'json'], opts);
+        expect(relocCfgRes.status, `relocated config ${label}: ${sanitizeDiag(relocCfgRes.stderr)}`).toBe(0);
+        const relocCfg = JSON.parse(relocCfgRes.stdout) as RenderedCfg;
+        for (const role of allRoles) {
+          const m = getEnvMounts(relocCfg, role);
+          expect(m.primaryRo, `reloc ${label} ${role} primary ro`).toBe(true);
+          expect(m.secondaryRo, `reloc ${label} ${role} secondary ro`).toBe(true);
+          const expectedPrimary = rawMountSnapshots[label][role].primary.replaceAll('/etc/lawoffice/prod.env', normDefaultRuntime);
+          const expectedSecondary = rawMountSnapshots[label][role].secondary.replaceAll('/etc/lawoffice/prod.env', normDefaultRuntime);
+          expect(normPath(m.primarySrc), `reloc ${label} ${role} primary equiv`).toBe(normPath(expectedPrimary));
+          expect(normPath(m.secondarySrc), `reloc ${label} ${role} secondary equiv`).toBe(normPath(expectedSecondary));
+        }
+      }
+
+      // 3. Explicit standalone config checks (missing/empty HOST_FILE must fail closed; valid binds dedicated at both targets, zero prod.env)
+      expect(fs.existsSync(standalonePath), 'ops/docker-compose.backup.standalone.yml must exist').toBe(true);
+      const standaloneMissingRes = runCompose(
+        [backupPath, standalonePath],
+        ['config', '--no-env-resolution', '--format', 'json'],
+        { dedicated: undefined, runtimeEnv: undefined }
+      );
+      expect(standaloneMissingRes.status, 'standalone missing HOST_FILE must fail').not.toBe(0);
+      expect(standaloneMissingRes.stderr).toMatch(/LAWOFFICE_RESTORE_MODE_HOST_FILE/);
+
+      const standaloneEmptyRes = runCompose(
+        [backupPath, standalonePath],
+        ['config', '--no-env-resolution', '--format', 'json'],
+        { dedicated: '', runtimeEnv: undefined }
+      );
+      expect(standaloneEmptyRes.status, 'standalone empty HOST_FILE must fail').not.toBe(0);
+      expect(standaloneEmptyRes.stderr).toMatch(/LAWOFFICE_RESTORE_MODE_HOST_FILE/);
+
+      const standaloneOkCfgRes = runCompose(
+        [backupPath, standalonePath],
+        ['config', '--no-env-resolution', '--format', 'json'],
+        { dedicated: normDedicated, runtimeEnv: undefined }
+      );
+      expect(standaloneOkCfgRes.status, `standalone valid config: ${sanitizeDiag(standaloneOkCfgRes.stderr)}`).toBe(0);
+      const standaloneCfg = JSON.parse(standaloneOkCfgRes.stdout) as RenderedCfg;
+      for (const role of maintRoles) {
+        const m = getEnvMounts(standaloneCfg, role);
+        expect(m.primaryRo, `standalone ${role} primary ro`).toBe(true);
+        expect(m.secondaryRo, `standalone ${role} secondary ro`).toBe(true);
+        expect(normPath(m.primarySrc), `standalone ${role} primary`).toBe(normPath(normDedicated));
+        expect(normPath(m.secondarySrc), `standalone ${role} secondary`).toBe(normPath(normDedicated));
+        expect(standaloneCfg.services[role]?.env_file, `standalone ${role} no env_file`).toBeUndefined();
+      }
+      expect(standaloneOkCfgRes.stdout).not.toContain('prod.env');
+
+      // 4. Execution matrix Cases A-J across all applicable roles
+      let appAllowedMarkerCount = 0;
+      let workerAllowedMarkerCount = 0;
+      let maintenanceAllowedHitCount = 0;
+      let blockedRuns = 0;
+      let blockedChildMarkerHits = 0;
+      let blockedMaintenanceToolHits = 0;
+      const perCaseSummary: Array<{
+        caseId: string;
+        role: string;
+        status: number | null;
+        outcome: string;
+        markerCount: number;
+      }> = [];
+
+      const verifyAllowedArgs = (role: (typeof maintRoles)[number], markerText: string) => {
+        expect(markerText, `${role} mode=false`).toContain('mode=false');
+        if (role === 'pg-tools') {
+          expect(markerText).toContain('tool=pg_dump');
+          expect(markerText).toContain('args=-Fc --no-owner --no-privileges -f /stage/db.dump');
+        } else if (role === 'restic-backup') {
+          expect(markerText).toContain('tool=restic');
+          expect(markerText).toContain('args=backup /backup-bundle');
+        } else {
+          expect(markerText).toContain('tool=restic');
+          expect(markerText).toContain('args=forget --host lawoffice-default-prod --tag backup-set:lawoffice-default:prod:primary --group-by host --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune');
+        }
+      };
+
+      const runRole = (
+        files: string[],
+        role: (typeof allRoles)[number],
+        envOpts: { dedicated?: string; runtimeEnv?: string; shellRestore?: string },
+        directRestore?: string
+      ) => {
+        clearMarkers();
+        const args = ['run', '--rm', '--no-deps', '--pull', 'never'];
+        if (directRestore !== undefined) {
+          args.push('-e', `RESTORE_MODE=${directRestore}`);
+        }
+        if (role === 'app' || role === 'worker') {
+          args.push(
+            role,
+            'sh',
+            '-c',
+            `printf '%s' "$RESTORE_MODE" > "/marker-out/${role}.hit" && printf 'EFFECTIVE=%s\\n' "$RESTORE_MODE"`
+          );
+        } else if (role === 'restic-backup') {
+          args.push(role, 'backup', '/backup-bundle');
+        } else {
+          args.push(role);
+        }
+        const r = runCompose(files, args, envOpts);
+        const markers = fs.readdirSync(markerDir);
+        const markerText = markers.length === 1 ? fs.readFileSync(path.join(markerDir, markers[0]), 'utf8') : '';
+        return { res: r, markers, markerText };
+      };
+
+      type CaseSpec = {
+        caseId: string;
+        files?: string[];
+        roles?: ReadonlyArray<(typeof allRoles)[number]>;
+        dedicatedContent?: string; // undefined => omit LAWOFFICE_RESTORE_MODE_HOST_FILE
+        runtimeContent?: string; // ignored when runtimeKind !== 'file'
+        runtimeKind?: 'file' | 'missing' | 'dir';
+        runtimeEnvOpt: 'unset' | 'empty' | 'explicit';
+        shellRestore?: string;
+        directRestore?: string;
+        expectApp?: { allow: true; mode: 'true' | 'false' } | { allow: false; codeRe: RegExp; directGuardCode?: string };
+        expectMaint: { allow: true } | { allow: false; codeRe: RegExp; directGuardCode?: string };
+      };
+
+      const matrix: CaseSpec[] = [
+        // A — original R6-01 failure
+        {
+          caseId: 'A-unset-default-true',
+          dedicatedContent: '# no setting\n',
+          runtimeContent: 'RESTORE_MODE=true\n',
+          runtimeEnvOpt: 'unset',
+          expectApp: { allow: true, mode: 'true' },
+          expectMaint: { allow: false, codeRe: /RESTORE_MODE_ACTIVE/ },
+        },
+        // B — explicitly empty LAWOFFICE_ENV_FILE
+        {
+          caseId: 'B-empty-default-true',
+          dedicatedContent: '# no setting\n',
+          runtimeContent: 'RESTORE_MODE=true\n',
+          runtimeEnvOpt: 'empty',
+          expectApp: { allow: true, mode: 'true' },
+          expectMaint: { allow: false, codeRe: /RESTORE_MODE_ACTIVE/ },
+        },
+        // C — explicit control
+        {
+          caseId: 'C-explicit-true',
+          dedicatedContent: '# no setting\n',
+          runtimeContent: 'RESTORE_MODE=true\n',
+          runtimeEnvOpt: 'explicit',
+          expectApp: { allow: true, mode: 'true' },
+          expectMaint: { allow: false, codeRe: /RESTORE_MODE_ACTIVE/ },
+        },
+        // D — inactive controls (default false + explicit false)
+        {
+          caseId: 'D1-unset-default-false',
+          dedicatedContent: '# no setting\n',
+          runtimeContent: 'RESTORE_MODE=false\n',
+          runtimeEnvOpt: 'unset',
+          expectApp: { allow: true, mode: 'false' },
+          expectMaint: { allow: true },
+        },
+        {
+          caseId: 'D2-explicit-false',
+          dedicatedContent: 'RESTORE_MODE=false\n',
+          runtimeContent: 'RESTORE_MODE=false\n',
+          runtimeEnvOpt: 'explicit',
+          expectApp: { allow: true, mode: 'false' },
+          expectMaint: { allow: true },
+        },
+        // E — disagreement both directions
+        {
+          caseId: 'E1-dedicated-false-default-true',
+          dedicatedContent: 'RESTORE_MODE=false\n',
+          runtimeContent: 'RESTORE_MODE=true\n',
+          runtimeEnvOpt: 'unset',
+          expectApp: { allow: false, codeRe: /RESTORE_MODE_CONFLICT/ },
+          expectMaint: { allow: false, codeRe: /RESTORE_MODE_CONFLICT/ },
+        },
+        {
+          caseId: 'E2-dedicated-true-default-false',
+          dedicatedContent: 'RESTORE_MODE=true\n',
+          runtimeContent: 'RESTORE_MODE=false\n',
+          runtimeEnvOpt: 'unset',
+          expectApp: { allow: false, codeRe: /RESTORE_MODE_CONFLICT/ },
+          expectMaint: { allow: false, codeRe: /RESTORE_MODE_CONFLICT/ },
+        },
+        // F — duplicates (contradictory, same-value, mixed colon/equal)
+        {
+          caseId: 'F1-dup-true-false',
+          dedicatedContent: '# no setting\n',
+          runtimeContent: 'RESTORE_MODE=true\nRESTORE_MODE=false\n',
+          runtimeEnvOpt: 'unset',
+          expectApp: { allow: false, codeRe: /CONTRADICTORY_RESTORE_MODE/ },
+          expectMaint: { allow: false, codeRe: /CONTRADICTORY_RESTORE_MODE/ },
+        },
+        {
+          caseId: 'F2-dup-same-true-true',
+          dedicatedContent: '# no setting\n',
+          runtimeContent: 'RESTORE_MODE=true\nRESTORE_MODE=true\n',
+          runtimeEnvOpt: 'unset',
+          expectApp: { allow: false, codeRe: /CONTRADICTORY_RESTORE_MODE/ },
+          expectMaint: { allow: false, codeRe: /CONTRADICTORY_RESTORE_MODE/ },
+        },
+        {
+          caseId: 'F3-dup-mixed-eq-colon',
+          dedicatedContent: '# no setting\n',
+          runtimeContent: 'RESTORE_MODE=false\nRESTORE_MODE: true\n',
+          runtimeEnvOpt: 'unset',
+          expectApp: {
+            allow: false,
+            codeRe: /CONTRADICTORY_RESTORE_MODE|env|parse|syntax|invalid|variable|RESTORE_MODE/i,
+            directGuardCode: 'CONTRADICTORY_RESTORE_MODE',
+          },
+          expectMaint: { allow: false, codeRe: /CONTRADICTORY_RESTORE_MODE/ },
+        },
+        // G — invalid, missing, non-regular (directory)
+        {
+          caseId: 'G1-malformed',
+          dedicatedContent: '# no setting\n',
+          runtimeContent: 'RESTORE_MODE=maybe\n',
+          runtimeEnvOpt: 'unset',
+          expectApp: { allow: false, codeRe: /INVALID_RESTORE_MODE/ },
+          expectMaint: { allow: false, codeRe: /INVALID_RESTORE_MODE/ },
+        },
+        {
+          caseId: 'G2-missing-runtime',
+          dedicatedContent: '# no setting\n',
+          runtimeKind: 'missing',
+          runtimeEnvOpt: 'unset',
+          expectApp: { allow: false, codeRe: /UNREADABLE_RESTORE_MODE_FILE|not found|no such file|couldn't find env file|does not exist/i },
+          expectMaint: { allow: false, codeRe: /UNREADABLE_RESTORE_MODE_FILE|not found|no such file|bind source/i },
+        },
+        {
+          caseId: 'G3-directory-runtime',
+          dedicatedContent: '# no setting\n',
+          runtimeKind: 'dir',
+          runtimeEnvOpt: 'unset',
+          expectApp: { allow: false, codeRe: /UNREADABLE_RESTORE_MODE_FILE|is a directory|not a regular|env file|read/i },
+          expectMaint: { allow: false, codeRe: /UNREADABLE_RESTORE_MODE_FILE/ },
+        },
+        // H — masked inputs (direct override & forwarded shell override)
+        {
+          caseId: 'H1-default-true-direct-false',
+          dedicatedContent: '# no setting\n',
+          runtimeContent: 'RESTORE_MODE=true\n',
+          runtimeEnvOpt: 'unset',
+          directRestore: 'false',
+          expectApp: { allow: false, codeRe: /RESTORE_MODE_CONFLICT/ },
+          expectMaint: { allow: false, codeRe: /RESTORE_MODE_CONFLICT/ },
+        },
+        {
+          caseId: 'H2-default-true-shell-false',
+          dedicatedContent: '# no setting\n',
+          runtimeContent: 'RESTORE_MODE=true\n',
+          runtimeEnvOpt: 'unset',
+          shellRestore: 'false',
+          expectApp: { allow: false, codeRe: /RESTORE_MODE_CONFLICT/ },
+          expectMaint: { allow: false, codeRe: /RESTORE_MODE_CONFLICT/ },
+        },
+        // I — no dedicated path (HOST_FILE unset)
+        {
+          caseId: 'I1-no-dedicated-default-true',
+          runtimeContent: 'RESTORE_MODE=true\n',
+          runtimeEnvOpt: 'unset',
+          expectApp: { allow: true, mode: 'true' },
+          expectMaint: { allow: false, codeRe: /RESTORE_MODE_ACTIVE/ },
+        },
+        {
+          caseId: 'I2-no-dedicated-default-false',
+          runtimeContent: 'RESTORE_MODE=false\n',
+          runtimeEnvOpt: 'unset',
+          expectApp: { allow: true, mode: 'false' },
+          expectMaint: { allow: true },
+        },
+        {
+          caseId: 'I3-no-dedicated-explicit-true',
+          runtimeContent: 'RESTORE_MODE=true\n',
+          runtimeEnvOpt: 'explicit',
+          expectApp: { allow: true, mode: 'true' },
+          expectMaint: { allow: false, codeRe: /RESTORE_MODE_ACTIVE/ },
+        },
+        {
+          caseId: 'I4-no-dedicated-explicit-false',
+          runtimeContent: 'RESTORE_MODE=false\n',
+          runtimeEnvOpt: 'explicit',
+          expectApp: { allow: true, mode: 'false' },
+          expectMaint: { allow: true },
+        },
+        // J — explicit standalone overlay (no prod.yml, no production runtime file)
+        {
+          caseId: 'J1-standalone-true',
+          files: [backupPath, standalonePath, standaloneCanaryOverride],
+          roles: maintRoles,
+          dedicatedContent: 'RESTORE_MODE=true\n',
+          runtimeEnvOpt: 'unset',
+          expectMaint: { allow: false, codeRe: /RESTORE_MODE_ACTIVE/ },
+        },
+        {
+          caseId: 'J2-standalone-false',
+          files: [backupPath, standalonePath, standaloneCanaryOverride],
+          roles: maintRoles,
+          dedicatedContent: 'RESTORE_MODE=false\n',
+          runtimeEnvOpt: 'unset',
+          expectMaint: { allow: true },
+        },
+        {
+          caseId: 'J3-standalone-invalid',
+          files: [backupPath, standalonePath, standaloneCanaryOverride],
+          roles: maintRoles,
+          dedicatedContent: 'RESTORE_MODE=maybe\n',
+          runtimeEnvOpt: 'unset',
+          expectMaint: { allow: false, codeRe: /INVALID_RESTORE_MODE/ },
+        },
+      ];
+
+      for (const tc of matrix) {
+        const files = tc.files ?? mergedExecFiles;
+        const roles = tc.roles ?? allRoles;
+        const dedicatedOpt = tc.dedicatedContent === undefined ? undefined : normDedicated;
+        if (tc.dedicatedContent !== undefined) {
+          writeEnv(dedicatedFile, tc.dedicatedContent);
+        }
+        const runtimeKind = tc.runtimeKind ?? 'file';
+        if (tc.files === undefined) {
+          if (runtimeKind === 'file') {
+            writeEnv(defaultRuntimeFile, tc.runtimeContent ?? 'RESTORE_MODE=false\n');
+          } else if (runtimeKind === 'missing') {
+            if (fs.existsSync(defaultRuntimeFile)) {
+              fs.rmSync(defaultRuntimeFile, { recursive: true, force: true });
+            }
+          } else if (runtimeKind === 'dir') {
+            if (fs.existsSync(defaultRuntimeFile)) {
+              fs.rmSync(defaultRuntimeFile, { recursive: true, force: true });
+            }
+            fs.mkdirSync(defaultRuntimeFile, { recursive: true });
+          }
+        }
+        const runtimeEnv =
+          tc.runtimeEnvOpt === 'unset' ? undefined : tc.runtimeEnvOpt === 'empty' ? '' : normDefaultRuntime;
+
+        for (const role of roles) {
+          // For G2 (missing), Docker Desktop may auto-create an empty directory on bind-mount; remove before each run
+          if (runtimeKind === 'missing' && fs.existsSync(defaultRuntimeFile)) {
+            fs.rmSync(defaultRuntimeFile, { recursive: true, force: true });
+          }
+          const { res, markers, markerText } = runRole(
+            files,
+            role,
+            { dedicated: dedicatedOpt, runtimeEnv, shellRestore: tc.shellRestore },
+            tc.directRestore
+          );
+          const combined = `${res.stdout}\n${res.stderr}`;
+          const isApp = role === 'app' || role === 'worker';
+          if (isApp) {
+            const spec = tc.expectApp!;
+            if (spec.allow) {
+              expect(res.status, `${tc.caseId} ${role}: ${sanitizeDiag(combined)}`).toBe(0);
+              expect(markers.length, `${tc.caseId} ${role} marker count`).toBe(1);
+              expect(markerText, `${tc.caseId} ${role} mode`).toBe(spec.mode);
+              expect(res.stdout, `${tc.caseId} ${role} stdout`).toContain(`EFFECTIVE=${spec.mode}`);
+              if (role === 'app') appAllowedMarkerCount += 1;
+              else workerAllowedMarkerCount += 1;
+              perCaseSummary.push({ caseId: tc.caseId, role, status: res.status, outcome: `ALLOWED:${spec.mode}`, markerCount: markers.length });
+            } else {
+              expect(res.status, `${tc.caseId} ${role} must fail`).not.toBe(0);
+              expect(markers.length, `${tc.caseId} ${role} child must not run`).toBe(0);
+              expect(combined, `${tc.caseId} ${role} diagnostic`).toMatch(spec.codeRe);
+              blockedRuns += 1;
+              blockedChildMarkerHits += markers.length;
+              perCaseSummary.push({ caseId: tc.caseId, role, status: res.status, outcome: 'BLOCKED', markerCount: markers.length });
+            }
+          } else {
+            const spec = tc.expectMaint;
+            if (spec.allow) {
+              expect(res.status, `${tc.caseId} ${role} canary exit 97: ${sanitizeDiag(combined)}`).toBe(97);
+              expect(markers.length, `${tc.caseId} ${role} hit count`).toBe(1);
+              verifyAllowedArgs(role, markerText);
+              maintenanceAllowedHitCount += 1;
+              perCaseSummary.push({ caseId: tc.caseId, role, status: res.status, outcome: 'ALLOWED_CANARY_97', markerCount: markers.length });
+            } else {
+              expect(res.status, `${tc.caseId} ${role} must fail`).not.toBe(0);
+              expect(markers.length, `${tc.caseId} ${role} fake tool must not execute`).toBe(0);
+              expect(combined, `${tc.caseId} ${role} diagnostic`).toMatch(spec.codeRe);
+              blockedRuns += 1;
+              blockedMaintenanceToolHits += markers.length;
+              perCaseSummary.push({ caseId: tc.caseId, role, status: res.status, outcome: 'BLOCKED', markerCount: markers.length });
+            }
+          }
+          // Cleanup any directory Docker auto-created for missing-file probe
+          if (runtimeKind === 'missing' && fs.existsSync(defaultRuntimeFile)) {
+            fs.rmSync(defaultRuntimeFile, { recursive: true, force: true });
+          }
+        }
+      }
+
+      // Direct guard checks for F3 (mixed colon/eq), G3 (symlink), and G4 (unreadable mode 0000 as UID 10001)
+      writeEnv(dedicatedFile, '# no setting\n');
+      writeEnv(defaultRuntimeFile, 'RESTORE_MODE=false\nRESTORE_MODE: true\n');
+      const f3Guard = spawnSync(
+        'docker',
+        [
+          'run', '--rm', '--user', '10001:10001',
+          '-v', `${dockerOpsDir}:/probe:ro`,
+          '-v', `${normDedicated}:/run/lawoffice/restore-mode.env:ro`,
+          '-v', `${normDefaultRuntime}:/run/lawoffice/env-restore-mode.env:ro`,
+          '-e', 'LAWOFFICE_RESTORE_MODE_FILE=/run/lawoffice/restore-mode.env',
+          '-e', 'LAWOFFICE_RESTORE_MODE_SECONDARY_FILE=/run/lawoffice/env-restore-mode.env',
+          '--entrypoint', 'sh', PINNED_POSTGRES_IMAGE,
+          '-c', '. /probe/restore-mode-guard.sh && resolve_lawoffice_restore_mode',
+        ],
+        { env: buildIsolatedTestEnv({ forCompose: true }), encoding: 'utf8', timeout: 30_000, windowsHide: true }
+      );
+      expect(f3Guard.status).not.toBe(0);
+      expect(`${f3Guard.stdout}\n${f3Guard.stderr}`).toContain('CONTRADICTORY_RESTORE_MODE');
+
+      const g4Unreadable = spawnSync(
+        'docker',
+        [
+          'run', '--rm', '--user', '10001:10001',
+          '-v', `${dockerOpsDir}:/probe:ro`,
+          '-v', `${normDedicated}:/run/lawoffice/restore-mode.env:ro`,
+          '-e', 'LAWOFFICE_SERVICE_ROLE=app',
+          '-e', 'LAWOFFICE_RESTORE_MODE_FILE=/run/lawoffice/restore-mode.env',
+          '-e', 'LAWOFFICE_RESTORE_MODE_SECONDARY_FILE=/tmp/unreadable-runtime.env',
+          '--entrypoint', 'sh', PINNED_POSTGRES_IMAGE,
+          '-c', 'printf "RESTORE_MODE=true\\n" > /tmp/unreadable-runtime.env && chmod 0000 /tmp/unreadable-runtime.env && /probe/entrypoint.sh sh -c "echo CHILD_RAN"',
+        ],
+        { env: buildIsolatedTestEnv({ forCompose: true }), encoding: 'utf8', timeout: 30_000, windowsHide: true }
+      );
+      expect(g4Unreadable.status).not.toBe(0);
+      expect(`${g4Unreadable.stdout}\n${g4Unreadable.stderr}`).toContain('UNREADABLE_RESTORE_MODE_FILE');
+      expect(g4Unreadable.stdout).not.toContain('CHILD_RAN');
+
+      const g4MaintUnreadable = spawnSync(
+        'docker',
+        [
+          'run', '--rm', '--user', '10001:10001',
+          '-v', `${dockerOpsDir}:/probe:ro`,
+          '-v', `${normDedicated}:/run/lawoffice/restore-mode.env:ro`,
+          '-e', 'LAWOFFICE_RESTORE_MODE_FILE=/run/lawoffice/restore-mode.env',
+          '-e', 'LAWOFFICE_RESTORE_MODE_SECONDARY_FILE=/tmp/unreadable-runtime.env',
+          '--entrypoint', 'sh', PINNED_POSTGRES_IMAGE,
+          '-c', 'printf "RESTORE_MODE=true\\n" > /tmp/unreadable-runtime.env && chmod 0000 /tmp/unreadable-runtime.env && . /probe/restore-mode-guard.sh && resolve_lawoffice_restore_mode --require-file --block-if-active "RESTORE_MODE_ACTIVE" && echo TOOL_RAN',
+        ],
+        { env: buildIsolatedTestEnv({ forCompose: true }), encoding: 'utf8', timeout: 30_000, windowsHide: true }
+      );
+      expect(g4MaintUnreadable.status).not.toBe(0);
+      expect(`${g4MaintUnreadable.stdout}\n${g4MaintUnreadable.stderr}`).toContain('UNREADABLE_RESTORE_MODE_FILE');
+      expect(g4MaintUnreadable.stdout).not.toContain('TOOL_RAN');
+
+      expect(blockedChildMarkerHits).toBe(0);
+      expect(blockedMaintenanceToolHits).toBe(0);
+
+      console.info(
+        'R6_01_COMPOSE_DEFAULTS_PROOF',
+        JSON.stringify({
+          configVariantsVerified: ['prod-only', 'merged-prod-backup', 'standalone'],
+          casesVerified: matrix.length,
+          caseIds: matrix.map((m) => m.caseId),
+          appAllowedMarkerCount,
+          workerAllowedMarkerCount,
+          maintenanceAllowedHitCount,
+          blockedRuns,
+          blockedChildMarkerHits,
+          blockedMaintenanceToolHits,
+          standaloneMissingHostFileRejected: true,
+          standaloneEmptyHostFileRejected: true,
+          standaloneVerified: true,
+          directF3GuardRejected: true,
+          directG4UnreadableAppRejected: true,
+          directG4UnreadableMaintRejected: true,
+          totalRoleExecutions: perCaseSummary.length,
+        })
+      );
+    } finally {
+      runCompose(mergedExecFiles, ['down', '--volumes', '--remove-orphans'], {
+        dedicated: normDedicated,
+        runtimeEnv: normDefaultRuntime,
+      });
+      fs.rmSync(r6Dir, { recursive: true, force: true });
+    }
+  }, 360_000);
 });

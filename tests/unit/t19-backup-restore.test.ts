@@ -1345,20 +1345,72 @@ describe('T19 Round 2 unit: B identity/restore-mode/compose, C sender, D release
     }
     expect(entrypointSh).toContain('${LAWOFFICE_RESTORE_MODE_SECONDARY_FILE+set}');
 
+    // R6-01: Merged maintenance services in backup.yml MUST match app/worker secondary mount
+    // (${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}) with NO fallback to LAWOFFICE_RESTORE_MODE_HOST_FILE.
+    for (const role of ['pg-tools', 'restic-backup', 'restic-prune'] as const) {
+      const block = extractServiceBlock(compose, role);
+      expect(block, `${role} LAWOFFICE_RESTORE_MODE_FILE`).toContain(
+        'LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env'
+      );
+      expect(block, `${role} LAWOFFICE_RESTORE_MODE_SECONDARY_FILE`).toContain(
+        'LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: /run/lawoffice/env-restore-mode.env'
+      );
+      expect(block, `${role} primary mount`).toContain(
+        '${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro'
+      );
+      expect(block, `${role} secondary mount`).toContain(
+        '${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/env-restore-mode.env:ro'
+      );
+      expect(block, `${role} secondary mount must not fall back to HOST_FILE`).not.toContain(
+        '${LAWOFFICE_ENV_FILE:-${LAWOFFICE_RESTORE_MODE_HOST_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/env-restore-mode.env:ro'
+      );
+    }
     expect(compose).toContain('LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}');
-    expect(compose).toContain('LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env');
-    expect(compose).toContain('LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: /run/lawoffice/env-restore-mode.env');
     expect(compose).toContain('RETENTION_DRY_RUN: ${RETENTION_DRY_RUN-__UNSET__}');
-    expect(compose).toContain(
-      '${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro'
-    );
-    expect(compose).toContain(
+    expect(compose).not.toContain(
       '${LAWOFFICE_ENV_FILE:-${LAWOFFICE_RESTORE_MODE_HOST_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/env-restore-mode.env:ro'
     );
     expect(compose).toContain('./docker/restore-mode-guard.sh:/run/lawoffice/restore-mode-guard.sh:ro');
     expect(compose).not.toMatch(/^\s+env_file:/m);
     expect(compose).not.toContain('BETTER_AUTH_SECRET');
     expect(compose).not.toContain('PARTY_IDENTITY_ENCRYPTION_KEY');
+
+    // R6-01: Explicit standalone overlay MUST exist, bind dedicated mode file at both targets, and never reference prod.env or app secrets
+    const standalonePath = path.resolve(process.cwd(), 'ops/docker-compose.backup.standalone.yml');
+    expect(fs.existsSync(standalonePath), 'ops/docker-compose.backup.standalone.yml must exist').toBe(true);
+    const standaloneCompose = fs.readFileSync(standalonePath, 'utf8');
+    expect(standaloneCompose).toContain('lawoffice_internal:');
+    expect(standaloneCompose).toContain('lawoffice_egress:');
+    expect(standaloneCompose).toContain('postgres_password:');
+    expect(standaloneCompose).toContain('restic_password:');
+    const standaloneNoComments = standaloneCompose
+      .split(/\r?\n/)
+      .filter((line) => !line.trimStart().startsWith('#'))
+      .join('\n');
+    expect(standaloneNoComments).not.toContain('prod.env');
+    expect(standaloneNoComments).not.toMatch(/^\s+env_file:/m);
+    expect(standaloneNoComments).not.toContain('BETTER_AUTH_SECRET');
+    expect(standaloneNoComments).not.toContain('PARTY_IDENTITY_ENCRYPTION_KEY');
+    for (const role of ['pg-tools', 'restic-backup', 'restic-prune'] as const) {
+      const sBlock = extractServiceBlock(standaloneCompose, role);
+      expect(sBlock, `standalone ${role} primary mount`).toMatch(
+        /\$\{LAWOFFICE_RESTORE_MODE_HOST_FILE:\?[^}]+\}:\/run\/lawoffice\/restore-mode\.env:ro/
+      );
+      expect(sBlock, `standalone ${role} secondary mount`).toMatch(
+        /\$\{LAWOFFICE_RESTORE_MODE_HOST_FILE:\?[^}]+\}:\/run\/lawoffice\/env-restore-mode\.env:ro/
+      );
+    }
+
+    // R6-01: Verify both operator runbooks align with the five-service default and explicit standalone overlay
+    const backupRunbook = fs.readFileSync(path.resolve(process.cwd(), 'ops/runbooks/backup-and-recovery.md'), 'utf8');
+    const deployRunbook = fs.readFileSync(path.resolve(process.cwd(), 'ops/runbooks/deployment-and-access.md'), 'utf8');
+    expect(backupRunbook).not.toContain(
+      '${LAWOFFICE_ENV_FILE:-${LAWOFFICE_RESTORE_MODE_HOST_FILE:-/etc/lawoffice/prod.env}}'
+    );
+    expect(backupRunbook).toContain('ops/docker-compose.backup.standalone.yml');
+    expect(backupRunbook).toContain('unset or explicitly empty');
+    expect(deployRunbook).toContain('ops/docker-compose.backup.standalone.yml');
+    expect(deployRunbook).toContain('all five merged services');
     expect(guardSh).toContain('RESTORE_MODE_CONFLICT');
     expect(guardSh).toContain('UNREADABLE_RESTORE_MODE_FILE');
     expect(guardSh).toContain('CONTRADICTORY_RESTORE_MODE');
