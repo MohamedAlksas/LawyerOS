@@ -8062,7 +8062,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           '-e', 'LAWOFFICE_RESTORE_MODE_FILE=/run/lawoffice/restore-mode.env',
           '-e', 'LAWOFFICE_RESTORE_MODE_SECONDARY_FILE=/tmp/unreadable-runtime.env',
           '--entrypoint', 'sh', PINNED_POSTGRES_IMAGE,
-          '-c', 'printf "RESTORE_MODE=true\\n" > /tmp/unreadable-runtime.env && chmod 0000 /tmp/unreadable-runtime.env && /probe/entrypoint.sh sh -c "echo CHILD_RAN"',
+          '-c', 'printf "RESTORE_MODE=true\\n" > /tmp/unreadable-runtime.env && chmod 0000 /tmp/unreadable-runtime.env && /bin/sh /probe/entrypoint.sh sh -c "echo CHILD_RAN"',
         ],
         { env: buildIsolatedTestEnv({ forCompose: true }), encoding: 'utf8', timeout: 30_000, windowsHide: true }
       );
