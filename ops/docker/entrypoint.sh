@@ -68,6 +68,7 @@ case "${LAWOFFICE_SERVICE_ROLE:-}" in
     ;;
   *)
     if [ "${LAWOFFICE_RESTORE_MODE_FILE+set}" = "set" ] \
+      || [ "${LAWOFFICE_RESTORE_MODE_SECONDARY_FILE+set}" = "set" ] \
       || { [ "${LAWOFFICE_SHELL_RESTORE_MODE+set}" = "set" ] && [ "${LAWOFFICE_SHELL_RESTORE_MODE}" != "__UNSET__" ]; } \
       || [ "${RESTORE_MODE+set}" = "set" ]; then
       resolve_lawoffice_restore_mode

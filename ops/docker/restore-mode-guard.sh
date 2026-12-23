@@ -204,8 +204,15 @@ resolve_lawoffice_restore_mode() {
     _rm_file_val="${_rm_pf_val}"
   fi
 
-  if [ "${LAWOFFICE_RESTORE_MODE_SECONDARY_FILE+set}" = "set" ] && [ -n "${LAWOFFICE_RESTORE_MODE_SECONDARY_FILE}" ]; then
+  _rm_sec_present=0
+  _rm_sec_val=""
+  if [ "${LAWOFFICE_RESTORE_MODE_SECONDARY_FILE+set}" = "set" ]; then
     _rm_sec_file="${LAWOFFICE_RESTORE_MODE_SECONDARY_FILE}"
+    _rm_sec_trimmed="$(_rm_trim_blanks "${_rm_sec_file}")"
+    if [ -z "${_rm_sec_trimmed}" ]; then
+      printf '%s\n' 'UNREADABLE_RESTORE_MODE_FILE: LAWOFFICE_RESTORE_MODE_SECONDARY_FILE is empty' >&2
+      exit 1
+    fi
     if [ -L "${_rm_sec_file}" ] || [ ! -f "${_rm_sec_file}" ] || [ ! -r "${_rm_sec_file}" ]; then
       printf '%s\n' 'UNREADABLE_RESTORE_MODE_FILE: secondary env file must be a readable regular non-symlink file' >&2
       exit 1
@@ -222,14 +229,6 @@ resolve_lawoffice_restore_mode() {
       _lawoffice_parse_restore_mode_file "${_rm_sec_file}"
       _rm_sec_present="${_rm_pf_present}"
       _rm_sec_val="${_rm_pf_val}"
-      if [ "${_rm_file_present}" -eq 1 ] && [ "${_rm_sec_present}" -eq 1 ] && [ "${_rm_file_val}" != "${_rm_sec_val}" ]; then
-        printf '%s\n' 'RESTORE_MODE_CONFLICT: primary RESTORE_MODE file disagrees with secondary env file RESTORE_MODE' >&2
-        exit 1
-      fi
-      if [ "${_rm_file_present}" -eq 0 ] && [ "${_rm_sec_present}" -eq 1 ]; then
-        _rm_file_present=1
-        _rm_file_val="${_rm_sec_val}"
-      fi
     fi
   fi
 
@@ -250,6 +249,14 @@ resolve_lawoffice_restore_mode() {
     _rm_env_present=1
   fi
 
+  if [ "${_rm_file_present}" -eq 1 ] && [ "${_rm_sec_present}" -eq 1 ] && [ "${_rm_file_val}" != "${_rm_sec_val}" ]; then
+    printf '%s\n' 'RESTORE_MODE_CONFLICT: primary RESTORE_MODE file disagrees with secondary env file RESTORE_MODE' >&2
+    exit 1
+  fi
+  if [ "${_rm_file_present}" -eq 0 ] && [ "${_rm_sec_present}" -eq 1 ]; then
+    _rm_file_present=1
+    _rm_file_val="${_rm_sec_val}"
+  fi
   if [ "${_rm_file_present}" -eq 1 ] && [ "${_rm_shell_present}" -eq 1 ] && [ "${_rm_file_val}" != "${_rm_shell_val}" ]; then
     printf '%s\n' 'RESTORE_MODE_CONFLICT: env file RESTORE_MODE disagrees with shell RESTORE_MODE' >&2
     exit 1
