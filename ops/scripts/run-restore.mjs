@@ -1692,10 +1692,10 @@ export async function certifyRestoredEnvironment({
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   (async () => {
-    const parsed = parseRestoreCliArgs(process.argv.slice(2));
     if (!resolveEffectiveRestoreMode().effective) {
       throw new Error('RESTORE_MODE_REQUIRED: RESTORE_MODE=true must be explicitly set before running restore');
     }
+    const parsed = parseRestoreCliArgs(process.argv.slice(2));
     const res = await runCleanRestore({
       targetDbUrl: readSecretEnvOrFile('RESTORE_DATABASE_URL', 'RESTORE_DATABASE_URL_FILE'),
       sourceDbUrl: readSecretEnvOrFile('SOURCE_DATABASE_URL', 'SOURCE_DATABASE_URL_FILE'),

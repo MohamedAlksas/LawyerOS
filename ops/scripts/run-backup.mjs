@@ -1086,31 +1086,33 @@ export async function runCoordinatedBackup(opts) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  const flags = parseCliFlags(process.argv.slice(2));
-  assertNoSecretCliFlags(flags, ['database-url', 'restic-password']);
-  runCoordinatedBackup({
-    databaseUrl: readSecretEnvOrFile('DATABASE_URL', 'DATABASE_URL_FILE'),
-    storageRoot: flags['storage-root'] ?? process.env.DOCUMENTS_STORAGE_ROOT,
-    resticRepo: flags['restic-repo'] ?? process.env.RESTIC_REPOSITORY,
-    resticPassword: readSecretEnvOrFile('RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE'),
-    markerPath: flags['marker-path'] ?? process.env.BACKUP_STATUS_MARKER_PATH,
-    repositoryTarget: flags.target ?? process.env.BACKUP_REPOSITORY_TARGET ?? 'LOCAL',
-    drainTimeoutMs: flags['drain-timeout-ms'] ? Number(flags['drain-timeout-ms']) : undefined,
-    gateLockTimeoutMs:
-      flags['gate-lock-timeout-ms'] !== undefined ? flags['gate-lock-timeout-ms'] : undefined,
-    appDir: flags['app-dir'],
-    verifyReadData: flags['skip-read-data'] !== true,
-    officeId: flags['office-id'],
-    environment: flags['backup-env'],
-    setName: flags['set-name'],
-    backupHostId: flags['backup-host-id'],
-    backupSetId: flags['backup-set-id'],
-  })
-    .then((result) => {
-      process.stdout.write(JSON.stringify(result, null, 2) + '\n');
-    })
-    .catch((err) => {
-      process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
-      process.exitCode = 1;
+  (async () => {
+    if (resolveEffectiveRestoreMode().effective) {
+      throw new Error('RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is enabled');
+    }
+    const flags = parseCliFlags(process.argv.slice(2));
+    assertNoSecretCliFlags(flags, ['database-url', 'restic-password']);
+    const result = await runCoordinatedBackup({
+      databaseUrl: readSecretEnvOrFile('DATABASE_URL', 'DATABASE_URL_FILE'),
+      storageRoot: flags['storage-root'] ?? process.env.DOCUMENTS_STORAGE_ROOT,
+      resticRepo: flags['restic-repo'] ?? process.env.RESTIC_REPOSITORY,
+      resticPassword: readSecretEnvOrFile('RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE'),
+      markerPath: flags['marker-path'] ?? process.env.BACKUP_STATUS_MARKER_PATH,
+      repositoryTarget: flags.target ?? process.env.BACKUP_REPOSITORY_TARGET ?? 'LOCAL',
+      drainTimeoutMs: flags['drain-timeout-ms'] ? Number(flags['drain-timeout-ms']) : undefined,
+      gateLockTimeoutMs:
+        flags['gate-lock-timeout-ms'] !== undefined ? flags['gate-lock-timeout-ms'] : undefined,
+      appDir: flags['app-dir'],
+      verifyReadData: flags['skip-read-data'] !== true,
+      officeId: flags['office-id'],
+      environment: flags['backup-env'],
+      setName: flags['set-name'],
+      backupHostId: flags['backup-host-id'],
+      backupSetId: flags['backup-set-id'],
     });
+    process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  })().catch((err) => {
+    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+    process.exitCode = 1;
+  });
 }

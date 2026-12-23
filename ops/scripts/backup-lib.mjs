@@ -83,20 +83,34 @@ export function parseStrictBooleanValue(raw, label = 'BOOLEAN') {
   throw new Error(`INVALID_${label}: unrecognized boolean value`);
 }
 
-export function parseRestoreModeFromEnvFile(filePath) {
+function resolvePhysicalRestoreModeFile(filePath, label = 'env file') {
   if (typeof filePath !== 'string' || filePath.trim().length === 0) {
-    throw new Error('UNREADABLE_RESTORE_MODE_FILE: env file path is empty or invalid');
+    throw new Error(`UNREADABLE_RESTORE_MODE_FILE: ${label} path is empty or invalid`);
   }
   const resolved = path.resolve(filePath.trim());
   let stat;
   try {
-    stat = fs.lstatSync(resolved);
+    stat = fs.lstatSync(resolved, { bigint: true });
   } catch {
     throw new Error(`UNREADABLE_RESTORE_MODE_FILE: cannot stat ${resolved}`);
   }
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new Error(`UNREADABLE_RESTORE_MODE_FILE: ${resolved} must be a regular non-symlink file`);
   }
+  let realPath;
+  try {
+    realPath = fs.realpathSync.native ? fs.realpathSync.native(resolved) : fs.realpathSync(resolved);
+  } catch {
+    throw new Error(`UNREADABLE_RESTORE_MODE_FILE: cannot resolve ${resolved}`);
+  }
+  const physicalKey =
+    stat.ino !== 0n
+      ? `inode:${stat.dev.toString()}:${stat.ino.toString()}`
+      : `path:${process.platform === 'win32' ? realPath.toLowerCase() : realPath}`;
+  return { resolved, realPath, physicalKey };
+}
+
+function parseRestoreModeFromValidatedFile(resolved) {
   let content;
   try {
     content = fs.readFileSync(resolved, 'utf8');
@@ -160,6 +174,18 @@ export function parseRestoreModeFromEnvFile(filePath) {
   return { present: true, value: parsedValue };
 }
 
+export function parseRestoreModeFromEnvFile(filePath) {
+  const { resolved } = resolvePhysicalRestoreModeFile(filePath, 'env file');
+  return parseRestoreModeFromValidatedFile(resolved);
+}
+
+const RESTORE_MODE_FILE_ENV_KEYS = Object.freeze([
+  'LAWOFFICE_RESTORE_MODE_FILE',
+  'LAWOFFICE_RESTORE_MODE_SECONDARY_FILE',
+  'LAWOFFICE_RESTORE_MODE_HOST_FILE',
+  'LAWOFFICE_ENV_FILE',
+]);
+
 export function resolveEffectiveRestoreMode({ env = process.env, envFilePath } = {}) {
   const hasDirectShell = Object.hasOwn(env, 'RESTORE_MODE') && env.RESTORE_MODE !== undefined;
   const hasForwardedShell =
@@ -172,44 +198,49 @@ export function resolveEffectiveRestoreMode({ env = process.env, envFilePath } =
     ? parseStrictBooleanValue(env.LAWOFFICE_SHELL_RESTORE_MODE, 'RESTORE_MODE')
     : null;
 
-  let fileResult = { present: false, value: null };
+  const candidateFiles = [];
   if (envFilePath !== undefined) {
-    fileResult = parseRestoreModeFromEnvFile(envFilePath);
-  } else if (
-    Object.hasOwn(env, 'LAWOFFICE_RESTORE_MODE_FILE') &&
-    env.LAWOFFICE_RESTORE_MODE_FILE !== undefined
-  ) {
-    fileResult = parseRestoreModeFromEnvFile(env.LAWOFFICE_RESTORE_MODE_FILE);
-  } else {
-    const hasHostModeFile =
-      Object.hasOwn(env, 'LAWOFFICE_RESTORE_MODE_HOST_FILE') &&
-      env.LAWOFFICE_RESTORE_MODE_HOST_FILE !== undefined &&
-      String(env.LAWOFFICE_RESTORE_MODE_HOST_FILE).trim() !== '';
-    const hasEnvFile =
-      Object.hasOwn(env, 'LAWOFFICE_ENV_FILE') &&
-      env.LAWOFFICE_ENV_FILE !== undefined &&
-      String(env.LAWOFFICE_ENV_FILE).trim() !== '';
-
-    if (hasHostModeFile && hasEnvFile) {
-      const hostResolved = path.resolve(String(env.LAWOFFICE_RESTORE_MODE_HOST_FILE).trim());
-      const envResolved = path.resolve(String(env.LAWOFFICE_ENV_FILE).trim());
-      if (hostResolved === envResolved) {
-        fileResult = parseRestoreModeFromEnvFile(hostResolved);
-      } else {
-        const hostRes = parseRestoreModeFromEnvFile(hostResolved);
-        const envRes = parseRestoreModeFromEnvFile(envResolved);
-        if (hostRes.present && envRes.present && hostRes.value !== envRes.value) {
-          throw new Error(
-            `RESTORE_MODE_CONFLICT: LAWOFFICE_RESTORE_MODE_HOST_FILE RESTORE_MODE (${hostRes.value}) disagrees with LAWOFFICE_ENV_FILE RESTORE_MODE (${envRes.value})`
-          );
-        }
-        fileResult = hostRes.present ? hostRes : envRes.present ? envRes : { present: false, value: null };
-      }
-    } else if (hasHostModeFile) {
-      fileResult = parseRestoreModeFromEnvFile(String(env.LAWOFFICE_RESTORE_MODE_HOST_FILE).trim());
-    } else if (hasEnvFile) {
-      fileResult = parseRestoreModeFromEnvFile(String(env.LAWOFFICE_ENV_FILE).trim());
+    candidateFiles.push({ label: 'envFilePath', filePath: envFilePath });
+  }
+  for (const key of RESTORE_MODE_FILE_ENV_KEYS) {
+    if (Object.hasOwn(env, key) && env[key] !== undefined) {
+      candidateFiles.push({ label: key, filePath: env[key] });
     }
+  }
+
+  const seenPhysicalFiles = new Set();
+  const parsedFiles = [];
+  for (const candidate of candidateFiles) {
+    const { resolved, physicalKey } = resolvePhysicalRestoreModeFile(
+      candidate.filePath,
+      candidate.label
+    );
+    if (seenPhysicalFiles.has(physicalKey)) {
+      continue;
+    }
+    seenPhysicalFiles.add(physicalKey);
+    const parsed = parseRestoreModeFromValidatedFile(resolved);
+    parsedFiles.push({
+      label: candidate.label,
+      resolved,
+      present: parsed.present,
+      value: parsed.value,
+    });
+  }
+
+  let fileResult = { present: false, value: null };
+  const presentFiles = parsedFiles.filter((entry) => entry.present);
+  if (presentFiles.length > 0) {
+    const firstPresent = presentFiles[0];
+    for (let i = 1; i < presentFiles.length; i += 1) {
+      const entry = presentFiles[i];
+      if (entry.value !== firstPresent.value) {
+        throw new Error(
+          `RESTORE_MODE_CONFLICT: ${firstPresent.label} RESTORE_MODE (${firstPresent.value}) disagrees with ${entry.label} RESTORE_MODE (${entry.value})`
+        );
+      }
+    }
+    fileResult = { present: true, value: firstPresent.value };
   }
 
   // Pairwise conflict checks after all supplied inputs have been independently validated.

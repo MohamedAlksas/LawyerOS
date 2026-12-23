@@ -574,7 +574,20 @@ export async function runDrill(opts = {}) {
   let certifiedResult = null;
   let incidentAt = null;
   let hostReadyAt = null;
-  const prevRestoreMode = process.env.RESTORE_MODE;
+  const restoreModeEnvKeys = [
+    'RESTORE_MODE',
+    'LAWOFFICE_SHELL_RESTORE_MODE',
+    'LAWOFFICE_RESTORE_MODE_FILE',
+    'LAWOFFICE_RESTORE_MODE_SECONDARY_FILE',
+    'LAWOFFICE_RESTORE_MODE_HOST_FILE',
+    'LAWOFFICE_ENV_FILE',
+  ];
+  const savedRestoreModeEnv = Object.fromEntries(
+    restoreModeEnvKeys.map((key) => [key, Object.hasOwn(process.env, key) ? process.env[key] : undefined])
+  );
+  for (const key of restoreModeEnvKeys) {
+    delete process.env[key];
+  }
 
   try {
     const srcPort = await getFreePort();
@@ -1271,8 +1284,10 @@ export async function runDrill(opts = {}) {
   } finally {
     if (sourceApp) await sourceApp.stop().catch(() => {});
     if (restoredApp) await restoredApp.stop().catch(() => {});
-    if (prevRestoreMode === undefined) delete process.env.RESTORE_MODE;
-    else process.env.RESTORE_MODE = prevRestoreMode;
+    for (const key of restoreModeEnvKeys) {
+      if (savedRestoreModeEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedRestoreModeEnv[key];
+    }
     if (srcStarted) spawnSync('docker', ['rm', '-f', srcContainer], { stdio: 'ignore', windowsHide: true });
     if (dstStarted) spawnSync('docker', ['rm', '-f', dstContainer], { stdio: 'ignore', windowsHide: true });
     fs.rmSync(tmpRoot, { recursive: true, force: true });
