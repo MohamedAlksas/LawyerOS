@@ -26,6 +26,8 @@ export function SettingsHubClient({ role, actorName }: SettingsHubClientProps) {
     togglePrivacyMode,
     reducedMotionPref,
     toggleReducedMotion,
+    largeText,
+    toggleLargeText,
     prefersReducedMotion,
     showToast,
   } = useDiwanPreferences();
@@ -72,6 +74,21 @@ export function SettingsHubClient({ role, actorName }: SettingsHubClientProps) {
             <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
           </Link>
         )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+          <div className="flex items-center gap-3.5 min-w-0 flex-1 basis-[14rem]">
+            <span aria-hidden="true" className="w-10 h-10 rounded-[12px] bg-[#E9F3ED] text-[#15594B] inline-grid place-items-center shrink-0 font-bold text-xl">أ</span>
+            <div className="min-w-0">
+              <p className="font-semibold">حجم الخط</p>
+              <p className="text-sm text-[#586E68]">تكبير النصوص على الشاشة لحد إعادة تحميل الصفحة أو الخروج.</p>
+            </div>
+          </div>
+          <button type="button" aria-pressed={largeText} aria-label="تكبير الخط" data-testid="settings-large-text"
+            onClick={toggleLargeText}
+            className="min-h-[44px] px-3.5 rounded-[10px] border border-[#D7E0D9] text-sm font-semibold text-[#15594B] aria-pressed:bg-[#15594B] aria-pressed:text-white focus-visible:ring-2 focus-visible:ring-[#B67A21]">
+            {largeText ? 'العودة للحجم العادي' : 'تكبير الخط'}
+          </button>
+        </div>
 
         <div className="flex items-center justify-between gap-3 py-4 min-h-[68px]">
           <div className="flex items-center gap-3.5 min-w-0 flex-1">

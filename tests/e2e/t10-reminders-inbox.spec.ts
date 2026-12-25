@@ -593,6 +593,10 @@ test.describe('T10 E2E: In-App Reminder Inbox, Worker Failures & Arabic RTL Stat
 
       // Confirm clean fixture isolation: exactly (1) inbox item and (1) failed job
       await expect(page.getByTestId('inbox-items-heading')).toHaveText('التنبيهات الواردة (1)');
+      await expect(page.locator('a[href="#failed-reminders"]')).toBeVisible();
+      const items = await page.getByTestId('inbox-items-section').boundingBox();
+      const diagnostics = await page.getByTestId('worker-health-card').boundingBox();
+      expect(items!.y).toBeLessThan(diagnostics!.y);
       await expect(page.getByTestId('inbox-failed-jobs-section')).toContainText(
         'مهام تذكير متعثرة (1)'
       );

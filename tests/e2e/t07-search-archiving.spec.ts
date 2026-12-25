@@ -843,6 +843,13 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
 
     await page.goto(`/matters/${normMatterId}`);
 
+    if ((page.viewportSize()?.width ?? 1440) < 1024) {
+      const management = page.getByTestId('matter-management-toggle');
+      await expect(management).toHaveAttribute('aria-expanded', 'false');
+      await expect(page.getByTestId('archive-matter-button')).toBeHidden();
+      await management.press('Enter');
+      await expect(management).toHaveAttribute('aria-expanded', 'true');
+    }
     const archiveBtn = page.getByTestId('archive-matter-button');
     await expect(archiveBtn).toBeVisible();
     await archiveBtn.focus();

@@ -1,5 +1,46 @@
 ﻿@import "tailwindcss";
 
+@media screen {
+  html[data-diwan-large-text] { font-size: 112.5%; }
+}
+
+/* Diwan 2.1 • Keep primary navigation available when secondary controls fold. */
+.diwan-agenda-tools {
+  display: grid;
+  gap: .75rem;
+  background: var(--diwan-paper);
+  border: 1px solid var(--line);
+  padding: clamp(.75rem, 1.4vw, 1.25rem);
+  border-radius: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.diwan-tool-toggle {
+  min-height: 44px;
+  min-width: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  font-size: .9375rem;
+  font-weight: 650;
+  padding: .45rem .75rem;
+  border: 1px solid #cadbd2;
+  border-radius: 10px;
+  background: var(--soft);
+  color: var(--pine);
+  text-align: start;
+}
+.diwan-tool-toggle:focus-visible {
+  outline: 3px solid #b67a21;
+  outline-offset: 2px;
+}
+@media (width < 64rem) {
+  .diwan-tool-toggle { display: inline-flex; }
+  .diwan-agenda-tools .diwan-tool-toggle { flex: 1 1 auto; }
+}
+@media print {
+  .diwan-agenda-tools, .diwan-tool-toggle { display: none; }
+}
+
 @font-face {
   font-family: "Noto Sans Arabic";
   font-style: normal;

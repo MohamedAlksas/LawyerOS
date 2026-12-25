@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { PROCEEDING_INSTANCE_LABELS } from '@/components/matters/matter-ui-types';
 import { completeTaskAction } from '@/modules/productivity/productivity-actions';
 import { getPinnedMattersAction } from '@/modules/matters/matter-actions';
 import type { MatterListItemDTO } from '@/modules/matters/matter-types';
@@ -1041,6 +1042,7 @@ export function DiwanHomeView({
 
                   <div className="flex flex-wrap items-center gap-2 text-[0.88rem] text-[#DCE9E4] max-[1030px]:max-w-full max-w-[82%] my-1">
                     <span>
+                      {featuredHearing.proceedingInstance && <span>{PROCEEDING_INSTANCE_LABELS[featuredHearing.proceedingInstance]} · </span>}
                       قضية <span className="font-semibold text-white">{renderProceedingLabel(featuredHearing.proceedingLabel)}</span>
                     </span>
                     <span aria-hidden="true" className="opacity-45">•</span>
@@ -1281,40 +1283,41 @@ export function DiwanHomeView({
                   <div
                     key={h.id}
                     data-testid={`home-hearing-row-${h.id}`}
-                    className="flex items-center gap-3 min-[1031px]:gap-[13px] py-3 min-h-[76px] flex-wrap sm:flex-nowrap"
+                    className="flex items-center gap-3 min-[1031px]:gap-[13px] py-3 min-h-[76px] flex-wrap"
                   >
                     <span
-                      className={`text-[0.86rem] font-semibold min-w-[82px] max-[739px]:min-w-[66px] text-center px-1.5 py-1.5 rounded-[8px] shrink-0 ${
+                      className={`text-sm font-semibold min-w-[82px] max-[739px]:min-w-[66px] max-w-full text-center px-1.5 py-1.5 rounded-[8px] shrink-0 ${
                         h.hearingTime
                           ? 'bg-[#EDF5F1] text-[#15594B]'
                           : 'bg-[#FFF1DA] text-[#895613]'
                       }`}
                     >
-                      {h.hearingTime ? renderArabicTimeLabel(h.timeLabel) : 'بدون ساعة'}
+                      {h.hearingTime ? renderArabicTimeLabel(h.timeLabel) : 'الساعة غير محددة'}
                     </span>
 
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 basis-[10rem] [overflow-wrap:anywhere]">
                       <Link
                         href={`/matters/${h.matterId}`}
-                        className="font-semibold text-[0.94rem] text-[#162E2A] hover:text-[#15594B] hover:underline block truncate"
+                        className="font-bold text-base text-[#162E2A] hover:text-[#15594B] hover:underline block"
                       >
                         {h.matterTitle}
                       </Link>
-                      <div className="text-[0.83rem] text-[#586E68] truncate">
-                        {h.courtName}
-                        {h.circuit ? ` • ${h.circuit}` : ''}
+                      <div data-testid="home-hearing-identity" className="text-sm font-semibold text-[#15594B]">
+                        {h.proceedingInstance && <span>{PROCEEDING_INSTANCE_LABELS[h.proceedingInstance]} · </span>}
+                        {renderProceedingLabel(h.proceedingLabel)}
+                        {h.circuit && <span> · {h.circuit}</span>}
                       </div>
-                    </div>
-
-                    <div className="hidden min-[1231px]:block w-[28%] text-[0.85rem] text-[#586E68] truncate">
-                      {h.clientNames.length > 0 ? h.clientNames.join('، ') : renderProceedingLabel(h.proceedingLabel)}
+                      <div className="text-sm text-[#586E68]">
+                        ملف <bdi dir="ltr">{h.matterFileCode}</bdi>
+                        {h.clientNames.length > 0 && <span> · {h.clientNames.join('، ')}</span>}
+                      </div>
                     </div>
 
                     <Link
                       href={`/hearings/${h.id}/result?returnTo=/`}
-                      className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2.5 rounded-[8px] bg-[#E4F1EA] hover:bg-[#D5EBDF] text-[#145C4A] text-[0.82rem] font-semibold shrink-0 diwan-pressable"
+                      className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2.5 rounded-[8px] bg-[#E4F1EA] hover:bg-[#D5EBDF] text-[#145C4A] text-sm font-semibold max-w-full diwan-pressable"
                     >
-                      النتيجة
+                      تسجيل النتيجة
                     </Link>
                   </div>
                 ))}

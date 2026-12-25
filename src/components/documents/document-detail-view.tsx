@@ -1169,7 +1169,7 @@ export function DocumentDetailView({
             <div className="space-y-1 min-w-0">
               <p className="font-bold">{currentScanLabel}</p>
               <p className="text-xs sm:text-sm leading-relaxed break-words [overflow-wrap:anywhere]">
-                تم اعتماد هذا المستند وفق سياسة المرحلة الأولى المؤجلة (<bdi dir="ltr">ADR 0003</bdi>) بعد التحقق من صيغة الملف وتوقيعه الرقمي وبصمته وحجمه، دون إجراء فحص فيروسات تلقائي.
+                تم التحقق من صيغة الملف وتوقيعه وبصمته وحجمه، دون إجراء فحص فيروسات تلقائي.
               </p>
             </div>
           </div>

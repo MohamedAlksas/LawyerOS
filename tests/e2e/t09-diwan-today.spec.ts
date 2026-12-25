@@ -2877,6 +2877,10 @@ test('D2-04: Diwan 2.0 / daily overview renders hero, urgent, untimed, task prog
     await expect(page.getByTestId(`home-hearing-row-${timedHearing1.id}`)).toHaveCount(0);
     await expect(page.getByTestId(`home-hearing-row-${timedHearing2.id}`)).toBeVisible();
     await expect(page.getByTestId(`home-hearing-row-${untimedHearing.id}`)).toBeVisible();
+    const identity = page.getByTestId(`home-hearing-row-${timedHearing2.id}`).getByTestId('home-hearing-identity');
+    await expect(identity).toContainText('أول درجة');
+    await expect(identity).toContainText(`4201-${runId}`);
+    await expect(identity).toContainText('2026');
 
     // 2. Urgent panel & sanitized activity (must never leak raw changedFields JSON key)
     await expect(page.getByTestId('home-urgent-panel')).toBeVisible();

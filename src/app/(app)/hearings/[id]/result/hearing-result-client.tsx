@@ -1,5 +1,6 @@
 'use client';
 
+import { PROCEEDING_INSTANCE_LABELS, type ProceedingInstance } from '@/components/matters/matter-ui-types';
 import React, { useState, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
@@ -42,6 +43,10 @@ interface HearingResultClientProps {
   matterId: string;
   matterFileCode: string;
   proceedingId: string;
+  proceedingInstance: ProceedingInstance;
+  proceedingNumber: string | null;
+  proceedingYear: string | null;
+  matterTitle: string;
   canReadDocuments?: boolean;
   availableDocuments?: LinkableDocumentSummary[];
   documentsLoadError?: string;
@@ -97,6 +102,10 @@ export function HearingResultClient({
   matterId,
   matterFileCode,
   proceedingId,
+  proceedingInstance,
+  proceedingNumber,
+  proceedingYear,
+  matterTitle,
   canReadDocuments = false,
   availableDocuments = [],
   documentsLoadError,
@@ -590,7 +599,13 @@ export function HearingResultClient({
             <h1 className="text-lg sm:text-xl font-bold text-[#182E2A] flex items-center gap-2">
               <span>تسجيل قرار ونتيجة الجلسة</span>
             </h1>
-            <p className="text-xs text-[#586B65]">
+            <div className="text-base font-bold text-[#15594B] [overflow-wrap:anywhere]" data-testid="result-proceeding-identity">
+              <p>{matterTitle}</p>
+              <p>{PROCEEDING_INSTANCE_LABELS[proceedingInstance]} · {proceedingNumber
+                ? <>رقم <bdi dir="ltr">{proceedingNumber}</bdi>{proceedingYear ? <> لسنة <bdi dir="ltr">{proceedingYear}</bdi></> : ' · السنة غير محددة'}</>
+                : 'رقم القيد غير مستكمل'}</p>
+            </div>
+            <p className="text-sm text-[#586B65]">
               جلسة يوم <span className="font-semibold text-[#182E2A]">{formatHearingDateDisplay(hearingDate)}</span>
               {' • '}
               {hearingTime ? (

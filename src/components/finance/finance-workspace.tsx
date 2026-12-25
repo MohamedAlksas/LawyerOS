@@ -1574,10 +1574,10 @@ export function FinanceWorkspace({
       )}
       {/* Scope Filter Bar */}
       {!lockedMatterId && (
-        <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
-          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full flex-1">
+        <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 print:hidden">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full w-full sm:w-auto sm:flex-1">
             <label htmlFor="finance-matter-filter" className="text-sm font-bold text-[#182E2A]">
-              تصفية حسب ملف القضية:
+              عرض حسابات
             </label>
             <select
               id="finance-matter-filter"
@@ -1608,7 +1608,7 @@ export function FinanceWorkspace({
               }}
               className="w-full sm:w-auto max-w-full min-w-0 px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
             >
-              <option value="">كل الملفات (تشمل مديونيات المؤرشفة)</option>
+              <option value="">كل الملفات</option>
               {matterOptions.map((m) => (
                 <option key={m.matterId} value={m.matterId}>
                   {m.fileCode} — {m.title}
@@ -1672,6 +1672,9 @@ export function FinanceWorkspace({
             <IconRefresh className="w-4 h-4" />
             <span>{isLoadingOverview ? 'جارٍ التحديث...' : 'تحديث الحسابات'}</span>
           </button>
+          {!selectedMatterId && (
+            <p className="w-full text-sm text-[#586B65]">الإجمالي يشمل المبالغ المستحقة على الملفات المؤرشفة.</p>
+          )}
         </div>
       )}
 

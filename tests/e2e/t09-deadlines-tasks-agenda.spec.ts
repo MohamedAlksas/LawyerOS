@@ -1002,6 +1002,12 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
       await expect(page.getByTestId(`agenda-item-hearing-${todayHearing.id}`)).toBeVisible();
       await expect(page.getByTestId(`agenda-item-hearing-${untimedTodayHearing.id}`)).toBeVisible();
       await expectNoPageOverflow(page);
+      await expect(page.getByTestId('agenda-range-summary')).toContainText('جلسات دون ساعة محددة');
+      if (width === 390) {
+        await expect(page.getByTestId('agenda-tools-toggle')).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.getByTestId('agenda-filter-court')).toBeHidden();
+        await expect(page.getByTestId(`agenda-item-hearing-${todayHearing.id}`)).toBeInViewport();
+      }
       await expectNoElementOverflow(page.getByTestId('main-content'));
 
       const todayScreenshotPath = testInfo.outputPath(`t09-${width}.png`);
@@ -1050,7 +1056,19 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
       await expectShellReady(page);
 
       // 3. Genuine empty state via empty court filter & recovery
+      if (width < 1024) {
+        const tools = page.getByTestId('agenda-tools-toggle');
+        await tools.focus();
+        await page.keyboard.press('Enter');
+        await expect(tools).toHaveAttribute('aria-expanded', 'true');
+        await expect(page.getByTestId('agenda-print-button')).toBeVisible();
+        await expect(page.getByTestId('agenda-export-pdf-link')).toBeVisible();
+      }
       await page.getByTestId('agenda-filter-court').selectOption(emptyCourt.id);
+      if (width < 1024) {
+        await page.getByTestId('agenda-tools-toggle').click();
+        await expect(page.getByTestId('agenda-active-filters')).toContainText(emptyCourt.name);
+      }
       await expect(page.getByTestId('agenda-empty-state')).toBeVisible();
       await page.getByRole('button', { name: 'غيّر الفلاتر' }).click();
       await expect(page.getByTestId('agenda-empty-state')).toBeHidden();

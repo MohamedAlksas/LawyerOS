@@ -2201,6 +2201,15 @@ test('D2-03: /settings live motion & privacy toggles work, clear on logout, and 
 
   const motionToggle = page.getByTestId('toggle-reduced-motion');
   const privacyToggle = page.getByTestId('toggle-privacy-mode');
+  const largeText = page.getByTestId('settings-large-text');
+  const root = page.locator('html');
+  await expect(largeText).toHaveAttribute('aria-pressed', 'false');
+  await largeText.click();
+  await expect(largeText).toHaveAttribute('aria-pressed', 'true');
+  await expect(root).toHaveCSS('font-size', '18px');
+  await largeText.click();
+  await expect(root).toHaveCSS('font-size', '16px');
+
 
   await expect(motionToggle).toHaveAttribute('aria-pressed', 'false');
   await expect(privacyToggle).toHaveAttribute('aria-pressed', 'false');

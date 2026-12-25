@@ -1334,6 +1334,7 @@ export async function listAgenda(
         id: true,
         courtId: true,
         circuit: true,
+        instance: true,
         numberText: true,
         yearLabel: true,
         court: { select: { id: true, name: true } },
@@ -1600,6 +1601,7 @@ export async function listAgenda(
       paperLocationName: h.proceeding.matter.paperLocation?.name ?? null,
       proceedingId: h.proceeding.id,
       proceedingLabel: buildProceedingLabel(h.proceeding)!,
+      proceedingInstance: h.proceeding.instance,
       courtId: h.proceeding.court.id,
       courtName: h.proceeding.court.name,
       circuit: h.proceeding.circuit ?? null,
@@ -2030,19 +2032,15 @@ export async function getTodayOverview(
 
   let workerStatusNote: string;
   if (workerHealth.status === 'RESTORE_MODE') {
-    workerStatusNote =
-      'وضع الاستعادة مفعّل: إرسال التذكيرات التلقائي متوقف لحين المراجعة اليدوية. التنبيهات داخل التطبيق فقط، وفحص النسخ الاحتياطي غير مفعّل بعد.';
+    workerStatusNote = 'وضع الاستعادة مفعّل. التذكيرات متوقفة لحين المراجعة اليدوية.';
   } else if (workerHealth.status === 'FAILED') {
-    workerStatusNote = `تنبيه: تعثّر تسليم ${failedRemindersCount > 0 ? `${failedRemindersCount} مهمة تذكير` : 'عامل التذكيرات'}. راجع صندوق التنبيهات لإعادة التشغيل الآمن، وفحص النسخ الاحتياطي غير مفعّل بعد.`;
+    workerStatusNote = 'تعثّر إرسال التذكيرات. راجع الأجندة وافتح صندوق التنبيهات لمتابعة التفاصيل.';
   } else if (workerHealth.status === 'HEALTHY') {
-    workerStatusNote =
-      'عامل التذكيرات الداخلي يعمل بصورة طبيعية داخل التطبيق (لا يضمن النظام وصول التنبيهات عند إغلاق التطبيق أو انقطاع الاتصال؛ فحص النسخ الاحتياطي غير مفعّل بعد).';
+    workerStatusNote = 'التذكيرات تعمل داخل التطبيق فقط عند فتحه وتوافر الاتصال.';
   } else if (workerHealth.status === 'STALE') {
-    workerStatusNote =
-      'عامل التذكيرات الداخلي لم يسجل تحديثاً حديثاً؛ يرجى مراجعة صندوق التنبيهات وحالة التشغيل (فحص النسخ الاحتياطي غير مفعّل بعد).';
+    workerStatusNote = 'تحديث التذكيرات متأخر. راجع الأجندة وصندوق التنبيهات.';
   } else {
-    workerStatusNote =
-      'عامل التذكيرات الداخلي مهيّأ ولم يبدأ تشغيله بعد؛ التذكيرات داخل التطبيق فقط عند التشغيل والاتصال (فحص النسخ الاحتياطي غير مفعّل بعد).';
+    workerStatusNote = 'التذكيرات لم تبدأ بعد. راجع الأجندة للتأكد من مواعيدك.';
   }
 
   return {

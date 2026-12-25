@@ -21,6 +21,7 @@ interface ActorScopedPrefsState {
   actorKey: string;
   privacyMode: boolean;
   reducedMotionPref: boolean;
+  largeText: boolean;
   pinnedMatterIds: Set<string>;
   recentMatters: RecentMatterItem[];
 }
@@ -31,6 +32,8 @@ interface DiwanPreferencesContextValue {
   setPrivacyMode: (next: boolean) => void;
   maskMoneyDisplay: (text: string) => string;
   reducedMotionPref: boolean;
+  largeText: boolean;
+  toggleLargeText: () => void;
   toggleReducedMotion: () => void;
   setReducedMotionPref: (next: boolean) => void;
   prefersReducedMotion: boolean;
@@ -52,6 +55,7 @@ function createEmptyState(actorKey: string): ActorScopedPrefsState {
     actorKey,
     privacyMode: false,
     reducedMotionPref: false,
+    largeText: false,
     pinnedMatterIds: new Set<string>(),
     recentMatters: [],
   };
@@ -63,6 +67,8 @@ const defaultContext: DiwanPreferencesContextValue = {
   setPrivacyMode: () => undefined,
   maskMoneyDisplay: (text) => text,
   reducedMotionPref: false,
+  largeText: false,
+  toggleLargeText: () => undefined,
   toggleReducedMotion: () => undefined,
   setReducedMotionPref: () => undefined,
   prefersReducedMotion: false,
@@ -126,6 +132,19 @@ export function DiwanPreferencesProvider({ actorKey, children }: DiwanPreference
   }, [normalizedKey]);
 
   const isReducedMotion = effectiveState.reducedMotionPref || prefersReducedMotion;
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.toggleAttribute('data-diwan-large-text', effectiveState.largeText);
+    return () => root.removeAttribute('data-diwan-large-text');
+  }, [effectiveState.largeText]);
+
+  const toggleLargeText = useCallback(() => {
+    setState((prev) => {
+      const base = prev.actorKey === normalizedKey ? prev : createEmptyState(normalizedKey);
+      return { ...base, largeText: !base.largeText };
+    });
+  }, [normalizedKey]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -257,6 +276,8 @@ export function DiwanPreferencesProvider({ actorKey, children }: DiwanPreference
       setPrivacyMode,
       maskMoneyDisplay,
       reducedMotionPref: effectiveState.reducedMotionPref,
+      largeText: effectiveState.largeText,
+      toggleLargeText,
       toggleReducedMotion,
       setReducedMotionPref,
       prefersReducedMotion,
@@ -271,6 +292,8 @@ export function DiwanPreferencesProvider({ actorKey, children }: DiwanPreference
     [
       effectiveState.privacyMode,
       effectiveState.reducedMotionPref,
+      effectiveState.largeText,
+      toggleLargeText,
       effectiveState.pinnedMatterIds,
       effectiveState.recentMatters,
       togglePrivacyMode,

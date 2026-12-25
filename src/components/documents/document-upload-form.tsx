@@ -54,6 +54,7 @@ interface QueueItem {
   itemTitle: string;
   itemTitleEdited: boolean;
   /** Title sent with the begin request; frozen so an idempotent replay never changes payload. */
+  needsReplacement?: boolean;
   sentTitle?: string;
   status: QueueUploadStatus;
   errorMessage: string | null;
@@ -155,6 +156,10 @@ export function DocumentUploadForm({
 
   const canLeavePage = useCanLeavePage();
   const pendingQueue = pendingOf(queue);
+  const savedCount = queue.filter((item) => item.status === 'READY').length;
+  const rejectedCount = queue.filter((item) => item.status === 'REJECTED').length;
+  const incompleteCount = queue.filter((item) => item.status === 'INCOMPLETE').length;
+  const cancelledCount = queue.filter((item) => item.status === 'CANCELLED').length;
   const hasReadyOrCancelled = queue.some(
     (item) => item.status === 'READY' || item.status === 'CANCELLED'
   );
@@ -320,6 +325,7 @@ export function DocumentUploadForm({
                 previewError: false,
                 itemTitle: item.itemTitleEdited ? item.itemTitle : suggested,
                 status: rejection ? 'REJECTED' : 'QUEUED',
+                needsReplacement: Boolean(rejection),
                 errorMessage: rejection,
                 createdDocument: null,
               }
@@ -444,6 +450,8 @@ export function DocumentUploadForm({
         updateQueueItem(queueId, {
           ...(failure.isConcurrencyConflict ? freshAttemptPatch() : {}),
           status: failure.status,
+          needsReplacement: failure.status === 'REJECTED' && Boolean(body && !body.success &&
+            (body.fieldErrors?.file || body.fieldErrors?.declaredMime)),
           errorMessage: failure.message,
           ...(failure.status === 'REJECTED'
             ? { pendingConfirmDuplicate: false, sentTitle: undefined }
@@ -618,6 +626,8 @@ export function DocumentUploadForm({
           updateQueueItem(queueId, {
             ...(failure.isConcurrencyConflict ? freshAttemptPatch() : {}),
             status: failure.status,
+            needsReplacement: failure.status === 'REJECTED' && Boolean(putBody && !putBody.success &&
+              (putBody.fieldErrors?.file || putBody.fieldErrors?.declaredMime)),
             errorMessage: failure.message,
             ...(failure.status === 'REJECTED' ? { sentTitle: undefined } : {}),
           });
@@ -837,7 +847,7 @@ export function DocumentUploadForm({
             الصور المتعددة تُرفع كمستندات منفصلة (بدون دمج تلقائي في ملف واحد).
           </li>
           <li>
-            وفق سياسة المرحلة الأولى (<bdi dir="ltr">ADR 0003</bdi>)، لا يُجرى فحص تلقائي ضد الفيروسات وتُعرض حالة الملف بوضوح بعبارة:{' '}
+            حالة الفحص عند حفظ المستند:{' '}
             <strong className="text-[#805C24]">{UNSCANNED_POLICY_NOTICE_AR}</strong>.
           </li>
         </ul>
@@ -922,10 +932,20 @@ export function DocumentUploadForm({
               )}
             </div>
 
+            <div role="status" aria-atomic="true" data-testid="upload-batch-status" className="space-y-1 rounded-xl bg-[#E9F3ED] px-4 py-3 text-sm text-[#15594B]">
+              <p className="font-bold text-base">تم الحفظ في الأرشيف · {savedCount} من {queue.length}</p>
+              {rejectedCount > 0 && <p className="font-semibold text-[#A4262C]">الملفات المرفوضة · {rejectedCount}</p>}
+              {incompleteCount > 0 && <p className="text-[#75430D]">لم يتأكد الحفظ · {incompleteCount} — راجع الحالة قبل رفع الملف من جديد.</p>}
+              {cancelledCount > 0 && <p>الملغاة · {cancelledCount}</p>}
+              {savedCount > 0 && pendingQueue.length > 0 && <p>الملفات المحفوظة لا تحتاج إلى رفع مرة أخرى.</p>}
+            </div>
             <div className="space-y-3">
-              {queue.map((item, idx) => {
+              {queue.map((item, idx) => ({ item, idx }))
+                .sort((a, b) => Number(isPending(b.item)) - Number(isPending(a.item)))
+                .map(({ item, idx }) => {
                 const statusMeta = QUEUE_STATUS_META[item.status];
                 const clientRejection = validateClientFile(item.file);
+                const replaceFirst = item.status === 'REJECTED' && (clientRejection || item.needsReplacement);
                 const canRemoveOrEdit =
                   !isUploading &&
                   item.status !== 'UPLOADING' &&
@@ -1020,7 +1040,7 @@ export function DocumentUploadForm({
                             type="button"
                             aria-label={`استبدال الملف ${item.file.name}`}
                             onClick={() => handleTriggerReplaceFile(item.queueId)}
-                            className="inline-flex items-center justify-center px-3 py-2 text-xs font-semibold text-[#15594B] bg-white hover:bg-[#E8F2ED] border border-[#E1E5DF] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                            className={`inline-flex items-center justify-center px-3 py-2 text-sm font-semibold border rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] ${replaceFirst ? 'text-white bg-[#15594B] border-[#15594B] hover:bg-[#0D473B]' : 'text-[#15594B] bg-white hover:bg-[#E8F2ED] border-[#E1E5DF]'}`}
                           >
                             استبدال الملف
                           </button>
@@ -1095,7 +1115,8 @@ export function DocumentUploadForm({
                         className="p-3 rounded-[9px] bg-red-50 border border-red-200 text-sm text-[#A4262C] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       >
                         <span className={MESSAGE_CLASS}>{item.errorMessage}</span>
-                        {!clientRejection && (
+                        {replaceFirst && <span>اختر ملفًا صالحًا من «استبدال الملف».</span>}
+                        {!clientRejection && !replaceFirst && (
                           <button
                             type="button"
                             data-testid={`queue-retry-${idx}`}

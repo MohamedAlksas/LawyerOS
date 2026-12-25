@@ -1,7 +1,7 @@
 'use client';
 
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
-
+import { PROCEEDING_INSTANCE_LABELS } from '@/components/matters/matter-ui-types';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
@@ -296,6 +296,7 @@ export function AgendaView({
   const [agenda, setAgenda] = useState<AgendaDTO | null>(initialCourtMode ? null : initialAgenda);
   const [view, setView] = useState<AgendaViewMode>(initialFilters.view);
   const [courtMode, setCourtMode] = useState<boolean>(initialCourtMode);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [courtDate, setCourtDate] = useState<string>(
     initialCourtMode
       ? initialAgenda?.anchorDate ?? initialFilters.anchorDate
@@ -881,7 +882,10 @@ export function AgendaView({
           <div className="text-sm text-[#586B65] flex flex-wrap items-center gap-2">
             <span>{h.courtName}</span>
             {h.circuit && <span>• {h.circuit}</span>}
-            <span>• {h.proceedingLabel}</span>
+            <span className="font-medium text-[#15594B] [overflow-wrap:anywhere]">
+              {h.proceedingInstance && <>{PROCEEDING_INSTANCE_LABELS[h.proceedingInstance]} · </>}
+              {renderIsolatedProceedingLabel(h.proceedingLabel)}
+            </span>
             {h.purpose && <span>• المطلوب: {h.purpose}</span>}
           </div>
 
@@ -1094,8 +1098,14 @@ export function AgendaView({
     return Array.from(map.values());
   };
 
+  const activeFilters = [
+    courtId && (agenda?.availableCourts.find((c) => c.id === courtId)?.name ?? 'محكمة محددة'),
+    itemType !== 'ALL' && { HEARING: 'الجلسات', DEADLINE: 'المواعيد القانونية', TASK: 'المهام' }[itemType],
+    includeCompleted && 'شامل المنتهي',
+  ].filter(Boolean).join(' • ');
+
   return (
-    <div className="space-y-6 max-w-6xl mx-auto min-w-0" data-testid="agenda-view">
+    <div className="space-y-3 lg:space-y-5 max-w-6xl mx-auto min-w-0" data-testid="agenda-view">
       {/* Print-only A4 Word-document styling */}
       <style>{`
         @media print {
@@ -1359,26 +1369,15 @@ export function AgendaView({
             }}
           />
 
-          {/* Diwan Agenda Header */}
-          <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 print:hidden min-w-0 max-w-full overflow-hidden">
-            <div className="space-y-1 min-w-0 max-w-full">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold text-[#15594B] bg-[#E9F3ED] px-2.5 py-0.5 rounded-[8px]">
-                  رول الجلسات والأجندة الموحدة
-                </span>
-                <span className="text-xs font-medium text-[#145C4A] bg-[#E4F1EA] px-2.5 py-0.5 rounded-[8px]">
-                  توقيت القاهرة الرسمي
-                </span>
-              </div>
-              <h1 className="text-[1.5rem] max-[739px]:text-[1.28rem] font-bold text-[#162E2A] break-words">
-                {view === 'month' ? 'التقويم الشهري' : 'جدول الجلسات والمواعيد الإجرائية'}
-              </h1>
-              <p className="text-[0.88rem] text-[#586E68] break-words">
-                جميع الأيام محسوبة بتوقيت القاهرة (<bdi dir="ltr">Africa/Cairo</bdi>) — الجلسات والمواعيد القانونية والمهام مفصولة بوضوح.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+      <section aria-label="أدوات الأجندة" className="diwan-agenda-tools print:hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h1 className="text-lg lg:text-xl font-bold text-[#162E2A]">
+              {view === 'month' ? 'التقويم الشهري' : 'جدول الجلسات والمواعيد'}
+            </h1>
+            <p className="text-sm text-[#586E68]">بتوقيت القاهرة</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
               <button
                 ref={courtTriggerRef}
                 type="button"
@@ -1423,7 +1422,7 @@ export function AgendaView({
                     nextIncludeCompleted: includeCompleted,
                   });
                 }}
-                className="px-3.5 py-2 bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold rounded-[10px] border border-[#D7E0D9] min-h-[44px] max-w-full inline-flex flex-wrap items-center justify-center gap-1.5 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
+                className="px-3 py-2 bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold rounded-[10px] border border-[#D7E0D9] min-h-[44px] max-w-full inline-flex flex-wrap items-center justify-center gap-1.5 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
               >
                 <IconCourt className="w-4 h-4 text-[#15594B] shrink-0" />
                 <span className="break-words">وضع المحكمة</span>
@@ -1431,13 +1430,106 @@ export function AgendaView({
               <button
                 type="button"
                 data-testid="agenda-refresh-button"
+                title="تحديث"
                 onClick={handleRetry}
                 disabled={isLoading}
-                className="px-3.5 py-2 bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold rounded-[10px] border border-[#D7E0D9] min-h-[44px] max-w-full inline-flex flex-wrap items-center justify-center gap-1.5 disabled:opacity-50 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
+                className="px-2.5 py-2 bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold rounded-[10px] border border-[#D7E0D9] min-h-[44px] max-w-full inline-flex flex-wrap items-center justify-center gap-1.5 disabled:opacity-50 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
               >
                 <IconRefresh className="w-4 h-4 text-[#15594B] shrink-0" />
-                <span>تحديث</span>
+                <span className="max-lg:sr-only">تحديث</span>
               </button>
+          </div>
+        </div>
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full" role="group" aria-label="طريقة عرض الأجندة">
+            {(
+              [
+                { id: 'list', label: 'قائمة', testId: 'agenda-view-list' },
+                { id: 'day', label: 'يوم', testId: 'agenda-view-day' },
+                { id: 'week', label: 'أسبوع', testId: 'agenda-view-week' },
+                { id: 'month', label: 'شهر', testId: 'agenda-view-month' },
+              ] as const
+            ).map((opt) => {
+              const isSelected = view === opt.id || (opt.id === 'day' && view === 'today');
+              return (
+              <button
+                key={opt.id}
+                type="button"
+                data-testid={opt.testId}
+                aria-pressed={isSelected}
+                onClick={() => applyFilterChange({ view: opt.id })}
+                className={`px-2.5 lg:px-4 py-2 min-w-[44px] rounded-[9px] text-sm font-bold border transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
+                  isSelected
+                    ? 'bg-[#15594B] text-white border-[#15594B]'
+                    : 'bg-white text-[#182E2A] border-[#E1E5DF] hover:bg-[#F7F8F5]'
+                }`}
+              >
+                {opt.label}
+              </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            aria-expanded={toolsOpen}
+            aria-controls="agenda-extra-tools"
+            data-testid="agenda-tools-toggle"
+            onClick={() => setToolsOpen((open) => !open)}
+            className="diwan-tool-toggle lg:hidden"
+          >
+            التاريخ والفلاتر والطباعة
+            <span aria-hidden="true">{toolsOpen ? '−' : '+'}</span>
+          </button>
+          {activeFilters && (
+            <p data-testid="agenda-active-filters" className="lg:hidden text-sm font-semibold text-[#15594B] [overflow-wrap:anywhere]">
+              التصفية الحالية · {activeFilters}
+            </p>
+          )}
+        </div>
+        <div id="agenda-extra-tools" className={toolsOpen ? 'space-y-3' : 'hidden lg:block space-y-3'}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+              <button
+                type="button"
+                data-testid="agenda-prev-period"
+                onClick={() => stepPeriod(-1)}
+                className="px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+              >
+                → السابق
+              </button>
+              <label htmlFor="agenda-date-input" className="sr-only">
+                تاريخ الأجندة المرجعي
+              </label>
+              <input
+                id="agenda-date-input"
+                data-testid="agenda-date-input"
+                type="date"
+                dir="ltr"
+                value={anchorDate}
+                onChange={(e) => {
+                  if (e.target.value) applyFilterChange({ anchorDate: e.target.value });
+                }}
+                className="px-3 py-2 text-base bg-white border border-[#74877E] rounded-[9px] min-h-[44px] min-w-0 max-w-full w-full sm:w-auto focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+              />
+              <button
+                type="button"
+                data-testid="agenda-next-period"
+                onClick={() => stepPeriod(1)}
+                className="px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+              >
+                التالي ←
+              </button>
+              {agenda && (
+                <button
+                  type="button"
+                  onClick={() => applyFilterChange({ anchorDate: agenda.cairoToday })}
+                  className="px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#15594B] text-sm font-bold rounded-[9px] border border-[#15594B]/40 min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                >
+                  اليوم
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2 min-w-0">
               <button
                 type="button"
                 data-testid="agenda-print-button"
@@ -1462,137 +1554,61 @@ export function AgendaView({
               </Link>
             </div>
           </div>
-
-      {/* Controls Bar */}
-      <div className="bg-white rounded-[16px] border border-[#DFE6DF] p-4 space-y-4 print:hidden min-w-0 max-w-full overflow-hidden">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0 max-w-full">
-          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full" role="group" aria-label="طريقة عرض الأجندة">
-            {(
-              [
-                { id: 'list', label: 'قائمة', testId: 'agenda-view-list' },
-                { id: 'day', label: 'يوم', testId: 'agenda-view-day' },
-                { id: 'week', label: 'أسبوع', testId: 'agenda-view-week' },
-                { id: 'month', label: 'شهر', testId: 'agenda-view-month' },
-              ] as const
-            ).map((opt) => {
-              const isSelected = view === opt.id || (opt.id === 'day' && view === 'today');
-              return (
-              <button
-                key={opt.id}
-                type="button"
-                data-testid={opt.testId}
-                aria-pressed={isSelected}
-                onClick={() => applyFilterChange({ view: opt.id })}
-                className={`px-4 py-2 rounded-[9px] text-sm font-bold border transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
-                  isSelected
-                    ? 'bg-[#15594B] text-white border-[#15594B]'
-                    : 'bg-white text-[#182E2A] border-[#E1E5DF] hover:bg-[#F7F8F5]'
-                }`}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-[#E8F2ED] min-w-0 max-w-full">
+            <div className="space-y-1 min-w-0">
+              <label htmlFor="agenda-filter-court" className="block text-sm font-bold text-[#182E2A]">
+                المحكمة
+              </label>
+              <select
+                id="agenda-filter-court"
+                data-testid="agenda-filter-court"
+                value={courtId}
+                onChange={(e) => applyFilterChange({ courtId: e.target.value })}
+                className="w-full min-w-0 max-w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px]"
               >
-                {opt.label}
-              </button>
-              );
-            })}
-          </div>
+                <option value="">كل المحاكم</option>
+                {(agenda?.availableCourts ?? []).map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
-            <button
-              type="button"
-              data-testid="agenda-prev-period"
-              onClick={() => stepPeriod(-1)}
-              className="px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
-            >
-              → السابق
-            </button>
-            <label htmlFor="agenda-date-input" className="sr-only">
-              تاريخ الأجندة المرجعي
-            </label>
-            <input
-              id="agenda-date-input"
-              data-testid="agenda-date-input"
-              type="date"
-              dir="ltr"
-              value={anchorDate}
-              onChange={(e) => {
-                if (e.target.value) applyFilterChange({ anchorDate: e.target.value });
-              }}
-              className="px-3 py-2 text-base bg-white border border-[#74877E] rounded-[9px] min-h-[44px] min-w-0 max-w-full w-full sm:w-auto focus:outline-none focus:ring-2 focus:ring-[#15594B]"
-            />
-            <button
-              type="button"
-              data-testid="agenda-next-period"
-              onClick={() => stepPeriod(1)}
-              className="px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
-            >
-              التالي ←
-            </button>
-            {agenda && (
-              <button
-                type="button"
-                onClick={() => applyFilterChange({ anchorDate: agenda.cairoToday })}
-                className="px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#15594B] text-sm font-bold rounded-[9px] border border-[#15594B]/40 min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+            <div className="space-y-1 min-w-0">
+              <label htmlFor="agenda-filter-type" className="block text-sm font-bold text-[#182E2A]">
+                النوع
+              </label>
+              <select
+                id="agenda-filter-type"
+                data-testid="agenda-filter-type"
+                value={itemType}
+                onChange={(e) =>
+                  applyFilterChange({ itemType: e.target.value as 'ALL' | AgendaItemType })
+                }
+                className="w-full min-w-0 max-w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px]"
               >
-                اليوم
-              </button>
-            )}
+                <option value="ALL">الكل (جلسات ومواعيد ومهام)</option>
+                <option value="HEARING">الجلسات فقط</option>
+                <option value="DEADLINE">المواعيد القانونية فقط</option>
+                <option value="TASK">المهام فقط</option>
+              </select>
+            </div>
+
+            <div className="flex items-end">
+              <label className="flex items-center gap-2.5 cursor-pointer min-h-[44px] px-2">
+                <input
+                  type="checkbox"
+                  checked={includeCompleted}
+                  onChange={(e) => applyFilterChange({ includeCompleted: e.target.checked })}
+                  className="w-5 h-5 text-[#15594B] rounded border-[#7B909B]"
+                />
+                <span className="text-sm font-semibold text-[#182E2A]">إظهار العناصر المنتهية</span>
+              </label>
+            </div>
           </div>
         </div>
-
-        {/* Filters */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-[#E8F2ED] min-w-0 max-w-full">
-          <div className="space-y-1 min-w-0">
-            <label htmlFor="agenda-filter-court" className="block text-sm font-bold text-[#182E2A]">
-              المحكمة
-            </label>
-            <select
-              id="agenda-filter-court"
-              data-testid="agenda-filter-court"
-              value={courtId}
-              onChange={(e) => applyFilterChange({ courtId: e.target.value })}
-              className="w-full min-w-0 max-w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px]"
-            >
-              <option value="">كل المحاكم</option>
-              {(agenda?.availableCourts ?? []).map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="space-y-1 min-w-0">
-            <label htmlFor="agenda-filter-type" className="block text-sm font-bold text-[#182E2A]">
-              النوع
-            </label>
-            <select
-              id="agenda-filter-type"
-              data-testid="agenda-filter-type"
-              value={itemType}
-              onChange={(e) =>
-                applyFilterChange({ itemType: e.target.value as 'ALL' | AgendaItemType })
-              }
-              className="w-full min-w-0 max-w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px]"
-            >
-              <option value="ALL">الكل (جلسات ومواعيد ومهام)</option>
-              <option value="HEARING">الجلسات فقط</option>
-              <option value="DEADLINE">المواعيد القانونية فقط</option>
-              <option value="TASK">المهام فقط</option>
-            </select>
-          </div>
-
-          <div className="flex items-end">
-            <label className="flex items-center gap-2.5 cursor-pointer min-h-[44px] px-2">
-              <input
-                type="checkbox"
-                checked={includeCompleted}
-                onChange={(e) => applyFilterChange({ includeCompleted: e.target.checked })}
-                className="w-5 h-5 text-[#15594B] rounded border-[#7B909B]"
-              />
-              <span className="text-sm font-semibold text-[#182E2A]">إظهار العناصر المنتهية</span>
-            </label>
-          </div>
-        </div>
-      </div>
+      </section>
 
       {/* Body States (Screen-only; print uses the dedicated Word-style roll above) */}
       <div className="print:hidden">
@@ -1835,6 +1851,7 @@ function CourtModeSection({
                   <span>
                     رقم القيد:{' '}
                     <span dir="rtl" className="text-[#162E2A] font-medium">
+                      {h.proceedingInstance && <>{PROCEEDING_INSTANCE_LABELS[h.proceedingInstance]} · </>}
                       {renderIsolatedProceedingLabel(h.proceedingLabel)}
                     </span>
                   </span>
@@ -1967,20 +1984,18 @@ function AgendaResultsSection({
         </div>
       )}
 
-      <div className="text-sm font-semibold text-[#586B65] flex flex-wrap items-center gap-2 bg-white px-4 py-2.5 rounded-[9px] border border-[#E1E5DF]">
-        <IconCalendar className="w-4 h-4 text-[#15594B]" />
-        <span>{view === 'list' ? 'النطاق المعروض (قائمة الأعمال القادمة):' : 'النطاق المعروض:'}</span>
-        <span className="text-[#182E2A]">
-          {view === 'list' ? 'بدايةً من ' : ''}
-          {formatCairoDateArabic(agenda.rangeStart)} (<bdi dir="ltr">{agenda.rangeStart}</bdi>)
-        </span>
-        {agenda.rangeEnd !== agenda.rangeStart && (
-          <>
-            <span aria-hidden="true">—</span>
-            <span className="text-[#182E2A]">
-              {formatCairoDateArabic(agenda.rangeEnd)} (<bdi dir="ltr">{agenda.rangeEnd}</bdi>)
-            </span>
-          </>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-[#435E56]" data-testid="agenda-range-summary">
+        <div className="inline-flex flex-wrap items-center gap-1.5">
+          <IconCalendar className="w-4 h-4 text-[#15594B]" />
+          <span>{formatCairoDateArabic(agenda.rangeStart)}<bdi className="sr-only" dir="ltr">{agenda.rangeStart}</bdi></span>
+          {agenda.rangeEnd !== agenda.rangeStart && (
+            <span>حتى {formatCairoDateArabic(agenda.rangeEnd)}<bdi className="sr-only" dir="ltr">{agenda.rangeEnd}</bdi></span>
+          )}
+        </div>
+        {agenda.hearings.some((h) => !h.hearingTime) && (
+          <span className="bg-[#FFF1DA] text-[#80500F] rounded-lg px-2 py-1">
+            جلسات دون ساعة محددة ضمن المعروض · {agenda.hearings.filter((h) => !h.hearingTime).length}
+          </span>
         )}
       </div>
 

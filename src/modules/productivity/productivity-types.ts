@@ -4,6 +4,7 @@ import {
   TaskStatus,
   HearingStatus,
   DeadlineStatus,
+  type ProceedingInstance,
 } from '@prisma/client';
 import {
   CrossMatterLinkForbiddenError,
@@ -97,6 +98,7 @@ export interface AgendaHearingItemDTO {
   paperLocationName: string | null;
   proceedingId: string;
   proceedingLabel: string;
+  proceedingInstance?: ProceedingInstance;
   courtId: string;
   courtName: string;
   circuit: string | null;

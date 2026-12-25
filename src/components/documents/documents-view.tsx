@@ -467,8 +467,7 @@ export function DocumentsView({
       >
         <IconWarning className="w-5 h-5 shrink-0 mt-0.5" />
         <p className="leading-relaxed">
-          تنبيه السياسة المعتمدة (<bdi dir="ltr">ADR 0003</bdi>): المستندات المرفوعة تُفحص من حيث الصيغة والحجم والتوقيع الرقمي دون فحص فيروسات تلقائي، وتظهر بحالة{' '}
-          <strong>«{UNSCANNED_POLICY_NOTICE_AR}»</strong>.
+          نتحقق من صيغة الملف وحجمه وتوقيعه فقط. <strong>«{UNSCANNED_POLICY_NOTICE_AR}»</strong>. افتح الملفات الموثوقة فقط.
         </p>
       </div>
 
