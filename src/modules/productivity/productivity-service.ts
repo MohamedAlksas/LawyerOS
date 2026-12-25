@@ -105,6 +105,12 @@ function parseOrThrow<T>(
   return parsed.data;
 }
 
+function buildDocketLabel(proceeding: { numberText?: string | null; yearLabel?: string | null }) {
+  return proceeding.numberText
+    ? `${proceeding.numberText}${proceeding.yearLabel ? ` / ${proceeding.yearLabel}` : ''}`
+    : 'الرقم غير مستكمل';
+}
+
 function buildProceedingLabel(
   proceeding:
     | {
@@ -117,10 +123,7 @@ function buildProceedingLabel(
 ): string | null {
   if (!proceeding) return null;
   const court = proceeding.court?.name ?? 'محكمة غير محددة';
-  const docket = proceeding.numberText
-    ? `${proceeding.numberText}${proceeding.yearLabel ? ` / ${proceeding.yearLabel}` : ''}`
-    : 'الرقم غير مستكمل';
-  return `${court} — ${docket}`;
+  return `${court} — ${buildDocketLabel(proceeding)}`;
 }
 
 interface TaskWithRelations {
@@ -1601,6 +1604,7 @@ export async function listAgenda(
       paperLocationName: h.proceeding.matter.paperLocation?.name ?? null,
       proceedingId: h.proceeding.id,
       proceedingLabel: buildProceedingLabel(h.proceeding)!,
+      docketLabel: buildDocketLabel(h.proceeding),
       proceedingInstance: h.proceeding.instance,
       courtId: h.proceeding.court.id,
       courtName: h.proceeding.court.name,

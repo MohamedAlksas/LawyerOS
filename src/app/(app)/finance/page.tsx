@@ -89,7 +89,7 @@ export default async function FinancePage({ searchParams }: FinancePageProps) {
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E1E5DF]">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-[#182E2A]">
-            حسابات المكتب
+            الحسابات المالية
           </h1>
           <p className="text-xs sm:text-sm text-[#586B65] mt-1">
             الأتعاب ومصاريف القضايا وأموال الموكلين. كل مبلغ معروض بالجنيه المصري في حسابه المنفصل.

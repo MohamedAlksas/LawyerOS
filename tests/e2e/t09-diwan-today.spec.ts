@@ -4862,11 +4862,16 @@ test('D2-R3-R01b: Nested Court mode history restores Court view, filters, select
     await page.keyboard.press('Escape');
     await expect(courtView).toBeHidden();
     await expect(page.getByTestId(`agenda-month-day-${selectedDay}`)).toHaveAttribute('aria-pressed', 'true');
+    const escActiveTag = await page.evaluate(() => document.activeElement?.tagName ?? 'NONE');
+    expect(escActiveTag, 'Focus after Escape from Court mode must not fall back to BODY').not.toBe('BODY');
+    const tools = page.getByTestId('agenda-tools-toggle');
+    if (await tools.isVisible() && await tools.getAttribute('aria-expanded') === 'false') {
+      await expect(page.getByTestId('agenda-active-filters')).toContainText('شامل المنتهي');
+      await tools.click();
+    }
     await expect(page.getByTestId('agenda-filter-type')).toHaveValue('TASK');
     await expect(page.getByRole('checkbox', { name: 'إظهار العناصر المنتهية' })).toBeChecked();
     await expect(page.getByTestId('agenda-filter-court')).toHaveValue(court1.id);
-    const escActiveTag = await page.evaluate(() => document.activeElement?.tagName ?? 'NONE');
-    expect(escActiveTag, 'Focus after Escape from Court mode must not fall back to BODY').not.toBe('BODY');
 
     // Fallback checks
     await page.goto('/agenda?court=1&anchorDate=invalid-date');

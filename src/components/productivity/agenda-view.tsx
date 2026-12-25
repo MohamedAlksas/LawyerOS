@@ -843,30 +843,18 @@ export function AgendaView({
           data-testid={`agenda-item-hearing-${h.id}`}
           className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-2"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-0.5 rounded bg-[#E8F2ED] text-[#15594B] border border-[#206452/20]">
-                <IconGavel className="w-3.5 h-3.5" />
-                <span>جلسة قضائية</span>
-              </span>
-              <span
-                className={`text-xs font-semibold px-2 py-0.5 rounded ${HEARING_STATUS_CLASSES[h.status]}`}
-              >
-                {HEARING_STATUS_LABELS[h.status]}
-              </span>
-              <Link
-                href={`/matters/${h.matterId}`}
-                className="text-base font-bold text-[#182E2A] hover:text-[#15594B] hover:underline [overflow-wrap:anywhere]"
-              >
-                {h.matterTitle}
-              </Link>
-              <bdi dir="ltr" className="text-xs font-mono text-[#15594B] bg-[#F7F8F5] px-2 py-0.5 rounded border border-[#E1E5DF]">
-                {h.matterFileCode}
-              </bdi>
-            </div>
-
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-0.5 rounded bg-[#E8F2ED] text-[#15594B] border border-[#206452/20]">
+              <IconGavel className="w-3.5 h-3.5" />
+              <span>جلسة قضائية</span>
+            </span>
+            <span
+              className={`text-xs font-semibold px-2 py-0.5 rounded ${HEARING_STATUS_CLASSES[h.status]}`}
+            >
+              {HEARING_STATUS_LABELS[h.status]}
+            </span>
             {h.hearingTime ? (
-              <span className="text-xs font-bold px-2.5 py-1 rounded bg-[#E8F2ED] text-[#15594B] border border-[#206452/20]">
+              <span className="text-sm tabular-nums font-bold px-2.5 py-1 rounded bg-[#E8F2ED] text-[#15594B] border border-[#206452/20]">
                 {renderArabicTimeLabel(h.timeLabel)}
               </span>
             ) : (
@@ -878,13 +866,24 @@ export function AgendaView({
               </span>
             )}
           </div>
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <Link
+              href={`/matters/${h.matterId}`}
+              className="text-base font-bold text-[#182E2A] hover:text-[#15594B] hover:underline [overflow-wrap:anywhere]"
+            >
+              {h.matterTitle}
+            </Link>
+            <bdi dir="ltr" className="text-xs font-mono text-[#15594B] bg-[#F7F8F5] px-2 py-0.5 rounded border border-[#E1E5DF]">
+              {h.matterFileCode}
+            </bdi>
+          </div>
 
           <div className="text-sm text-[#586B65] flex flex-wrap items-center gap-2">
             <span>{h.courtName}</span>
             {h.circuit && <span>• {h.circuit}</span>}
             <span className="font-medium text-[#15594B] [overflow-wrap:anywhere]">
               {h.proceedingInstance && <>{PROCEEDING_INSTANCE_LABELS[h.proceedingInstance]} · </>}
-              {renderIsolatedProceedingLabel(h.proceedingLabel)}
+              {renderIsolatedProceedingLabel(h.docketLabel ?? h.proceedingLabel)}
             </span>
             {h.purpose && <span>• المطلوب: {h.purpose}</span>}
           </div>
@@ -1200,7 +1199,7 @@ export function AgendaView({
                         <div className="font-semibold">{h.courtName}</div>
                         {h.circuit && <div>{h.circuit}</div>}
                       </td>
-                      <td className="border border-black px-2 py-1.5">{h.proceedingLabel}</td>
+                      <td className="border border-black px-2 py-1.5">{h.docketLabel ?? h.proceedingLabel}</td>
                       <td className="border border-black px-2 py-1.5">
                         <div className="font-semibold">
                           <bdi dir="ltr">{h.matterFileCode}</bdi> — {h.matterTitle}
@@ -1852,7 +1851,7 @@ function CourtModeSection({
                     رقم القيد:{' '}
                     <span dir="rtl" className="text-[#162E2A] font-medium">
                       {h.proceedingInstance && <>{PROCEEDING_INSTANCE_LABELS[h.proceedingInstance]} · </>}
-                      {renderIsolatedProceedingLabel(h.proceedingLabel)}
+                      {renderIsolatedProceedingLabel(h.docketLabel ?? h.proceedingLabel)}
                     </span>
                   </span>
                   {h.clientNames.length > 0 && (

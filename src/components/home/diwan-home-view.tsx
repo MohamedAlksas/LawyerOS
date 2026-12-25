@@ -1043,7 +1043,7 @@ export function DiwanHomeView({
                   <div className="flex flex-wrap items-center gap-2 text-[0.88rem] text-[#DCE9E4] max-[1030px]:max-w-full max-w-[82%] my-1">
                     <span>
                       {featuredHearing.proceedingInstance && <span>{PROCEEDING_INSTANCE_LABELS[featuredHearing.proceedingInstance]} · </span>}
-                      قضية <span className="font-semibold text-white">{renderProceedingLabel(featuredHearing.proceedingLabel)}</span>
+                      قضية <span className="font-semibold text-white">{renderProceedingLabel(featuredHearing.docketLabel ?? featuredHearing.proceedingLabel)}</span>
                     </span>
                     <span aria-hidden="true" className="opacity-45">•</span>
                     <span>

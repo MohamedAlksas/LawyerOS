@@ -98,6 +98,7 @@ export interface AgendaHearingItemDTO {
   paperLocationName: string | null;
   proceedingId: string;
   proceedingLabel: string;
+  docketLabel?: string;
   proceedingInstance?: ProceedingInstance;
   courtId: string;
   courtName: string;
