@@ -19,6 +19,45 @@ export const REVIEWED_BASELINE_PINS = Object.freeze({
   }),
 });
 
+export const REVIEWED_FORWARD_SAFE_MIGRATIONS = Object.freeze({
+  '20261221000000_t19_backup_runs_and_gate': Object.freeze({
+    name: '20261221000000_t19_backup_runs_and_gate',
+    path: 'prisma/migrations/20261221000000_t19_backup_runs_and_gate/migration.sql',
+    sha256: 'c1b3db12df37f26635162cf5fcba8bb19039402c59481132f0365bcbd0bd132b',
+    gitBlobSha: 'dbc0a6e810c0950f140514ee1db0c7683d1c38ec',
+    allowedTables: Object.freeze([
+      'backup_run',
+      'system_maintenance_gate',
+      'restore_verification_record',
+    ]),
+    allowedTypes: Object.freeze([
+      'BackupRunStatus',
+      'BackupRepositoryTarget',
+      'RestoreDrillStatus',
+    ]),
+  }),
+  '20261221010000_t19_restore_drill_evidence': Object.freeze({
+    name: '20261221010000_t19_restore_drill_evidence',
+    path: 'prisma/migrations/20261221010000_t19_restore_drill_evidence/migration.sql',
+    sha256: '11c383a1426127a3a653b5dcd984131a7beefa3db4d11aae481745268b95735c',
+    gitBlobSha: '22a02ec3bde4d2d11ad2c3412ac2e904836151ca',
+    allowedTables: Object.freeze([
+      'restore_drill_evidence',
+    ]),
+    allowedTypes: Object.freeze([]),
+  }),
+  '20261222000000_t19_restore_stage_metrics': Object.freeze({
+    name: '20261222000000_t19_restore_stage_metrics',
+    path: 'prisma/migrations/20261222000000_t19_restore_stage_metrics/migration.sql',
+    sha256: '6f941926b28413c984a83417ecd10e739ba63dff3c4be13872b13c4fad4e75b1',
+    gitBlobSha: '76ef741b87bf199f8cd2d3d0401f0d104ad22625',
+    allowedTables: Object.freeze([
+      'restore_drill_stage_timing',
+    ]),
+    allowedTypes: Object.freeze([]),
+  }),
+});
+
 const HEX_40_RE = /^[0-9a-f]{40}$/;
 const HEX_64_RE = /^[0-9a-f]{64}$/;
 const SAFE_MIGRATION_NAME_RE = /^[A-Za-z0-9._-]+$/;
@@ -739,7 +778,73 @@ export function resolveAndMaterializeBaseline({
   };
 }
 
-export function verifyMigrationCompatibility({ baselineInfo, appliedMigrations } = {}) {
+function stripSqlComments(sql) {
+  return sql
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/--[^\r\n]*/g, ' ');
+}
+
+export function verifyAdditiveForwardSafeSql(sqlText, spec = {}) {
+  if (typeof sqlText !== 'string' || !sqlText.trim()) {
+    throw new Error('FORWARD_SAFE_SQL_INVALID: migration SQL must be non-empty');
+  }
+  const allowedTables = new Set(Array.isArray(spec.allowedTables) ? spec.allowedTables : []);
+  const allowedTypes = new Set(Array.isArray(spec.allowedTypes) ? spec.allowedTypes : []);
+
+  const stripped = stripSqlComments(sqlText);
+  const statements = stripped
+    .split(';')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (statements.length === 0) {
+    throw new Error('FORWARD_SAFE_SQL_INVALID: no SQL statements found');
+  }
+
+  for (const stmt of statements) {
+    const normalized = stmt.replace(/\s+/g, ' ');
+    if (/\b(?:DROP|TRUNCATE|DELETE|UPDATE|INSERT)\b/i.test(normalized)) {
+      throw new Error(`FORWARD_SAFE_SQL_REJECTED: destructive or DML statement not allowed (${normalized.slice(0, 80)})`);
+    }
+    if (/\bALTER\s+TABLE\b/i.test(normalized)) {
+      throw new Error(`FORWARD_SAFE_SQL_REJECTED: ALTER TABLE not allowed in additive-only migration (${normalized.slice(0, 80)})`);
+    }
+    const createTypeMatch = /^CREATE\s+TYPE\s+"?([A-Za-z0-9_]+)"?\s+AS\s+ENUM\s*\(/i.exec(normalized);
+    if (createTypeMatch) {
+      const typeName = createTypeMatch[1];
+      if (allowedTypes.size > 0 && !allowedTypes.has(typeName)) {
+        throw new Error(`FORWARD_SAFE_SQL_REJECTED: unexpected enum type "${typeName}"`);
+      }
+      continue;
+    }
+    const createTableMatch = /^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"?([A-Za-z0-9_]+)"?\s*\(/i.exec(normalized);
+    if (createTableMatch) {
+      const tableName = createTableMatch[1];
+      if (allowedTables.size > 0 && !allowedTables.has(tableName)) {
+        throw new Error(`FORWARD_SAFE_SQL_REJECTED: unexpected table "${tableName}"`);
+      }
+      continue;
+    }
+    const createIndexMatch = /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?"?[A-Za-z0-9_]+"?\s+ON\s+"?([A-Za-z0-9_]+)"?\b/i.exec(normalized);
+    if (createIndexMatch) {
+      const tableName = createIndexMatch[1];
+      if (allowedTables.size > 0 && !allowedTables.has(tableName)) {
+        throw new Error(`FORWARD_SAFE_SQL_REJECTED: index targets unexpected table "${tableName}"`);
+      }
+      continue;
+    }
+    throw new Error(`FORWARD_SAFE_SQL_REJECTED: unsupported statement (${normalized.slice(0, 80)})`);
+  }
+
+  return { ok: true, statementCount: statements.length };
+}
+
+export function verifyMigrationCompatibility({
+  baselineInfo,
+  appliedMigrations,
+  allowedForwardSafeMigrations,
+  repoRoot = process.cwd(),
+} = {}) {
   if (!baselineInfo || !Array.isArray(baselineInfo.migrations) || baselineInfo.migrations.length === 0) {
     throw new Error('INVALID_BASELINE_INFO: baselineInfo.migrations is required');
   }
@@ -756,6 +861,11 @@ export function verifyMigrationCompatibility({ baselineInfo, appliedMigrations }
   });
   const pinnedMap = new Map(verifiedMigrations.map((mig) => [mig.name, mig]));
   const seenAppliedNames = new Set();
+  const forwardSafeMap =
+    allowedForwardSafeMigrations && typeof allowedForwardSafeMigrations === 'object'
+      ? allowedForwardSafeMigrations
+      : null;
+  let forwardSafeAppliedCount = 0;
 
   for (const applied of appliedMigrations) {
     const name = applied?.name ?? applied?.migration_name;
@@ -769,13 +879,51 @@ export function verifyMigrationCompatibility({ baselineInfo, appliedMigrations }
     seenAppliedNames.add(name);
     const pinned = pinnedMap.get(name);
     if (!pinned) {
-      throw new Error(`INCOMPATIBLE_MIGRATION_ABSENT: ${name} is not in pinned baseline A`);
+      const forwardSafe = forwardSafeMap && Object.hasOwn(forwardSafeMap, name) ? forwardSafeMap[name] : null;
+      if (!forwardSafe) {
+        throw new Error(`INCOMPATIBLE_MIGRATION_ABSENT: ${name} is not in pinned baseline A`);
+      }
+      if (typeof sha256 !== 'string' || sha256 !== forwardSafe.sha256) {
+        throw new Error(
+          `INCOMPATIBLE_MIGRATION_CHECKSUM: ${name} expected ${forwardSafe.sha256}, got ${String(sha256)}`
+        );
+      }
+      const diskPath = ensureContainedPath(repoRoot, forwardSafe.path, 'forwardSafe.path');
+      if (!fs.existsSync(diskPath)) {
+        throw new Error(`MISSING_FORWARD_SAFE_MIGRATION: ${forwardSafe.path}`);
+      }
+      const sqlBytes = fs.readFileSync(diskPath);
+      const diskSha256 = crypto.createHash('sha256').update(sqlBytes).digest('hex');
+      if (diskSha256 !== forwardSafe.sha256) {
+        throw new Error(
+          `FORWARD_SAFE_MIGRATION_TAMPERED: ${forwardSafe.path} expected ${forwardSafe.sha256}, got ${diskSha256}`
+        );
+      }
+      const diskBlobSha = computeGitBlobSha1(sqlBytes);
+      if (diskBlobSha !== forwardSafe.gitBlobSha) {
+        throw new Error(
+          `FORWARD_SAFE_MIGRATION_BLOB_MISMATCH: ${forwardSafe.path} expected ${forwardSafe.gitBlobSha}, got ${diskBlobSha}`
+        );
+      }
+      verifyAdditiveForwardSafeSql(sqlBytes.toString('utf8'), forwardSafe);
+      forwardSafeAppliedCount += 1;
+      continue;
     }
     if (typeof sha256 !== 'string' || sha256 !== pinned.sha256) {
       throw new Error(
         `INCOMPATIBLE_MIGRATION_CHECKSUM: ${name} expected ${pinned.sha256}, got ${String(sha256)}`
       );
     }
+  }
+
+  if (forwardSafeMap) {
+    return {
+      ok: true,
+      checkedCount: appliedMigrations.length,
+      baselineMigrationCount: pinnedMap.size,
+      forwardSafeAppliedCount,
+      allMatched: forwardSafeAppliedCount === 0,
+    };
   }
 
   return {

@@ -8,6 +8,7 @@ import {
   formatTimeOrUnspecified,
   formatUtcDateToIsoDate,
 } from '@/lib/cairo-date';
+import { isBackupWriteGateActive, isBackupWriteGateActiveInTx } from '@/modules/operations/backup-gate';
 import {
   listEnabledRulesForEventType,
   reminderEventTypeFromSourceType,
@@ -127,6 +128,9 @@ async function claimOrRetireNextReminderJob(
   const leaseUntil = new Date(now.getTime() + leaseDurationMs);
 
   return prisma.$transaction(async (tx) => {
+    if (await isBackupWriteGateActiveInTx(tx, { now })) {
+      return { kind: 'empty' as const };
+    }
     const candidates = await tx.$queryRaw<
       Array<{
         id: string;
@@ -1071,6 +1075,26 @@ export async function runReminderWorkerTick(
     return {
       workerId,
       restoreMode: true,
+      claimedCount: 0,
+      deliveredCount: 0,
+      cancelledCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      terminalFailedCount: 0,
+      processedJobIds: [],
+      deliveredIds: [],
+    };
+  }
+
+  if (await isBackupWriteGateActive(prisma, getNow())) {
+    await upsertHeartbeat(prisma, {
+      workerId,
+      lastPollAt: getNow(),
+      restoreMode: false,
+    });
+    return {
+      workerId,
+      restoreMode: false,
       claimedCount: 0,
       deliveredCount: 0,
       cancelledCount: 0,

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { isMaintenanceWriteBlockedError } from './backup-gate';
 import { getTrustedOrigins, isTrustedHostHeader } from '@/lib/auth';
 import {
   IdempotencyConcurrentConflictError,
@@ -86,6 +87,12 @@ export async function requireImportActor(request: Request): Promise<Actor> {
 }
 
 export function importHttpErrorResponse(error: unknown): NextResponse {
+  if (isMaintenanceWriteBlockedError(error)) {
+    return NextResponse.json(
+      { success: false, code: error.code, error: error.message },
+      { status: 503, headers: IMPORT_NO_STORE_HEADERS }
+    );
+  }
   if (error instanceof AuthenticationError) {
     return NextResponse.json(
       { success: false, code: error.code, error: error.message },

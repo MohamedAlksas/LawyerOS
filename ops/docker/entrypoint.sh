@@ -51,6 +51,31 @@ load_optional_secret() {
   fi
 }
 
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+GUARD_PATH="${SCRIPT_DIR}/restore-mode-guard.sh"
+if [ ! -e "${GUARD_PATH}" ] && [ ! -L "${GUARD_PATH}" ]; then
+  GUARD_PATH="/app/ops/docker/restore-mode-guard.sh"
+fi
+if [ -L "${GUARD_PATH}" ] || [ ! -f "${GUARD_PATH}" ] || [ ! -r "${GUARD_PATH}" ]; then
+  printf '%s\n' "UNREADABLE_RESTORE_MODE_GUARD: ${GUARD_PATH} must be a readable regular non-symlink file" >&2
+  exit 1
+fi
+. "${GUARD_PATH}"
+
+case "${LAWOFFICE_SERVICE_ROLE:-}" in
+  app|worker)
+    resolve_lawoffice_restore_mode
+    ;;
+  *)
+    if [ "${LAWOFFICE_RESTORE_MODE_FILE+set}" = "set" ] \
+      || [ "${LAWOFFICE_RESTORE_MODE_SECONDARY_FILE+set}" = "set" ] \
+      || { [ "${LAWOFFICE_SHELL_RESTORE_MODE+set}" = "set" ] && [ "${LAWOFFICE_SHELL_RESTORE_MODE}" != "__UNSET__" ]; } \
+      || [ "${RESTORE_MODE+set}" = "set" ]; then
+      resolve_lawoffice_restore_mode
+    fi
+    ;;
+esac
+
 case "${LAWOFFICE_SERVICE_ROLE:-}" in
   migrate)
     require_secret "DATABASE_URL" "database_url"

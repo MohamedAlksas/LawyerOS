@@ -1,0 +1,17 @@
+{
+  "sourceCommit": "c6a7495b24daa9fc3313b0e49abcfca275d15239",
+  "migrationCount": 52,
+  "latestMigrationName": "20261221010000_t19_restore_drill_evidence",
+  "excludedLaterMigration": "20261222000000_t19_restore_stage_metrics",
+  "gitObjectIds": {
+    "ops/scripts/run-backup.mjs": "6aca867c6aef18afb10a29692adb754e37116bdd",
+    "ops/scripts/backup-lib.mjs": "ab5b78120ec51ea82db7ffce9365dd401b3a2d73",
+    "prisma/migrations": "9eeda6f52ad42f063226dd2598a425073eb953e5",
+    "prisma/schema.prisma": "77b0d0c1bbc65994bdcad0bb199aa425e45f8537"
+  },
+  "fixtureFiles": {
+    "run-backup.mjs": "6aca867c6aef18afb10a29692adb754e37116bdd",
+    "backup-lib.mjs": "ab5b78120ec51ea82db7ffce9365dd401b3a2d73",
+    "schema.prisma": "77b0d0c1bbc65994bdcad0bb199aa425e45f8537"
+  }
+}

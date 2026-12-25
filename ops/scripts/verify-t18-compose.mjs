@@ -11,6 +11,7 @@ import {
 } from './first-boot-helpers.mjs';
 import {
   DEFAULT_BASELINE_MANIFEST,
+  REVIEWED_FORWARD_SAFE_MIGRATIONS,
   resolveAndMaterializeBaseline,
   verifyMigrationCompatibility,
 } from './release-baseline.mjs';
@@ -1262,6 +1263,8 @@ async function main() {
     const migrationCompatibility = verifyMigrationCompatibility({
       baselineInfo,
       appliedMigrations,
+      allowedForwardSafeMigrations: REVIEWED_FORWARD_SAFE_MIGRATIONS,
+      repoRoot: REPO_ROOT,
     });
 
     let absentMigThrew = false;

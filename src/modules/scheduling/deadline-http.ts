@@ -1,4 +1,5 @@
 ﻿import { NextResponse } from 'next/server';
+import { isMaintenanceWriteBlockedError } from '@/modules/operations/backup-gate';
 import { getTrustedOrigins, isTrustedHostHeader } from '@/lib/auth';
 import { requireActor } from '@/modules/identity/require-actor';
 import type { Actor } from '@/modules/identity/types';
@@ -48,6 +49,12 @@ export function statusFromErrorCode(code: string | undefined): number {
 }
 
 export function schedulingHttpErrorResponse(error: unknown, mapper: (err: unknown) => ActionResult<never> = hearingError) {
+  if (isMaintenanceWriteBlockedError(error)) {
+    return NextResponse.json(
+      { success: false, code: error.code, error: error.message },
+      { status: 503, headers: PRIVATE_NO_STORE_HEADERS }
+    );
+  }
   if (error instanceof PayloadTooLargeError) {
     return NextResponse.json(
       { success: false, code: 'PAYLOAD_TOO_LARGE', error: error.message },

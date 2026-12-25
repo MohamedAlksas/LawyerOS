@@ -1,0 +1,287 @@
+# Isolated Docker Compose overlay for LawOffice OS T19 coordinated backup & restic operations.
+# Keep ops/docker-compose.prod.yml clean and unchanged for T18 verification.
+# Usage example (operator host only; never commits secrets):
+#   docker compose -f ops/docker-compose.prod.yml -f ops/docker-compose.backup.yml --profile backup run --rm restic-check
+
+services:
+  pg-tools:
+    image: public.ecr.aws/docker/library/postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c
+    profiles: ["backup"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - lawoffice_internal
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB:-lawoffice_prod}
+      PGUSER: ${BACKUP_DB_USER:-lawoffice_owner}
+      LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}
+      LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env
+      LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: /run/lawoffice/env-restore-mode.env
+      TZ: UTC
+    volumes:
+      - ${BACKUP_STAGE_DIR:-./backup-stage}:/stage
+      - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro
+      - ${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/env-restore-mode.env:ro
+      - ./docker/restore-mode-guard.sh:/run/lawoffice/restore-mode-guard.sh:ro
+    secrets:
+      - postgres_password
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ -L /run/lawoffice/restore-mode-guard.sh ] || [ ! -f /run/lawoffice/restore-mode-guard.sh ] || [ ! -r /run/lawoffice/restore-mode-guard.sh ]; then
+          printf '%s\n' 'UNREADABLE_RESTORE_MODE_GUARD: /run/lawoffice/restore-mode-guard.sh must be a readable regular non-symlink file' >&2
+          exit 1
+        fi
+        . /run/lawoffice/restore-mode-guard.sh
+        resolve_lawoffice_restore_mode --require-file --block-if-active "RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is enabled"
+        PGPASSWORD="$$(cat /run/secrets/postgres_password)"
+        export PGPASSWORD
+        exec pg_dump -Fc --no-owner --no-privileges -f /stage/db.dump
+
+  restic-backup:
+    image: docker.io/restic/restic:0.17.3@sha256:8f5a62b422a2cb1277ea0dd6e826fe1acf649e5b9f02d60e5268d5fd1976255a
+    profiles: ["backup"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - lawoffice_egress
+    environment:
+      HOME: /tmp
+      RESTIC_CACHE_DIR: /tmp/restic-cache
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-}
+      RESTIC_PASSWORD_FILE: /run/secrets/restic_password
+      AWS_ACCESS_KEY_ID: ${R2_WRITE_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${R2_WRITE_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: auto
+      LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}
+      LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env
+      LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: /run/lawoffice/env-restore-mode.env
+      BACKUP_OFFICE_ID: ${BACKUP_OFFICE_ID:-}
+      BACKUP_ENV: ${BACKUP_ENV:-}
+      BACKUP_SET_NAME: ${BACKUP_SET_NAME:-}
+      BACKUP_HOST_ID: ${BACKUP_HOST_ID:-}
+      BACKUP_SET_ID: ${BACKUP_SET_ID:-}
+    volumes:
+      - ${BACKUP_STAGE_DIR:-./backup-stage}:/backup-bundle:ro
+      - ${DOCUMENTS_STORAGE_DIR:-./storage}:/storage:ro
+      - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro
+      - ${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/env-restore-mode.env:ro
+      - ./docker/restore-mode-guard.sh:/run/lawoffice/restore-mode-guard.sh:ro
+    secrets:
+      - restic_password
+    entrypoint:
+      - "/bin/sh"
+      - "-ec"
+      - |
+        if [ -L /run/lawoffice/restore-mode-guard.sh ] || [ ! -f /run/lawoffice/restore-mode-guard.sh ] || [ ! -r /run/lawoffice/restore-mode-guard.sh ]; then
+          printf '%s\n' 'UNREADABLE_RESTORE_MODE_GUARD: /run/lawoffice/restore-mode-guard.sh must be a readable regular non-symlink file' >&2
+          exit 1
+        fi
+        . /run/lawoffice/restore-mode-guard.sh
+        resolve_lawoffice_restore_mode --require-file --block-if-active "RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is enabled"
+        exec restic "$$@"
+      - "--"
+    command: ["snapshots"]
+
+  restic-check:
+    image: docker.io/restic/restic:0.17.3@sha256:8f5a62b422a2cb1277ea0dd6e826fe1acf649e5b9f02d60e5268d5fd1976255a
+    profiles: ["backup"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - lawoffice_egress
+    environment:
+      HOME: /tmp
+      RESTIC_CACHE_DIR: /tmp/restic-cache
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-}
+      RESTIC_PASSWORD_FILE: /run/secrets/restic_password
+      AWS_ACCESS_KEY_ID: ${R2_READ_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${R2_READ_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: auto
+    secrets:
+      - restic_password
+    command: ["check", "--read-data"]
+
+  restic-prune:
+    image: docker.io/restic/restic:0.17.3@sha256:8f5a62b422a2cb1277ea0dd6e826fe1acf649e5b9f02d60e5268d5fd1976255a
+    profiles: ["backup-prune"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - lawoffice_egress
+    environment:
+      HOME: /tmp
+      RESTIC_CACHE_DIR: /tmp/restic-cache
+      RESTIC_REPOSITORY: ${RESTIC_PRUNE_REPOSITORY:-${RESTIC_REPOSITORY:-}}
+      RESTIC_PASSWORD_FILE: /run/secrets/restic_password
+      AWS_ACCESS_KEY_ID: ${R2_PRUNE_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${R2_PRUNE_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: auto
+      LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}
+      LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env
+      LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: /run/lawoffice/env-restore-mode.env
+      RETENTION_DRY_RUN: ${RETENTION_DRY_RUN-__UNSET__}
+      KEEP_DAILY: ${KEEP_DAILY:-14}
+      KEEP_WEEKLY: ${KEEP_WEEKLY:-8}
+      KEEP_MONTHLY: ${KEEP_MONTHLY:-12}
+      BACKUP_OFFICE_ID: ${BACKUP_OFFICE_ID:-}
+      BACKUP_ENV: ${BACKUP_ENV:-}
+      BACKUP_SET_NAME: ${BACKUP_SET_NAME:-}
+      BACKUP_HOST_ID: ${BACKUP_HOST_ID:-}
+      BACKUP_SET_ID: ${BACKUP_SET_ID:-}
+    volumes:
+      - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro
+      - ${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/env-restore-mode.env:ro
+      - ./docker/restore-mode-guard.sh:/run/lawoffice/restore-mode-guard.sh:ro
+    secrets:
+      - restic_password
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        nl="$$(printf '\nX')"
+        nl="$${nl%X}"
+        cr="$$(printf '\r')"
+        if [ -L /run/lawoffice/restore-mode-guard.sh ] || [ ! -f /run/lawoffice/restore-mode-guard.sh ] || [ ! -r /run/lawoffice/restore-mode-guard.sh ]; then
+          printf '%s\n' 'UNREADABLE_RESTORE_MODE_GUARD: /run/lawoffice/restore-mode-guard.sh must be a readable regular non-symlink file' >&2
+          exit 1
+        fi
+        . /run/lawoffice/restore-mode-guard.sh
+        resolve_lawoffice_restore_mode --require-file --block-if-active "RESTORE_MODE_ACTIVE: retention/prune is blocked while RESTORE_MODE is enabled"
+        reject_multiline() {
+          case "$$2" in
+            *"$$nl"*|*"$$cr"*)
+              printf '%s\n' "INVALID_$$1: multiline value is not permitted" >&2
+              exit 1
+              ;;
+          esac
+        }
+        reject_multiline KEEP_DAILY "$${KEEP_DAILY:-}"
+        reject_multiline KEEP_WEEKLY "$${KEEP_WEEKLY:-}"
+        reject_multiline KEEP_MONTHLY "$${KEEP_MONTHLY:-}"
+        reject_multiline BACKUP_OFFICE_ID "$${BACKUP_OFFICE_ID:-}"
+        reject_multiline BACKUP_ENV "$${BACKUP_ENV:-}"
+        reject_multiline BACKUP_SET_NAME "$${BACKUP_SET_NAME:-}"
+        reject_multiline BACKUP_SET_ID "$${BACKUP_SET_ID:-}"
+        reject_multiline BACKUP_HOST_ID "$${BACKUP_HOST_ID:-}"
+        trim() {
+          printf '%s' "$$1" | sed 's/^[[:blank:]]*//;s/[[:blank:]]*$$//'
+        }
+        dry_raw="$${RETENTION_DRY_RUN-__UNSET__}"
+        if [ "$$dry_raw" = "__UNSET__" ]; then
+          MODE_FLAG="--prune"
+        else
+          reject_multiline RETENTION_DRY_RUN "$$dry_raw"
+          norm_dry="$$(trim "$$dry_raw" | tr '[:upper:]' '[:lower:]')"
+          case "$$norm_dry" in
+            true|1|yes) MODE_FLAG="--dry-run" ;;
+            false|0|no|off) MODE_FLAG="--prune" ;;
+            *)
+              printf '%s\n' 'INVALID_RETENTION_DRY_RUN: unrecognized boolean value' >&2
+              exit 1
+              ;;
+          esac
+        fi
+        KEEP_DAILY_VAL="$$(trim "$${KEEP_DAILY:-14}")"
+        KEEP_WEEKLY_VAL="$$(trim "$${KEEP_WEEKLY:-8}")"
+        KEEP_MONTHLY_VAL="$$(trim "$${KEEP_MONTHLY:-12}")"
+        [ -n "$$KEEP_DAILY_VAL" ] || KEEP_DAILY_VAL="14"
+        [ -n "$$KEEP_WEEKLY_VAL" ] || KEEP_WEEKLY_VAL="8"
+        [ -n "$$KEEP_MONTHLY_VAL" ] || KEEP_MONTHLY_VAL="12"
+        printf '%s' "$$KEEP_DAILY_VAL" | grep -Eq '^[0-9]+$$' || { printf '%s\n' "INVALID_KEEP_DAILY: $$KEEP_DAILY_VAL" >&2; exit 1; }
+        printf '%s' "$$KEEP_WEEKLY_VAL" | grep -Eq '^[0-9]+$$' || { printf '%s\n' "INVALID_KEEP_WEEKLY: $$KEEP_WEEKLY_VAL" >&2; exit 1; }
+        printf '%s' "$$KEEP_MONTHLY_VAL" | grep -Eq '^[0-9]+$$' || { printf '%s\n' "INVALID_KEEP_MONTHLY: $$KEEP_MONTHLY_VAL" >&2; exit 1; }
+        COMPONENT_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$$'
+        SET_ID_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,47}:[A-Za-z0-9][A-Za-z0-9._-]{0,47}:[A-Za-z0-9][A-Za-z0-9._-]{0,47}$$'
+        HOST_ID_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$$'
+        OFFICE_RAW="$$(trim "$${BACKUP_OFFICE_ID:-}")"
+        ENV_RAW="$$(trim "$${BACKUP_ENV:-}")"
+        SET_NAME_RAW="$$(trim "$${BACKUP_SET_NAME:-}")"
+        SET_ID_RAW="$$(trim "$${BACKUP_SET_ID:-}")"
+        HOST_ID_RAW="$$(trim "$${BACKUP_HOST_ID:-}")"
+        if [ -n "$$OFFICE_RAW" ]; then
+          printf '%s' "$$OFFICE_RAW" | grep -Eq "$$COMPONENT_RE" || { printf '%s\n' "INVALID_BACKUP_OFFICE_ID: $$OFFICE_RAW" >&2; exit 1; }
+        fi
+        if [ -n "$$ENV_RAW" ]; then
+          printf '%s' "$$ENV_RAW" | grep -Eq "$$COMPONENT_RE" || { printf '%s\n' "INVALID_BACKUP_ENV: $$ENV_RAW" >&2; exit 1; }
+        fi
+        if [ -n "$$SET_NAME_RAW" ]; then
+          printf '%s' "$$SET_NAME_RAW" | grep -Eq "$$COMPONENT_RE" || { printf '%s\n' "INVALID_BACKUP_SET_NAME: $$SET_NAME_RAW" >&2; exit 1; }
+        fi
+        if [ -n "$$SET_ID_RAW" ]; then
+          printf '%s' "$$SET_ID_RAW" | grep -Eq "$$SET_ID_RE" || { printf '%s\n' "INVALID_BACKUP_SET_ID: $$SET_ID_RAW" >&2; exit 1; }
+          old_ifs="$$IFS"
+          IFS=:
+          set -- $$SET_ID_RAW
+          IFS="$$old_ifs"
+          SET_OFFICE="$$1"
+          SET_ENV="$$2"
+          SET_NAME="$$3"
+          if [ -n "$$OFFICE_RAW" ] && [ "$$OFFICE_RAW" != "$$SET_OFFICE" ]; then
+            printf '%s\n' "CONFLICTING_BACKUP_SET_IDENTITY: BACKUP_OFFICE_ID disagrees with BACKUP_SET_ID" >&2
+            exit 1
+          fi
+          if [ -n "$$ENV_RAW" ] && [ "$$ENV_RAW" != "$$SET_ENV" ]; then
+            printf '%s\n' "CONFLICTING_BACKUP_SET_IDENTITY: BACKUP_ENV disagrees with BACKUP_SET_ID" >&2
+            exit 1
+          fi
+          if [ -n "$$SET_NAME_RAW" ] && [ "$$SET_NAME_RAW" != "$$SET_NAME" ]; then
+            printf '%s\n' "CONFLICTING_BACKUP_SET_IDENTITY: BACKUP_SET_NAME disagrees with BACKUP_SET_ID" >&2
+            exit 1
+          fi
+          RESOLVED_OFFICE="$$SET_OFFICE"
+          RESOLVED_ENV="$$SET_ENV"
+          RESOLVED_SET_ID="$$SET_ID_RAW"
+        else
+          RESOLVED_OFFICE="$${OFFICE_RAW:-lawoffice-default}"
+          RESOLVED_ENV="$${ENV_RAW:-prod}"
+          RESOLVED_SET_NAME="$${SET_NAME_RAW:-primary}"
+          printf '%s' "$$RESOLVED_OFFICE" | grep -Eq "$$COMPONENT_RE" || { printf '%s\n' "INVALID_BACKUP_OFFICE_ID: $$RESOLVED_OFFICE" >&2; exit 1; }
+          printf '%s' "$$RESOLVED_ENV" | grep -Eq "$$COMPONENT_RE" || { printf '%s\n' "INVALID_BACKUP_ENV: $$RESOLVED_ENV" >&2; exit 1; }
+          printf '%s' "$$RESOLVED_SET_NAME" | grep -Eq "$$COMPONENT_RE" || { printf '%s\n' "INVALID_BACKUP_SET_NAME: $$RESOLVED_SET_NAME" >&2; exit 1; }
+          RESOLVED_SET_ID="$${RESOLVED_OFFICE}:$${RESOLVED_ENV}:$${RESOLVED_SET_NAME}"
+        fi
+        office_lc="$$(printf '%s' "$$RESOLVED_OFFICE" | tr '[:upper:]' '[:lower:]')"
+        case "$$office_lc" in
+          lawoffice-*) DEFAULT_HOST_ID="$${RESOLVED_OFFICE}-$${RESOLVED_ENV}" ;;
+          *) DEFAULT_HOST_ID="lawoffice-$${RESOLVED_OFFICE}-$${RESOLVED_ENV}" ;;
+        esac
+        RESOLVED_HOST_ID="$${HOST_ID_RAW:-$$DEFAULT_HOST_ID}"
+        printf '%s' "$$RESOLVED_HOST_ID" | grep -Eq "$$HOST_ID_RE" || { printf '%s\n' "INVALID_BACKUP_HOST_ID: $$RESOLVED_HOST_ID" >&2; exit 1; }
+        exec restic forget \
+          --host "$$RESOLVED_HOST_ID" \
+          --tag "backup-set:$$RESOLVED_SET_ID" \
+          --group-by host \
+          --keep-daily "$$KEEP_DAILY_VAL" \
+          --keep-weekly "$$KEEP_WEEKLY_VAL" \
+          --keep-monthly "$$KEEP_MONTHLY_VAL" \
+          "$$MODE_FLAG"
+
+secrets:
+  restic_password:
+    file: ${LAWOFFICE_SECRETS_DIR:-/etc/lawoffice/secrets}/restic_password.txt

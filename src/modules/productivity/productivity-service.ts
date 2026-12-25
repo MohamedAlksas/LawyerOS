@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getPrismaClient } from '@/lib/auth';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
+import { assertWritesAllowed, assertWritesAllowedInTx } from '@/modules/operations/backup-gate';
 import { recordAuditEvent } from '@/lib/audit';
 import {
   cancelSourceReminderJobs,
@@ -478,6 +479,7 @@ async function taskCommand<T>(
   const params = { actorId: actor.id, commandType, key, payload };
   const execute = () =>
     prisma.$transaction(async (tx) => {
+      await assertWritesAllowedInTx(tx);
       const claim = await claimIdempotencyKey(tx, params);
       if (claim.isReplay && claim.resultId) {
         return replay(tx, claim.resultPayload as TaskAcknowledgment);
@@ -512,6 +514,7 @@ export async function createTask(
   opts?: ProductivityServiceOptions
 ): Promise<TaskItemDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(undefined);
 
   const input = parseOrThrow(createTaskSchema, rawInput, 'بيانات المهمة غير صالحة.');
   const dueDateStr = input.dueDate ? input.dueDate.trim() : null;
@@ -695,6 +698,7 @@ export async function updateTask(
   opts?: ProductivityServiceOptions
 ): Promise<TaskItemDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(undefined);
 
   const input = parseOrThrow(updateTaskSchema, rawInput, 'بيانات تحديث المهمة غير صالحة.');
   const now = opts?.now ?? new Date();
@@ -832,6 +836,7 @@ export async function completeTask(
   opts?: ProductivityServiceOptions
 ): Promise<TaskItemDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(undefined);
 
   const input = parseOrThrow(completeTaskSchema, rawInput, 'بيانات إتمام المهمة غير صالحة.');
   const now = opts?.now ?? new Date();
@@ -909,6 +914,7 @@ export async function cancelTask(
   opts?: ProductivityServiceOptions
 ): Promise<TaskItemDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(undefined);
 
   const input = parseOrThrow(cancelTaskSchema, rawInput, 'بيانات إلغاء المهمة غير صالحة.');
   const reason = input.reason?.trim() || null;

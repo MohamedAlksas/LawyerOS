@@ -17,7 +17,9 @@ ops/secrets
 ops/env
 ops/cloudflare
 ops/runbooks
-ops/scripts
+ops/scripts/*
+!ops/scripts/backup-lib.mjs
+!ops/scripts/write-build-release-identity.mjs
 ops/postgres
 ops/docker-compose*.yml
 ops/release-baselines

@@ -7,6 +7,7 @@
 *.yml text eol=lf
 *.ps1 text eol=lf
 *.sh text eol=lf
+ops/docker/*.sh text eol=lf
 *.baseline text eol=lf
 .githooks/pre-push text eol=lf
 *.zip binary
@@ -15,3 +16,5 @@
 *.jpg binary
 *.jpeg binary
 *.pdf binary
+tests/fixtures/t19-r1-c6a7495/** text eol=lf
+prisma/migrations/**/*.sql text eol=lf

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getPrismaClient } from '@/lib/auth';
 import { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
+import { assertWritesAllowed, assertWritesAllowedInTx } from '@/modules/operations/backup-gate';
 import { DOCUMENT_TYPE_LABELS_AR } from '@/modules/documents/document-types';
 import { recordAuditEvent } from '@/lib/audit';
 import { MAX_SEARCH_PAGE } from '@/lib/search-params';
@@ -125,7 +126,11 @@ async function runMatterCommand<T>(
     return executeTx(txOverride);
   }
   return runWithIdempotencyRetry(
-    () => prisma.$transaction(executeTx),
+    () =>
+      prisma.$transaction(async (tx) => {
+        await assertWritesAllowedInTx(tx);
+        return executeTx(tx);
+      }),
     async () => {
       const resolved = await resolveConcurrentIdempotency(prisma, params);
       if (!resolved) return { resolved: false };
@@ -725,6 +730,7 @@ export async function openMatter(
   options: ServiceExecutionOptions = {}
 ): Promise<OpenMatterResult> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
 
   let input: OpenMatterInput;
   try {
@@ -927,6 +933,7 @@ export async function updateMatter(
   options: ServiceExecutionOptions = {}
 ): Promise<UpdateMatterResult> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
 
   let input: UpdateMatterInput;
   try {
@@ -1170,6 +1177,7 @@ export async function linkMatterParty(
   options: ServiceExecutionOptions = {}
 ): Promise<MatterPartySummaryDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
 
   let input: LinkMatterPartyInput;
   try {
@@ -1389,6 +1397,7 @@ export async function updateMatterParty(
   options: ServiceExecutionOptions = {}
 ): Promise<MatterPartySummaryDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
 
   let input: UpdateMatterPartyInput;
   try {
@@ -1659,6 +1668,7 @@ export async function unlinkMatterParty(
   options: ServiceExecutionOptions = {}
 ): Promise<void> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
 
   let input: UnlinkMatterPartyInput;
   try {
@@ -1874,6 +1884,7 @@ export async function addProceeding(
   options: ServiceExecutionOptions = {}
 ): Promise<ProceedingSummaryDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
 
   let input: AddProceedingInput;
   try {
@@ -2120,6 +2131,7 @@ export async function updateProceeding(
   options: ServiceExecutionOptions = {}
 ): Promise<ProceedingSummaryDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
 
   let input: UpdateProceedingInput;
   try {
@@ -2513,6 +2525,7 @@ export async function linkProceedingParty(
   options: ServiceExecutionOptions = {}
 ): Promise<ProceedingPartySummaryDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
 
   let input: LinkProceedingPartyInput;
   try {
@@ -2711,6 +2724,7 @@ export async function unlinkProceedingParty(
   options: ServiceExecutionOptions = {}
 ): Promise<void> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
 
   let input: UnlinkProceedingPartyInput;
   try {
@@ -2842,6 +2856,7 @@ export async function linkMatterAuthorization(
   options: ServiceExecutionOptions = {}
 ): Promise<MatterAuthorizationSummaryDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
 
   let input: LinkMatterAuthorizationInput;
   try {
@@ -3025,6 +3040,7 @@ export async function unlinkMatterAuthorization(
   options: ServiceExecutionOptions = {}
 ): Promise<void> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
 
   let input: UnlinkMatterAuthorizationInput;
   try {
@@ -3681,6 +3697,7 @@ export async function archiveMatter(
   options: ServiceExecutionOptions = {}
 ): Promise<LifecycleCommandResult> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
 
   let input: ArchiveMatterInput;
   try {
@@ -3875,6 +3892,7 @@ export async function reopenMatter(
   options: ServiceExecutionOptions = {}
 ): Promise<LifecycleCommandResult> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
 
   let input: ReopenMatterInput;
   try {
@@ -4099,6 +4117,7 @@ export async function archiveProceeding(
   options: ServiceExecutionOptions = {}
 ): Promise<LifecycleCommandResult> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
 
   let input: ArchiveProceedingInput;
   try {
@@ -4318,6 +4337,7 @@ export async function reopenProceeding(
   options: ServiceExecutionOptions = {}
 ): Promise<LifecycleCommandResult> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
 
   let input: ReopenProceedingInput;
   try {

@@ -118,3 +118,9 @@
   2. Retain at least the active prior baseline archive under `ops/release-baselines/` and independently verify the generated `archiveSha256`, `archiveSizeBytes`, `commitTreeHash`, `canonicalTreeHash`, `fileCount`, and `migrationCount` from the JSON summary and `manifest.json`.
   3. Update `REVIEWED_BASELINE_PINS` and `DEFAULT_BASELINE_MANIFEST` in `ops/scripts/release-baseline.mjs`, and update `PRIOR_RELEASE_BASELINE` in `.github/workflows/ci.yml` in the same reviewed PR.
   4. Verify both `release-verify-amd64` and `release-verify-arm64` CI jobs pass against the rotated baseline before merging.
+
+## 6. Coordinated Backup & Recovery Cross-Reference (T19)
+
+For coordinated `pg_dump` + immutable-file manifest + `BackupFilePin` + client-side encrypted `restic` backups, separate encrypted key escrow, interrupted-run reconciliation, retention (`14d / 8w / 12m`), and timed clean-destination recovery in `RESTORE_MODE`, see [backup-and-recovery.md](backup-and-recovery.md).
+- Operational backup Compose overlay: `ops/docker-compose.backup.yml` (keeps `ops/docker-compose.prod.yml` unchanged).
+- Forward-safe T19 additive migration (`20261221000000_t19_backup_runs_and_gate`) is pinned under `REVIEWED_FORWARD_SAFE_MIGRATIONS` in `ops/scripts/release-baseline.mjs`; `REVIEWED_BASELINE_PINS['t18-r1-6aa090e']` and `verifyMigrationCompatibility` default behavior remain unchanged.

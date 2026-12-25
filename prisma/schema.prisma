@@ -1654,3 +1654,148 @@ model ImportSourceLink {
   @@index([importRowId])
   @@map("import_source_link")
 }
+
+enum BackupRunStatus {
+  RUNNING
+  DRAINING
+  SNAPSHOTTING
+  PINNED
+  UPLOADING
+  VERIFYING
+  SUCCEEDED
+  FAILED
+  ABANDONED
+  RECONCILED
+}
+
+enum BackupRepositoryTarget {
+  R2
+  USB
+  LOCAL
+}
+
+enum RestoreDrillStatus {
+  STARTED
+  VERIFIED
+  FAILED
+  REJECTED
+}
+
+model BackupRun {
+  id                   String                 @id @default(uuid()) @map("id")
+  backupId             String                 @unique @map("backup_id")
+  status               BackupRunStatus        @default(RUNNING) @map("status")
+  ownerToken           String                 @map("owner_token")
+  startedAt            DateTime               @default(now()) @db.Timestamptz(3) @map("started_at")
+  writeGateOpenedAt    DateTime?              @db.Timestamptz(3) @map("write_gate_opened_at")
+  writeGateClosedAt    DateTime?              @db.Timestamptz(3) @map("write_gate_closed_at")
+  measuredDowntimeMs   Int?                   @map("measured_downtime_ms")
+  snapshotConsistentAt DateTime?              @db.Timestamptz(3) @map("snapshot_consistent_at")
+  completedAt          DateTime?              @db.Timestamptz(3) @map("completed_at")
+  appReleaseVersion    String?                @map("app_release_version")
+  gitRevision          String?                @map("git_revision")
+  schemaMigrationCount Int?                   @map("schema_migration_count")
+  latestMigrationName  String?                @map("latest_migration_name")
+  repositoryTarget     BackupRepositoryTarget @default(LOCAL) @map("repository_target")
+  dumpObjectKey        String?                @map("dump_object_key")
+  dumpSizeBytes        BigInt?                @map("dump_size_bytes")
+  dumpSha256           String?                @map("dump_sha256")
+  manifestObjectKey    String?                @map("manifest_object_key")
+  manifestSizeBytes    BigInt?                @map("manifest_size_bytes")
+  manifestSha256       String?                @map("manifest_sha256")
+  documentVersionCount Int                    @default(0) @map("document_version_count")
+  pinnedFileCount      Int                    @default(0) @map("pinned_file_count")
+  pinnedTotalBytes     BigInt                 @default(0) @map("pinned_total_bytes")
+  resticSnapshotId     String?                @map("restic_snapshot_id")
+  requiredKeyIds       String[]               @default([]) @map("required_key_ids")
+  verifiedAt           DateTime?              @db.Timestamptz(3) @map("verified_at")
+  verifiedReadData     Boolean                @default(false) @map("verified_read_data")
+  pinsReleasedAt       DateTime?              @db.Timestamptz(3) @map("pins_released_at")
+  reconciledAt         DateTime?              @db.Timestamptz(3) @map("reconciled_at")
+  reconciliationNote   String?                @map("reconciliation_note")
+  errorCode            String?                @map("error_code")
+  createdAt            DateTime               @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt            DateTime               @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  @@index([status, startedAt(sort: Desc)])
+  @@index([completedAt(sort: Desc)])
+  @@index([verifiedAt(sort: Desc)])
+  @@map("backup_run")
+}
+
+model SystemMaintenanceGate {
+  id            String    @id @default("backup-write-gate") @map("id")
+  active        Boolean   @default(false) @map("active")
+  reasonCode    String?   @map("reason_code")
+  ownerBackupId String?   @map("owner_backup_id")
+  ownerToken    String?   @map("owner_token")
+  lockedAt      DateTime? @db.Timestamptz(3) @map("locked_at")
+  expiresAt     DateTime? @db.Timestamptz(3) @map("expires_at")
+  updatedAt     DateTime  @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  @@map("system_maintenance_gate")
+}
+
+model RestoreVerificationRecord {
+  id                      String             @id @default(uuid()) @map("id")
+  drillId                 String             @unique @map("drill_id")
+  backupId                String             @map("backup_id")
+  resticSnapshotId        String?            @map("restic_snapshot_id")
+  status                  RestoreDrillStatus @default(STARTED) @map("status")
+  verifiedAt              DateTime?          @db.Timestamptz(3) @map("verified_at")
+  snapshotConsistentAt    DateTime?          @db.Timestamptz(3) @map("snapshot_consistent_at")
+  incidentAt              DateTime?          @db.Timestamptz(3) @map("incident_at")
+  hostReadyAt             DateTime?          @db.Timestamptz(3) @map("host_ready_at")
+  restoreStartedAt        DateTime?          @db.Timestamptz(3) @map("restore_started_at")
+  recoveryCompletedAt     DateTime?          @db.Timestamptz(3) @map("recovery_completed_at")
+  rpoGapSeconds           Int?               @map("rpo_gap_seconds")
+  rtoDurationSeconds      Int?               @map("rto_duration_seconds")
+  manifestFileCount       Int                @default(0) @map("manifest_file_count")
+  verifiedFileCount       Int                @default(0) @map("verified_file_count")
+  identitiesVerifiedCount Int                @default(0) @map("identities_verified_count")
+  oldSessionsRevoked      Boolean            @default(false) @map("old_sessions_revoked")
+  jobsBlockedVerified     Boolean            @default(false) @map("jobs_blocked_verified")
+  errorCode               String?            @map("error_code")
+  createdAt               DateTime           @default(now()) @db.Timestamptz(3) @map("created_at")
+
+  @@index([status, verifiedAt(sort: Desc)])
+  @@index([backupId])
+  @@map("restore_verification_record")
+}
+
+model RestoreDrillEvidence {
+  id                         String    @id @default(uuid()) @map("id")
+  drillId                    String    @unique @map("drill_id")
+  scriptDurationSeconds      Int?      @map("script_duration_seconds")
+  rpoTargetMet               Boolean?  @map("rpo_target_met")
+  rtoTargetMet               Boolean?  @map("rto_target_met")
+  appLoginVerified           Boolean   @default(false) @map("app_login_verified")
+  recoveryCodeVerified       Boolean   @default(false) @map("recovery_code_verified")
+  oldSessionRejectedVerified Boolean   @default(false) @map("old_session_rejected_verified")
+  pdfAndFinanceVerified      Boolean   @default(false) @map("pdf_and_finance_verified")
+  sourceEnvironment          String?   @map("source_environment")
+  reportedAt                 DateTime? @db.Timestamptz(3) @map("reported_at")
+  reportedByActorId          String?   @map("reported_by_actor_id")
+  eventTimestamp             DateTime  @db.Timestamptz(3) @map("event_timestamp")
+  createdAt                  DateTime  @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt                  DateTime  @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  @@index([eventTimestamp(sort: Desc)])
+  @@map("restore_drill_evidence")
+}
+
+model RestoreDrillStageTiming {
+  id                          String   @id @default(uuid()) @map("id")
+  drillId                     String   @unique @map("drill_id")
+  stage1CompletedAt           DateTime @db.Timestamptz(3) @map("stage1_completed_at")
+  scriptDurationMs            Int      @map("script_duration_ms")
+  scriptDurationSeconds       Int      @map("script_duration_seconds")
+  manifestAppReleaseVersion   String?  @map("manifest_app_release_version")
+  manifestGitRevision         String?  @map("manifest_git_revision")
+  manifestNextBuildId         String?  @map("manifest_next_build_id")
+  manifestBuildArtifactSha256 String?  @map("manifest_build_artifact_sha256")
+  legacyReleaseMetadataWaived Boolean  @default(false) @map("legacy_release_metadata_waived")
+  createdAt                   DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+
+  @@map("restore_drill_stage_timing")
+}

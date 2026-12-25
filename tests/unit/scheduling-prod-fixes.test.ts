@@ -8,6 +8,9 @@ const {
   recordAuditEventMock,
 } = vi.hoisted(() => ({
   mockPrisma: {
+    systemMaintenanceGate: {
+      findUnique: vi.fn().mockResolvedValue(null),
+    },
     $transaction: vi.fn(),
     deadline: {
       findMany: vi.fn(),
@@ -550,6 +553,7 @@ describe('scheduling-prod bug fixes', () => {
       hearing: {
         findUnique: vi.fn().mockResolvedValue(null),
       },
+      $executeRaw: vi.fn().mockResolvedValue(0),
       $queryRaw: vi.fn().mockImplementation((strings: TemplateStringsArray) => {
         const sql = strings.join(' ');
         if (sql.includes('FROM "matter"')) {
@@ -640,6 +644,7 @@ describe('scheduling-prod bug fixes', () => {
     });
 
     const tx = {
+      systemMaintenanceGate: { findUnique: vi.fn().mockResolvedValue(null) },
       deadline: {
         findUniqueOrThrow: vi.fn().mockResolvedValue(mutatedRow),
       },
@@ -677,6 +682,7 @@ describe('scheduling-prod bug fixes', () => {
       resultPayload: { id: 'res-1', revision: 2 },
     });
     const tx = {
+      systemMaintenanceGate: { findUnique: vi.fn().mockResolvedValue(null) },
       hearingResult: {
         findUniqueOrThrow: vi.fn().mockResolvedValue({
           id: 'res-1',

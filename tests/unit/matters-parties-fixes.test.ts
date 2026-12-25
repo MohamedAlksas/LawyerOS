@@ -50,6 +50,9 @@ const { mockPrisma, mockTx, mockRevalidatePath } = vi.hoisted(() => {
 
   const mockPrisma = {
     ...mockTx,
+    systemMaintenanceGate: {
+      findUnique: vi.fn().mockResolvedValue(null),
+    },
     $transaction: vi.fn(async (fn: (tx: typeof mockTx) => Promise<unknown>) => fn(mockTx)),
   };
 
@@ -262,7 +265,14 @@ describe('Matters, Parties, and Settings bug fixes', () => {
     const now = new Date();
     const externalTx = {
       ...mockTx,
-      $queryRaw: vi.fn().mockResolvedValueOnce([{ id: PARTY_ID, archivedAt: null }]),
+      $executeRaw: vi.fn().mockResolvedValue(0),
+      $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+        const sql = strings.join('?');
+        if (sql.includes('pg_advisory_xact_lock_shared') || sql.includes('system_maintenance_gate')) {
+          return [];
+        }
+        return [{ id: PARTY_ID, archivedAt: null }];
+      }),
       communicationNote: {
         create: vi.fn().mockResolvedValueOnce({
           id: '99999999-9999-4999-8999-999999999999',

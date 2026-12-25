@@ -8,6 +8,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 
 FROM base AS builder
+ARG APP_RELEASE_VERSION
+ARG GIT_REVISION
 ENV NEXT_TELEMETRY_DISABLED=1 \
     NODE_OPTIONS="--max-old-space-size=2560"
 COPY --from=deps /app/node_modules ./node_modules
@@ -15,6 +17,7 @@ COPY package.json package-lock.json next.config.ts tsconfig.json postcss.config.
 COPY prisma ./prisma
 COPY public ./public
 COPY src ./src
+COPY ops/scripts/backup-lib.mjs ops/scripts/write-build-release-identity.mjs ./ops/scripts/
 RUN npx prisma generate \
   && npm run build \
   && mkdir -p dist \
@@ -69,15 +72,16 @@ ENV NODE_ENV=production \
     TZ=UTC \
     HOME=/tmp \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
-    APP_RELEASE_VERSION=${APP_RELEASE_VERSION}
+    APP_RELEASE_VERSION=${APP_RELEASE_VERSION} \
+    GIT_REVISION=${GIT_REVISION}
 COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/dist/worker.cjs ./dist/worker.cjs
 COPY --from=builder /app/dist/provision-owner.cjs ./dist/provision-owner.cjs
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/next.config.ts ./next.config.ts
-COPY ops/docker/entrypoint.sh /app/ops/docker/entrypoint.sh
-RUN chmod 0755 /app/ops/docker/entrypoint.sh
+COPY ops/docker/entrypoint.sh ops/docker/restore-mode-guard.sh /app/ops/docker/
+RUN chmod 0755 /app/ops/docker/entrypoint.sh /app/ops/docker/restore-mode-guard.sh
 USER 10001:10001
 ENTRYPOINT ["/app/ops/docker/entrypoint.sh"]
 CMD ["npm", "run", "start"]
@@ -100,10 +104,10 @@ RUN apt-get update \
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json prisma.config.ts ./
 COPY prisma ./prisma
-COPY ops/docker/entrypoint.sh /app/ops/docker/entrypoint.sh
+COPY ops/docker/entrypoint.sh ops/docker/restore-mode-guard.sh /app/ops/docker/
 RUN ./node_modules/.bin/prisma --version \
   && chmod -R a+rX /app/node_modules \
-  && chmod 0755 /app/ops/docker/entrypoint.sh
+  && chmod 0755 /app/ops/docker/entrypoint.sh /app/ops/docker/restore-mode-guard.sh
 USER 10001:10001
 ENTRYPOINT ["/app/ops/docker/entrypoint.sh"]
 CMD ["npx", "prisma", "migrate", "deploy"]
