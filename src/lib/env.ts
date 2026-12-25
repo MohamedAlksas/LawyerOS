@@ -853,10 +853,9 @@ function isTruthyFlag(val: string | undefined): boolean {
 }
 
 /**
- * Returns true when operational RESTORE_MODE or REMINDER_DISPATCH_DISABLED is active.
- * In this mode, background reminder workers must not claim or dispatch any jobs.
+ * Returns true when operational RESTORE_MODE (direct or forwarded from shell) is active.
  */
-export function isWorkerDispatchDisabled(
+export function isRestoreModeEnvActive(
   envOverride: Record<string, string | undefined> = process.env
 ): boolean {
   const shellRestore = envOverride.LAWOFFICE_SHELL_RESTORE_MODE;
@@ -864,9 +863,18 @@ export function isWorkerDispatchDisabled(
     shellRestore !== undefined &&
     shellRestore !== '__UNSET__' &&
     isTruthyFlag(shellRestore);
+  return isTruthyFlag(envOverride.RESTORE_MODE) || shellRestoreActive;
+}
+
+/**
+ * Returns true when operational RESTORE_MODE or REMINDER_DISPATCH_DISABLED is active.
+ * In this mode, background reminder workers must not claim or dispatch any jobs.
+ */
+export function isWorkerDispatchDisabled(
+  envOverride: Record<string, string | undefined> = process.env
+): boolean {
   return (
-    isTruthyFlag(envOverride.RESTORE_MODE) ||
-    shellRestoreActive ||
+    isRestoreModeEnvActive(envOverride) ||
     isTruthyFlag(envOverride.REMINDER_DISPATCH_DISABLED)
   );
 }

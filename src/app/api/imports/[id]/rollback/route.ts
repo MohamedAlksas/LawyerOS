@@ -3,6 +3,7 @@ import {
   IMPORT_NO_STORE_HEADERS,
   importHttpErrorResponse,
   ImportValidationError,
+  parseBoundedImportJsonBody,
   requireImportActor,
   rollbackImportBatch,
   verifyImportMutationOrigin,
@@ -18,8 +19,10 @@ export async function POST(
   try {
     const actor = await requireImportActor(request);
     const { id } = await context.params;
-    const body = (await request.json().catch(() => null)) as { reason?: unknown } | null;
-    if (!body || typeof body.reason !== 'string') {
+    const body = await parseBoundedImportJsonBody(request, {
+      invalidJsonMessage: 'سبب التراجع مطلوب.',
+    });
+    if (typeof body.reason !== 'string') {
       throw new ImportValidationError('سبب التراجع مطلوب.');
     }
 

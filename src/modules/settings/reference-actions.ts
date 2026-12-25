@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { verifyActionSecurity } from '@/modules/identity/action-security';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
+import { isMaintenanceWriteBlockedError } from '@/modules/operations/backup-gate';
 import {
   getOfficeSettings,
   updateOfficeSettings,
@@ -38,6 +39,13 @@ export type ActionResult<T> =
     };
 
 function handleActionError(error: unknown): ActionResult<never> {
+  if (isMaintenanceWriteBlockedError(error)) {
+    return {
+      success: false,
+      error: error.message,
+      code: error.code,
+    };
+  }
   if (error instanceof ReferenceValidationError) {
     return {
       success: false,

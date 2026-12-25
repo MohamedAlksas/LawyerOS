@@ -5,7 +5,10 @@ import {
   ImportValidationError,
   type ImportTemplateColumn,
   MAX_IMPORT_FILE_BYTES,
+  MAX_IMPORT_MULTIPART_OVERHEAD_BYTES,
+  parseBoundedImportJsonBody,
   previewImport,
+  readBoundedImportBodyBytes,
   requireImportActor,
   verifyImportMutationOrigin,
 } from '@/modules/operations';
@@ -35,22 +38,26 @@ export async function POST(request: Request) {
 
   try {
     const actor = await requireImportActor(request);
-    const contentType = request.headers.get('content-type')?.toLowerCase() ?? '';
+    const rawContentType = request.headers.get('content-type') ?? '';
+    const mediaType = rawContentType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
 
     let sourceNamespace = '';
     let filename = 'import.csv';
     let csvBytes: Buffer;
     let columnMapping: Partial<Record<ImportTemplateColumn, string>> | undefined;
 
-    if (contentType.includes('multipart/form-data')) {
-      const contentLengthHeader = request.headers.get('content-length');
-      if (contentLengthHeader !== null) {
-        const contentLength = Number(contentLengthHeader);
-        if (Number.isFinite(contentLength) && contentLength > MAX_IMPORT_FILE_BYTES + 256 * 1024) {
-          throw new ImportValidationError('حجم ملف CSV يتجاوز الحد الأقصى المسموح به (2 ميجابايت).');
-        }
-      }
-      const formData = await request.formData();
+    if (mediaType === 'multipart/form-data') {
+      const rawBytes = await readBoundedImportBodyBytes(
+        request,
+        MAX_IMPORT_FILE_BYTES + MAX_IMPORT_MULTIPART_OVERHEAD_BYTES,
+        'حجم ملف CSV يتجاوز الحد الأقصى المسموح به (2 ميجابايت).'
+      );
+      const boundedReq = new Request(request.url, {
+        method: request.method,
+        headers: { 'content-type': rawContentType },
+        body: new Uint8Array(rawBytes),
+      });
+      const formData = await boundedReq.formData();
       sourceNamespace = String(formData.get('sourceNamespace') ?? '');
       const file = formData.get('file');
       if (!(file instanceof File)) {
@@ -71,21 +78,13 @@ export async function POST(request: Request) {
         }
         columnMapping = parseAndValidateColumnMapping(parsedMap);
       }
-    } else if (contentType.includes('application/json')) {
-      const contentLengthHeader = request.headers.get('content-length');
-      if (contentLengthHeader !== null) {
-        const contentLength = Number(contentLengthHeader);
-        if (Number.isFinite(contentLength) && contentLength > MAX_IMPORT_FILE_BYTES * 2) {
-          throw new ImportValidationError('حجم طلب JSON يتجاوز الحد الأقصى المسموح به.');
-        }
-      }
-      const body = (await request.json().catch(() => null)) as {
-        sourceNamespace?: unknown;
-        filename?: unknown;
-        csvText?: unknown;
-        columnMapping?: unknown;
-      } | null;
-      if (!body || typeof body.csvText !== 'string') {
+    } else if (mediaType === 'application/json') {
+      const body = await parseBoundedImportJsonBody(request, {
+        maxBytes: MAX_IMPORT_FILE_BYTES * 2,
+        tooLargeMessage: 'حجم طلب JSON يتجاوز الحد الأقصى المسموح به.',
+        invalidJsonMessage: 'محتوى CSV مطلوب.',
+      });
+      if (typeof body.csvText !== 'string') {
         throw new ImportValidationError('محتوى CSV مطلوب.');
       }
       sourceNamespace = typeof body.sourceNamespace === 'string' ? body.sourceNamespace : '';

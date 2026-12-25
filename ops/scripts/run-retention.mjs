@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
 import {
+  collectCredentialSecrets,
   computeLegacyDoublePrefixHostId,
   estimateR2StorageProjection,
   parseStrictBooleanValue,
   readSecretEnvOrFile,
+  redactErrorForOutput,
+  redactSecretsInText,
   resolveBackupSetIdentity,
   resolveEffectiveRestoreMode,
   runRestic,
@@ -174,6 +177,13 @@ function sortUnique(ids) {
 }
 
 function listAllSnapshots({ repo, password, envExtra }) {
+  const secretValues = collectCredentialSecrets([
+    password,
+    envExtra?.AWS_SECRET_ACCESS_KEY,
+    envExtra?.AWS_SESSION_TOKEN,
+    process.env.AWS_SECRET_ACCESS_KEY,
+    process.env.AWS_SESSION_TOKEN,
+  ]);
   const snapsRes = runRestic({
     repo,
     password,
@@ -181,7 +191,9 @@ function listAllSnapshots({ repo, password, envExtra }) {
     args: ['snapshots', '--json'],
   });
   if (snapsRes.status !== 0) {
-    throw new Error(`RESTIC_SNAPSHOTS_FAILED: ${snapsRes.stderr || snapsRes.stdout || 'restic snapshots failed'}`);
+    throw new Error(
+      `RESTIC_SNAPSHOTS_FAILED: ${redactSecretsInText(snapsRes.stderr || snapsRes.stdout || 'restic snapshots failed', secretValues)}`
+    );
   }
   const trimmed = String(snapsRes.stdout || '').trim();
   if (!trimmed || trimmed === 'null') return [];
@@ -348,8 +360,17 @@ export function runRetentionPolicy({
     envExtra: resticEnv,
     args: forgetArgs,
   });
+  const secretValues = collectCredentialSecrets([
+    resticPassword,
+    resticEnv?.AWS_SECRET_ACCESS_KEY,
+    resticEnv?.AWS_SESSION_TOKEN,
+    process.env.AWS_SECRET_ACCESS_KEY,
+    process.env.AWS_SESSION_TOKEN,
+  ]);
   if (forgetRes.status !== 0) {
-    throw new Error(`RESTIC_RETENTION_FAILED: ${forgetRes.stderr || forgetRes.stdout}`);
+    throw new Error(
+      `RESTIC_RETENTION_FAILED: ${redactSecretsInText(forgetRes.stderr || forgetRes.stdout, secretValues)}`
+    );
   }
 
   const { plannedKeepIds, plannedRemoveIds } = parseForgetOutput(forgetRes.stdout);
@@ -367,7 +388,9 @@ export function runRetentionPolicy({
       args: checkArgs,
     });
     if (checkRes.status !== 0) {
-      throw new Error(`RESTIC_CHECK_AFTER_PRUNE_FAILED: ${checkRes.stderr || checkRes.stdout}`);
+      throw new Error(
+        `RESTIC_CHECK_AFTER_PRUNE_FAILED: ${redactSecretsInText(checkRes.stderr || checkRes.stdout, secretValues)}`
+      );
     }
     checkOk = true;
 
@@ -424,6 +447,7 @@ export function runRetentionPolicy({
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  const cliSecrets = [];
   try {
     if (resolveEffectiveRestoreMode().effective) {
       throw new Error('RESTORE_MODE_ACTIVE: retention/prune is blocked while RESTORE_MODE is enabled');
@@ -439,12 +463,18 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
       hostId: parsed.backupHostId,
       backupSetId: parsed.backupSetId,
     });
+    const resticPassword =
+      readSecretEnvOrFile('RESTIC_PRUNE_PASSWORD', 'RESTIC_PRUNE_PASSWORD_FILE') ??
+      readSecretEnvOrFile('RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE');
+    cliSecrets.push(
+      resticPassword,
+      process.env.AWS_SECRET_ACCESS_KEY,
+      process.env.AWS_SESSION_TOKEN
+    );
     const res = runRetentionPolicy({
       resticRepo:
         parsed.resticRepo ?? process.env.RESTIC_PRUNE_REPOSITORY ?? process.env.RESTIC_REPOSITORY,
-      resticPassword:
-        readSecretEnvOrFile('RESTIC_PRUNE_PASSWORD', 'RESTIC_PRUNE_PASSWORD_FILE') ??
-        readSecretEnvOrFile('RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE'),
+      resticPassword,
       keepDaily: parsed.keepDaily,
       keepWeekly: parsed.keepWeekly,
       keepMonthly: parsed.keepMonthly,
@@ -459,7 +489,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     });
     process.stdout.write(JSON.stringify(res, null, 2) + '\n');
   } catch (err) {
-    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+    process.stderr.write(`${redactErrorForOutput(err, cliSecrets)}\n`);
     process.exitCode = 1;
   }
 }

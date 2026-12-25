@@ -1,6 +1,6 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { getPrismaClient } from '@/lib/auth';
-import { isWorkerDispatchDisabled } from '@/lib/env';
+import { isRestoreModeEnvActive } from '@/lib/env';
 
 export const BACKUP_WRITE_GATE_ID = 'backup-write-gate';
 export const BACKUP_GATE_LOCK_NS = 919001;
@@ -111,7 +111,7 @@ export interface DrainInFlightResult {
 }
 
 export function isRestoreModeActive(): boolean {
-  return isWorkerDispatchDisabled({ RESTORE_MODE: process.env.RESTORE_MODE });
+  return isRestoreModeEnvActive();
 }
 
 export function isMaintenanceWriteBlockedError(

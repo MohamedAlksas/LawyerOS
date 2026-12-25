@@ -5,6 +5,7 @@ import {
   type ImportApprovalModeValue,
   importHttpErrorResponse,
   ImportValidationError,
+  parseBoundedImportJsonBody,
   type PartyResolutionChoice,
   requireImportActor,
   verifyImportMutationOrigin,
@@ -20,13 +21,11 @@ export async function POST(
   try {
     const actor = await requireImportActor(request);
     const { id } = await context.params;
-    const body = (await request.json().catch(() => null)) as {
-      approvalMode?: unknown;
-      idempotencyKey?: unknown;
-      partyResolutions?: unknown;
-    } | null;
+    const body = await parseBoundedImportJsonBody(request, {
+      invalidJsonMessage: 'بيانات اعتماد الدفعة غير مكتملة.',
+    });
 
-    if (!body || typeof body.idempotencyKey !== 'string' || typeof body.approvalMode !== 'string') {
+    if (typeof body.idempotencyKey !== 'string' || typeof body.approvalMode !== 'string') {
       throw new ImportValidationError('بيانات اعتماد الدفعة غير مكتملة.');
     }
 

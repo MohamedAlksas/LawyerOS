@@ -4,6 +4,7 @@ import { getPrismaClient } from '@/lib/auth';
 import { recordAuditEvent } from '@/lib/audit';
 import { assertAuthorized } from '@/modules/identity/authorize';
 import type { Actor } from '@/modules/identity/types';
+import { assertWritesAllowed, assertWritesAllowedInTx } from './backup-gate';
 
 const RPO_TARGET_MS = 24 * 3600 * 1000;
 const RTO_TARGET_MS = 4 * 3600 * 1000;
@@ -667,6 +668,7 @@ export async function recordReportedRestoreDrill(
   const data = parsed.data;
   const db = options?.prisma ?? getPrismaClient();
   const now = options?.now ?? new Date();
+  await assertWritesAllowed(db, { now });
 
   const snapshotConsistentAt = toDateOrNull(data.snapshotConsistentAt);
   const incidentAt = toDateOrNull(data.incidentAt);
@@ -769,6 +771,7 @@ export async function recordReportedRestoreDrill(
 
   try {
     return await db.$transaction(async (tx) => {
+      await assertWritesAllowedInTx(tx, { now });
       const replay = await checkExisting(tx);
       if (replay) {
         return replay;

@@ -77,6 +77,95 @@ export function verifyImportMutationOrigin(request: Request): NextResponse | nul
   return null;
 }
 
+export const MAX_IMPORT_JSON_BODY_BYTES = 128 * 1024; // 128 KiB
+export const MAX_IMPORT_MULTIPART_OVERHEAD_BYTES = 256 * 1024; // 256 KiB
+
+export async function readBoundedImportBodyBytes(
+  request: Request,
+  maxBytes: number,
+  tooLargeMessage: string
+): Promise<Buffer> {
+  const contentLengthHeader = request.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const trimmedLength = contentLengthHeader.trim();
+    if (!/^\d+$/.test(trimmedLength)) {
+      throw new ImportValidationError('ترويسة طول المحتوى (Content-Length) غير صالحة.');
+    }
+    const parsedLength = Number(trimmedLength);
+    if (!Number.isSafeInteger(parsedLength) || parsedLength > maxBytes) {
+      throw new ImportValidationError(tooLargeMessage);
+    }
+  }
+
+  if (!request.body) {
+    return Buffer.alloc(0);
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new ImportValidationError(tooLargeMessage);
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore already released lock
+    }
+  }
+
+  return chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0);
+}
+
+export async function parseBoundedImportJsonBody(
+  request: Request,
+  options?: {
+    maxBytes?: number;
+    tooLargeMessage?: string;
+    invalidJsonMessage?: string;
+  }
+): Promise<Record<string, unknown>> {
+  const contentType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  if (contentType !== 'application/json') {
+    throw new ImportValidationError('يجب إرسال الطلب بصيغة application/json.');
+  }
+
+  const maxBytes = options?.maxBytes ?? MAX_IMPORT_JSON_BODY_BYTES;
+  const tooLargeMessage =
+    options?.tooLargeMessage ?? 'حجم بيانات الطلب يتجاوز الحد الأقصى المسموح به (128 كيلوبايت).';
+  const invalidJsonMessage = options?.invalidJsonMessage ?? 'تنسيق JSON غير صالح.';
+
+  const rawBytes = await readBoundedImportBodyBytes(request, maxBytes, tooLargeMessage);
+  if (rawBytes.byteLength === 0) {
+    throw new ImportValidationError(invalidJsonMessage);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBytes.toString('utf8'));
+  } catch {
+    throw new ImportValidationError(invalidJsonMessage);
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ImportValidationError(invalidJsonMessage);
+  }
+
+  return parsed as Record<string, unknown>;
+}
+
 export async function requireImportActor(request: Request): Promise<Actor> {
   const actor = await requireActor({
     headers: request.headers,
