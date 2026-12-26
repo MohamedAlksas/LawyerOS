@@ -4,6 +4,7 @@ import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { addCairoDays, getCairoTodayDateString } from '@/lib/cairo-date';
 import { getTodayOverview } from '@/modules/productivity';
+import type { HomeOverviewDTO } from '@/modules/productivity/productivity-types';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, type T04Owner } from '../helpers/t04-auth';
 import {
   cleanupTrackedFixtures,
@@ -2725,6 +2726,48 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
 // Diwan 2.0 durable Home & Agenda/Calendar/Court Mode E2E checks (D2-04, D2-05)
 // =========================================================================
 
+// Home chooses the next hearing from the server snapshot, not the browser clock.
+// Keep the real authenticated response and control only its timestamp for these layout tests.
+async function refreshHomeBeforeHearings(
+  page: import('@playwright/test').Page,
+  seededDate: string,
+  matterId: string,
+  proceedingId: string,
+) {
+  const fetchHome = async () => {
+    const response = await page.request.get('/api/home');
+    expect(response.ok()).toBe(true);
+    const body = (await response.json()) as { success: boolean; data: HomeOverviewDTO };
+    expect(body.success).toBe(true);
+    return body;
+  };
+
+  let snapshot = await fetchHome();
+  if (snapshot.data.cairoToday !== seededDate) {
+    // Login or fixture setup crossed Cairo midnight. Move only today's test records.
+    const nextDay = addCairoDays(seededDate, 1);
+    expect(snapshot.data.cairoToday).toBe(nextDay);
+    const from = new Date(seededDate);
+    const to = new Date(nextDay);
+    const db = getPrismaClient();
+    await db.$transaction([
+      db.hearing.updateMany({ where: { proceedingId, hearingDate: from }, data: { hearingDate: to } }),
+      db.task.updateMany({ where: { matterId, dueDate: from }, data: { dueDate: to } }),
+      db.deadline.updateMany({ where: { matterId, dueDate: from }, data: { dueDate: to } }),
+    ]);
+    snapshot = await fetchHome();
+    expect(snapshot.data.cairoToday).toBe(nextDay);
+  }
+
+  const morning = new Date(cairoLocalToUtcMsStrict(snapshot.data.cairoToday, '09:00:00')).toISOString();
+  snapshot.data.generatedAtIso = morning;
+  await page.route('**/api/home', (route) => route.fulfill({ json: snapshot }), { times: 1 });
+  await page.getByTestId('home-refresh-button').click();
+  const home = page.getByTestId('dashboard-home');
+  await expect(home).toHaveAttribute('data-snapshot-generated-at', morning);
+  await expect(home).toHaveAttribute('data-snapshot-date', snapshot.data.cairoToday);
+}
+
 test('D2-04: Diwan 2.0 / daily overview renders hero, urgent, untimed, task progress (no deadline close), pins, masked finance & sanitized activity @once', async ({
   page,
 }) => {
@@ -2865,6 +2908,7 @@ test('D2-04: Diwan 2.0 / daily overview renders hero, urgent, untimed, task prog
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/');
     await expectShellReady(page);
+    await refreshHomeBeforeHearings(page, cairoToday, matter.id, proc.id);
 
     const home = page.getByTestId('dashboard-home');
     await expect(home).toBeVisible();
@@ -3568,7 +3612,7 @@ test('D2-R1-R10: Mobile Home places urgent panel above remaining hearings and de
       },
     });
 
-    await prisma.hearing.create({
+    const featuredHearing = await prisma.hearing.create({
       data: {
         proceedingId: proc.id,
         hearingDate: todayDate,
@@ -3612,6 +3656,11 @@ test('D2-R1-R10: Mobile Home places urgent panel above remaining hearings and de
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/');
     await expectShellReady(page);
+    await refreshHomeBeforeHearings(page, cairoToday, matter.id, proc.id);
+    await expect(page.getByTestId('home-featured-result-link')).toHaveAttribute(
+      'href',
+      `/hearings/${featuredHearing.id}/result?returnTo=/`,
+    );
     const hero = page.locator('.diwan-hero');
     const arch = page.locator('.diwan-hero-arch');
     await expect(hero).toBeVisible();
