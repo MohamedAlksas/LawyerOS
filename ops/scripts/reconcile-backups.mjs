@@ -5,8 +5,11 @@ import pg from 'pg';
 import {
   assertNoSecretCliFlags,
   BACKUP_RUN_LOCK_NS,
+  collectCredentialSecrets,
+  createRedactedError,
   parseCliFlags,
   readSecretEnvOrFile,
+  redactErrorForOutput,
 } from './backup-lib.mjs';
 
 const { Client } = pg;
@@ -18,9 +21,10 @@ export async function reconcileBackupRuns({
   includeFailedPins = true,
   note = 'RECONCILED_BY_OPERATOR',
 }) {
+  const secretValues = collectCredentialSecrets([databaseUrl]);
   const client = new Client({ connectionString: databaseUrl });
-  await client.connect();
   try {
+    await client.connect();
     const now = new Date();
     const cutoff = new Date(now.getTime() - Math.max(0, staleAfterMs));
     const staleRunsRes = await client.query(
@@ -145,6 +149,8 @@ export async function reconcileBackupRuns({
       releasedGatesCount,
       releasedPinsCount,
     };
+  } catch (err) {
+    throw createRedactedError(err, secretValues);
   } finally {
     await client.end().catch(() => {});
   }
@@ -164,15 +170,23 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     }
   }
   if (!process.exitCode) {
-    reconcileBackupRuns({
-      databaseUrl: readSecretEnvOrFile('DATABASE_URL', 'DATABASE_URL_FILE'),
-      staleAfterMs,
-      note: flags.note ? String(flags.note) : 'RECONCILED_BY_OPERATOR',
-    })
-      .then((res) => process.stdout.write(JSON.stringify(res, null, 2) + '\n'))
-      .catch((err) => {
-        process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
-        process.exitCode = 1;
-      });
+    const cliSecrets = [];
+    try {
+      const databaseUrl = readSecretEnvOrFile('DATABASE_URL', 'DATABASE_URL_FILE');
+      cliSecrets.push(databaseUrl);
+      reconcileBackupRuns({
+        databaseUrl,
+        staleAfterMs,
+        note: flags.note ? String(flags.note) : 'RECONCILED_BY_OPERATOR',
+      })
+        .then((res) => process.stdout.write(JSON.stringify(res, null, 2) + '\n'))
+        .catch((err) => {
+          process.stderr.write(`${redactErrorForOutput(err, cliSecrets)}\n`);
+          process.exitCode = 1;
+        });
+    } catch (err) {
+      process.stderr.write(`${redactErrorForOutput(err, cliSecrets)}\n`);
+      process.exitCode = 1;
+    }
   }
 }

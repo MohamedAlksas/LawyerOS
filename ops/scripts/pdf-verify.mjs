@@ -2,6 +2,8 @@ import zlib from 'node:zlib';
 
 const BIDI_MARKS_RE = /[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
 const DIACRITICS_TATWEEL_RE = /[\u0640\u064b-\u065f\u0670]/g;
+export const MAX_SINGLE_STREAM_INFLATED_BYTES = 16 * 1024 * 1024;
+export const MAX_TOTAL_INFLATED_BYTES = 64 * 1024 * 1024;
 
 export function normalizePdfText(input) {
   if (typeof input !== 'string') return '';
@@ -108,6 +110,7 @@ function parseIndirectObjects(pdfBuf) {
   const raw = pdfBuf.toString('latin1');
   const objects = new Map();
   const objHeaderRe = /(?:^|[\r\n\s])(\d+)\s+(\d+)\s+obj\b/g;
+  let totalInflatedBytes = 0;
   let match;
 
   while ((match = objHeaderRe.exec(raw)) !== null) {
@@ -149,14 +152,38 @@ function parseIndirectObjects(pdfBuf) {
     if (streamBuf) {
       const isFlate = /\/Filter\s*(?:\[\s*)?\/FlateDecode\b/.test(dictStr);
       if (isFlate) {
+        const remainingBudget = MAX_TOTAL_INFLATED_BYTES - totalInflatedBytes;
+        if (remainingBudget <= 0) {
+          throw new Error(
+            'PDF_DECOMPRESSION_LIMIT_EXCEEDED: cumulative FlateDecode output exceeds safety limit'
+          );
+        }
+        const maxOutputLength = Math.min(MAX_SINGLE_STREAM_INFLATED_BYTES, remainingBudget);
         try {
-          decodedStream = zlib.inflateSync(streamBuf);
-        } catch {
+          decodedStream = zlib.inflateSync(streamBuf, { maxOutputLength });
+          totalInflatedBytes += decodedStream.length;
+        } catch (inflateErr) {
+          if (inflateErr && typeof inflateErr === 'object' && inflateErr.code === 'ERR_BUFFER_TOO_LARGE') {
+            throw new Error(
+              'PDF_DECOMPRESSION_LIMIT_EXCEEDED: FlateDecode stream exceeds safety limit'
+            );
+          }
           try {
-            decodedStream = zlib.inflateRawSync(streamBuf);
-          } catch {
+            decodedStream = zlib.inflateRawSync(streamBuf, { maxOutputLength });
+            totalInflatedBytes += decodedStream.length;
+          } catch (rawErr) {
+            if (rawErr && typeof rawErr === 'object' && rawErr.code === 'ERR_BUFFER_TOO_LARGE') {
+              throw new Error(
+                'PDF_DECOMPRESSION_LIMIT_EXCEEDED: FlateDecode stream exceeds safety limit'
+              );
+            }
             decodedStream = streamBuf;
           }
+        }
+        if (totalInflatedBytes > MAX_TOTAL_INFLATED_BYTES) {
+          throw new Error(
+            'PDF_DECOMPRESSION_LIMIT_EXCEEDED: cumulative FlateDecode output exceeds safety limit'
+          );
         }
       } else {
         decodedStream = streamBuf;
@@ -441,6 +468,11 @@ function extractTextFromContentStream(streamText, fontTable, xobjectTable, objec
     // Word / number / operator
     const s = i;
     while (i < len && streamText[i] > ' ' && !'[]<>()/%'.includes(streamText[i])) i++;
+    if (i === s) {
+      // Advance past unmatched closing delimiters (']', ')', '>') to prevent infinite loops
+      i++;
+      continue;
+    }
     const word = streamText.slice(s, i);
 
     if (word === 'BDC') {

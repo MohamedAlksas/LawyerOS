@@ -8,6 +8,7 @@ import {
   AuthorizationError,
 } from '@/modules/identity/types';
 import {
+  isMaintenanceWriteBlockedError,
   RestoreDrillConflictError,
   RestoreDrillValidationError,
   recordReportedRestoreDrill,
@@ -197,6 +198,9 @@ export async function POST(request: Request) {
       headers: RESPONSE_HEADERS,
     });
   } catch (error: unknown) {
+    if (isMaintenanceWriteBlockedError(error)) {
+      return errorResponse(503, error.code, error.message);
+    }
     if (error instanceof AuthenticationError) {
       return errorResponse(401, error.code, error.message);
     }

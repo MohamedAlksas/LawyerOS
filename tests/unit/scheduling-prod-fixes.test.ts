@@ -73,6 +73,7 @@ describe('scheduling-prod bug fixes', () => {
   it('#12: retryFailedReminderJob calls completeIdempotencyKey on activeSibling cancellation', async () => {
     const jobId = '22222222-2222-4222-8222-222222222222';
     const tx = {
+      systemMaintenanceGate: { findUnique: vi.fn().mockResolvedValue(null) },
       reminderRule: {
         groupBy: vi.fn().mockResolvedValue([{ eventType: 'DEADLINE', _count: { _all: 1 } }]),
         findMany: vi.fn().mockResolvedValue([
@@ -137,6 +138,7 @@ describe('scheduling-prod bug fixes', () => {
     const jobId = '22222222-2222-4222-8222-222222222222';
     const sourceId = '44444444-4444-4444-8444-444444444444';
     const tx = {
+      systemMaintenanceGate: { findUnique: vi.fn().mockResolvedValue(null) },
       reminderRule: {
         groupBy: vi.fn().mockResolvedValue([{ eventType: 'DEADLINE', _count: { _all: 1 } }]),
         findMany: vi.fn().mockResolvedValue([

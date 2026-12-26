@@ -46,6 +46,9 @@ const { mockPrisma, mockTx, mockRevalidatePath } = vi.hoisted(() => {
     auditEvent: {
       create: vi.fn(),
     },
+    systemMaintenanceGate: {
+      findUnique: vi.fn().mockResolvedValue(null),
+    },
   };
 
   const mockPrisma = {

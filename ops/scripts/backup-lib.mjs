@@ -1981,6 +1981,75 @@ export function copyDirectoryRegularFiles(srcRoot, dstRoot) {
   return { count, bytes: bytes.toString() };
 }
 
+const CREDENTIAL_URL_RE = /\b((?:(?:s3|rest):)?(?:postgres(?:ql)?|https?|sftp)):\/\/([^:@/\s]+):([^@/\s]+)@/gi;
+const SECRET_ENV_ASSIGN_RE =
+  /\b(PGPASSWORD|RESTIC_PASSWORD|RESTIC_PRUNE_PASSWORD|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|KEY_ESCROW_PASSPHRASE|BETTER_AUTH_SECRET|PARTY_IDENTITY_ENCRYPTION_KEY)\s*=\s*([^\s'"]+)/gi;
+
+export function collectCredentialSecrets(values = []) {
+  const out = new Set();
+  const addSecret = (raw) => {
+    if (typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (trimmed.length >= 6) out.add(trimmed);
+  };
+  for (const val of values) {
+    if (typeof val !== 'string' || !val.trim()) continue;
+    const trimmed = val.trim();
+    let parsedUrl = null;
+    try {
+      parsedUrl = new URL(trimmed);
+    } catch {
+      parsedUrl = null;
+    }
+    if (parsedUrl && parsedUrl.protocol && parsedUrl.host && parsedUrl.password) {
+      addSecret(parsedUrl.password);
+      try {
+        addSecret(decodeURIComponent(parsedUrl.password));
+      } catch {
+        // ignore malformed percent encoding
+      }
+      continue;
+    }
+    if (/^[a-z0-9+.-]+:\/\//i.test(trimmed)) {
+      continue;
+    }
+    addSecret(trimmed);
+  }
+  return Array.from(out).sort((a, b) => b.length - a.length);
+}
+
+export function redactSecretsInText(text, extraSecrets = []) {
+  let out = String(text ?? '');
+  out = out.replace(CREDENTIAL_URL_RE, '$1://[REDACTED]:[REDACTED]@');
+  out = out.replace(SECRET_ENV_ASSIGN_RE, '$1=[REDACTED]');
+  const secrets = collectCredentialSecrets(extraSecrets);
+  for (const secret of secrets) {
+    if (out.includes(secret)) {
+      out = out.split(secret).join('[REDACTED]');
+    }
+    const encoded = encodeURIComponent(secret);
+    if (encoded !== secret && encoded.length >= 6 && out.includes(encoded)) {
+      out = out.split(encoded).join('[REDACTED]');
+    }
+  }
+  return out;
+}
+
+export function redactErrorForOutput(err, extraSecrets = []) {
+  const message = err instanceof Error ? err.message : String(err);
+  return redactSecretsInText(message, extraSecrets);
+}
+
+export function createRedactedError(err, extraSecrets = []) {
+  const redactedMessage = redactErrorForOutput(err, extraSecrets);
+  const nextErr = new Error(redactedMessage);
+  if (err && typeof err === 'object') {
+    if (typeof err.code === 'string') nextErr.code = err.code;
+    if (err.residualState !== undefined) nextErr.residualState = err.residualState;
+  }
+  return nextErr;
+}
+
 export function ensureLocalResticRepoInitialized({ repo, password, envExtra = {} }) {
   const isLocalRepo = !/^(s3|r2|b2|sftp|rest|azure|gs|swift):/i.test(repo);
   if (isLocalRepo) {
@@ -1995,7 +2064,8 @@ export function ensureLocalResticRepoInitialized({ repo, password, envExtra = {}
   }
   const init = runRestic({ repo, password, args: ['init'], envExtra });
   if (init.status !== 0) {
-    throw new Error(`RESTIC_INIT_FAILED: ${init.stderr || init.stdout}`);
+    const secrets = [password, envExtra?.AWS_SECRET_ACCESS_KEY, envExtra?.AWS_SESSION_TOKEN];
+    throw new Error(`RESTIC_INIT_FAILED: ${redactSecretsInText(init.stderr || init.stdout, secrets)}`);
   }
   return { initialized: true, alreadyExists: false };
 }
@@ -2014,7 +2084,8 @@ export async function ensureLocalResticRepoInitializedAsync({ repo, password, en
   }
   const init = await runResticAsync({ repo, password, args: ['init'], envExtra, signal });
   if (init.status !== 0) {
-    throw new Error(`RESTIC_INIT_FAILED: ${init.stderr || init.stdout}`);
+    const secrets = [password, envExtra?.AWS_SECRET_ACCESS_KEY, envExtra?.AWS_SESSION_TOKEN];
+    throw new Error(`RESTIC_INIT_FAILED: ${redactSecretsInText(init.stderr || init.stdout, secrets)}`);
   }
   return { initialized: true, alreadyExists: false };
 }

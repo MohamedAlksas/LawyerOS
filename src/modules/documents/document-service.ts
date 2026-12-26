@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { getPrismaClient } from '@/lib/auth';
 import { recordAuditEvent, sanitizeAuditPayload } from '@/lib/audit';
 import { formatUtcDateToIsoDate, parseCalendarDateToUtcDate } from '@/lib/cairo-date';
-import { isWorkerDispatchDisabled, redactErrorMessage } from '@/lib/env';
+import { isRestoreModeEnvActive, redactErrorMessage } from '@/lib/env';
 import {
   IdempotencyConcurrentConflictError,
   IdempotencyPayloadMismatchError,
@@ -581,15 +581,19 @@ async function closeOpenAttempt(
   db: PrismaClient,
   storage: DocumentStorageAdapter,
   attempt: { id: string; quarantineKey: string },
-  data: Prisma.UploadAttemptUpdateManyMutationInput
+  data: Prisma.UploadAttemptUpdateManyMutationInput,
+  now: Date = new Date()
 ): Promise<boolean> {
-  const res = await db.uploadAttempt.updateMany({
-    where: {
-      id: attempt.id,
-      status: { in: OPEN_UPLOAD_STATUSES },
-      quarantineKey: attempt.quarantineKey,
-    },
-    data,
+  const res = await db.$transaction(async (tx) => {
+    await assertWritesAllowedInTx(tx, { now });
+    return tx.uploadAttempt.updateMany({
+      where: {
+        id: attempt.id,
+        status: { in: OPEN_UPLOAD_STATUSES },
+        quarantineKey: attempt.quarantineKey,
+      },
+      data,
+    });
   });
   if (res.count > 0) {
     await storage.deleteQuarantine(attempt.quarantineKey).catch(() => false);
@@ -620,6 +624,7 @@ export async function rejectOversizedUpload(
   options?: DocumentServiceOptions
 ): Promise<never> {
   assertActorAuthorized(actor, 'WRITE_DOCUMENTS');
+  await assertWritesAllowed(options?.prismaOverride, { now: options?.now });
   const validAttemptId = assertUuidOrThrow(attemptId, 'محاولة الرفع');
   const db = getDb(options);
   const storage = getStorage(options);
@@ -636,10 +641,16 @@ export async function rejectOversizedUpload(
     throw new DocumentValidationError(buildRejectedAttemptRetryMessage(attempt.failureReason));
   }
   if (attempt.status === 'EXPIRED' || attempt.expiresAt.getTime() <= now.getTime()) {
-    await closeOpenAttempt(db, storage, attempt, {
-      status: 'EXPIRED',
-      failureReason: EXPIRED_ATTEMPT_REASON_AR,
-    });
+    await closeOpenAttempt(
+      db,
+      storage,
+      attempt,
+      {
+        status: 'EXPIRED',
+        failureReason: EXPIRED_ATTEMPT_REASON_AR,
+      },
+      now
+    );
     throw new DocumentValidationError('انتهت صلاحية محاولة الرفع. يرجى بدء محاولة رفع جديدة.');
   }
 
@@ -650,6 +661,7 @@ export async function rejectOversizedUpload(
   );
   const safeReason = toSafeFailureReason(err);
   const closed = await db.$transaction(async (tx) => {
+    await assertWritesAllowedInTx(tx, { now });
     const res = await tx.uploadAttempt.updateMany({
       where: {
         id: attempt.id,
@@ -1151,10 +1163,16 @@ export async function uploadAttemptBytes(
   }
 
   if (attempt.status === 'EXPIRED' || attempt.expiresAt.getTime() <= now.getTime()) {
-    await closeOpenAttempt(db, storage, attempt, {
-      status: 'EXPIRED',
-      failureReason: EXPIRED_ATTEMPT_REASON_AR,
-    });
+    await closeOpenAttempt(
+      db,
+      storage,
+      attempt,
+      {
+        status: 'EXPIRED',
+        failureReason: EXPIRED_ATTEMPT_REASON_AR,
+      },
+      now
+    );
     throw new DocumentValidationError('انتهت صلاحية محاولة الرفع. يرجى بدء محاولة رفع جديدة.');
   }
 
@@ -1179,12 +1197,18 @@ export async function uploadAttemptBytes(
         written.bytesWritten < attempt.expectedSizeBytes
           ? 'انقطع الرفع أو لم يكتمل حجم الملف المتوقع في الحجر.'
           : 'حجم البيانات المستلمة لا يطابق الحجم المتوقع للملف.';
-      await closeOpenAttempt(db, storage, attempt, {
-        status: 'FAILED',
-        bytesWritten: 0,
-        sha256: null,
-        failureReason: mismatchMsg,
-      });
+      await closeOpenAttempt(
+        db,
+        storage,
+        attempt,
+        {
+          status: 'FAILED',
+          bytesWritten: 0,
+          sha256: null,
+          failureReason: mismatchMsg,
+        },
+        now
+      );
       alreadyRecordedFailure = true;
       throw new DocumentValidationError(mismatchMsg, { file: mismatchMsg });
     }
@@ -1237,6 +1261,7 @@ export async function uploadAttemptBytes(
 
     const closed = await db
       .$transaction(async (tx) => {
+        await assertWritesAllowedInTx(tx, { now });
         const res = await tx.uploadAttempt.updateMany({
           where: {
             id: attempt.id,
@@ -1271,7 +1296,12 @@ export async function uploadAttemptBytes(
         }
         return true;
       })
-      .catch(() => false);
+      .catch((txErr) => {
+        if (isMaintenanceWriteBlockedError(txErr)) {
+          throw txErr;
+        }
+        return false;
+      });
 
     if (closed) {
       await storage.deleteQuarantine(attempt.quarantineKey).catch(() => false);
@@ -1464,10 +1494,16 @@ export async function finalizeUpload(
     }
   } else {
     if (attempt.status === 'EXPIRED' || attempt.expiresAt.getTime() <= now.getTime()) {
-      await closeOpenAttempt(db, storage, attempt, {
-        status: 'EXPIRED',
-        failureReason: EXPIRED_ATTEMPT_REASON_AR,
-      });
+      await closeOpenAttempt(
+        db,
+        storage,
+        attempt,
+        {
+          status: 'EXPIRED',
+          failureReason: EXPIRED_ATTEMPT_REASON_AR,
+        },
+        now
+      );
       throw new DocumentValidationError('انتهت صلاحية محاولة الرفع. يرجى بدء رفع جديد.');
     }
     if (attempt.status !== 'UPLOADED' && attempt.status !== 'FAILED') {
@@ -3009,11 +3045,14 @@ export async function cancelUploadAttempt(
   options?: DocumentServiceOptions
 ): Promise<{ attempt: UploadAttemptDTO; deletedQuarantine: boolean }> {
   assertActorAuthorized(actor, 'WRITE_DOCUMENTS');
+  await assertWritesAllowed(options?.prismaOverride, { now: options?.now });
   const validAttemptId = assertUuidOrThrow(attemptId, 'محاولة الرفع');
   const db = getDb(options);
   const storage = getStorage(options);
+  const now = options?.now ?? new Date();
 
   const txResult = await db.$transaction(async (tx) => {
+    await assertWritesAllowedInTx(tx, { now });
     const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT "id" FROM "upload_attempt" WHERE "id" = ${validAttemptId} FOR UPDATE
     `;
@@ -3090,7 +3129,7 @@ function assertValidBackupId(backupId: string): string {
 }
 
 function isRestoreModeEnabled(): boolean {
-  return isWorkerDispatchDisabled({ RESTORE_MODE: process.env.RESTORE_MODE });
+  return isRestoreModeEnvActive();
 }
 
 export async function pinDocumentVersionsForBackup(

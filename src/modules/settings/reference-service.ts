@@ -4,6 +4,7 @@ import { getPrismaClient } from '@/lib/auth';
 import { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized } from '@/modules/identity/authorize';
 import { recordAuditEvent } from '@/lib/audit';
+import { assertWritesAllowed, assertWritesAllowedInTx } from '@/modules/operations/backup-gate';
 import { normalizeArabicText } from '@/lib/normalization';
 import {
   claimIdempotencyKey,
@@ -161,6 +162,7 @@ export async function updateOfficeSettings(
   }
 
   const prisma = options?.prisma || getPrismaClient();
+  await assertWritesAllowed(prisma);
 
   const payloadForIdempotency = {
     expectedVersion: input.expectedVersion,
@@ -175,6 +177,7 @@ export async function updateOfficeSettings(
   return runWithIdempotencyRetry(
     () =>
       prisma.$transaction(async (tx) => {
+        await assertWritesAllowedInTx(tx);
         // 1. Idempotency claim
         const claim = await claimIdempotencyKey(tx, {
           actorId: actor.id,
@@ -475,10 +478,12 @@ export async function createReferenceItem(
   const normalizedCode = input.code?.trim() || null;
 
   const prisma = getPrismaClient();
+  await assertWritesAllowed(prisma);
 
   return runWithIdempotencyRetry(
     () =>
       prisma.$transaction(async (tx) => {
+        await assertWritesAllowedInTx(tx);
         const claim = await claimIdempotencyKey(tx, {
           actorId: actor.id,
           commandType: `createReferenceItem:${input.type}`,
@@ -718,9 +723,12 @@ export async function updateReferenceItem(
     isActive: input.isActive,
   };
 
+  await assertWritesAllowed(prisma);
+
   return runWithIdempotencyRetry(
     () =>
       prisma.$transaction(async (tx) => {
+        await assertWritesAllowedInTx(tx);
         const claim = await claimIdempotencyKey(tx, {
           actorId: actor.id,
           commandType: `updateReferenceItem:${input.type}`,

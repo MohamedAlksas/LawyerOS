@@ -809,6 +809,23 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
         sourceEnvironment: 'DISPOSABLE_RESTORE_DRILL',
         errorCode: null,
       };
+      // X-7edf24db41: verify POST /api/operations/restore-drills returns 503 while backup write gate is active
+      const blockedDuringGate = await postDrillReport({
+        reportUrl: origin,
+        reportToken: senderToken,
+        payload: verifiedPayload,
+        fetchImpl: senderFetchImpl,
+      });
+      expect(blockedDuringGate.ok).toBe(false);
+      expect(blockedDuringGate.status).toBe(503);
+      expect(blockedDuringGate.error ?? '').toContain('BACKUP_MAINTENANCE_ACTIVE');
+
+      // Temporarily deactivate write gate to report VERIFIED, replay, and stale drills
+      await prisma.systemMaintenanceGate.update({
+        where: { id: 'backup-write-gate' },
+        data: { active: false },
+      });
+
       const postVerified = await postDrillReport({
         reportUrl: origin,
         reportToken: senderToken,
@@ -869,6 +886,12 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
       expect(statusTextAfterStale).not.toContain(canaryMatterTitle);
       expect(statusTextAfterStale).not.toContain(opsDir!);
 
+      // Re-activate write gate before loading S14 so maintenance banner renders alongside drill evidence
+      await prisma.systemMaintenanceGate.update({
+        where: { id: 'backup-write-gate' },
+        data: { active: true },
+      });
+
       // 4. Reload S14 and verify separate integrity vs RPO/RTO target rendering + read-only card
       await page.goto('/settings/operations');
       await expect(page.getByTestId('ops-maintenance-gate-banner')).toBeVisible();
@@ -912,6 +935,10 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
       });
 
       // 5. Post newer FAILED drill via postDrillReport with 64-char errorCode and verify wrapping at normal + 200% zoom
+      await prisma.systemMaintenanceGate.update({
+        where: { id: 'backup-write-gate' },
+        data: { active: false },
+      });
       const failStartedAt = new Date(now.getTime() - 30_000);
       const postFailed = await postDrillReport({
         reportUrl: origin,

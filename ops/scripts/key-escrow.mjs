@@ -14,6 +14,9 @@ const MAX_SCRYPT_N = 1 << 20;
 const MAX_SCRYPT_R = 32;
 const MAX_SCRYPT_P = 8;
 const KEY_BYTES = 32;
+const SALT_BYTES = 16;
+const IV_BYTES = 12;
+const AUTH_TAG_BYTES = 16;
 
 function isPowerOfTwo(n) {
   return Number.isInteger(n) && n >= 1024 && (n & (n - 1)) === 0;
@@ -56,8 +59,8 @@ export function encryptKeyEscrowBundle({ passphrase, payload }) {
     throw new Error('INVALID_ESCROW_PAYLOAD: betterAuthSecret is required');
   }
 
-  const salt = crypto.randomBytes(16);
-  const iv = crypto.randomBytes(12);
+  const salt = crypto.randomBytes(SALT_BYTES);
+  const iv = crypto.randomBytes(IV_BYTES);
   const derivedKey = deriveKey(passphrase, salt);
   const plaintext = Buffer.from(
     JSON.stringify({
@@ -98,10 +101,35 @@ export function decryptKeyEscrowBundle({ bundle, passphrase, requiredKeyIds = []
     throw new Error('INVALID_ESCROW_BUNDLE: unsupported kdf or cipher algorithm');
   }
 
-  const salt = Buffer.from(bundle.kdf.saltBase64, 'base64');
-  const iv = Buffer.from(bundle.cipher.ivBase64, 'base64');
-  const authTag = Buffer.from(bundle.cipher.authTagBase64, 'base64');
-  const ciphertext = Buffer.from(bundle.ciphertextBase64, 'base64');
+  const saltBase64 = bundle.kdf?.saltBase64;
+  const ivBase64 = bundle.cipher?.ivBase64;
+  const authTagBase64 = bundle.cipher?.authTagBase64;
+  const ciphertextBase64 = bundle.ciphertextBase64;
+  if (
+    typeof saltBase64 !== 'string' || !saltBase64 ||
+    typeof ivBase64 !== 'string' || !ivBase64 ||
+    typeof authTagBase64 !== 'string' || !authTagBase64 ||
+    typeof ciphertextBase64 !== 'string' || !ciphertextBase64
+  ) {
+    throw new Error('INVALID_ESCROW_BUNDLE: missing or non-string cryptographic envelope fields');
+  }
+
+  const salt = Buffer.from(saltBase64, 'base64');
+  const iv = Buffer.from(ivBase64, 'base64');
+  const authTag = Buffer.from(authTagBase64, 'base64');
+  const ciphertext = Buffer.from(ciphertextBase64, 'base64');
+  if (salt.length !== SALT_BYTES) {
+    throw new Error(`INVALID_ESCROW_BUNDLE: salt must be ${SALT_BYTES} bytes`);
+  }
+  if (iv.length !== IV_BYTES) {
+    throw new Error(`INVALID_ESCROW_BUNDLE: iv must be ${IV_BYTES} bytes`);
+  }
+  if (authTag.length !== AUTH_TAG_BYTES) {
+    throw new Error(`INVALID_ESCROW_BUNDLE: authTag must be ${AUTH_TAG_BYTES} bytes`);
+  }
+  if (ciphertext.length === 0) {
+    throw new Error('INVALID_ESCROW_BUNDLE: ciphertext is empty');
+  }
 
   const derivedKey = deriveKey(passphrase, salt, {
     N: Number(bundle.kdf.N),
@@ -110,7 +138,9 @@ export function decryptKeyEscrowBundle({ bundle, passphrase, requiredKeyIds = []
   });
 
   const aad = Buffer.from(`${ESCROW_FORMAT}:v${ESCROW_SCHEMA_VERSION}`, 'utf8');
-  const decipher = crypto.createDecipheriv('aes-256-gcm', derivedKey, iv);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', derivedKey, iv, {
+    authTagLength: AUTH_TAG_BYTES,
+  });
   decipher.setAAD(aad);
   decipher.setAuthTag(authTag);
 

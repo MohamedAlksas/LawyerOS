@@ -6,6 +6,8 @@ import {
   assertWritesAllowedInTx,
   isBackupWriteGateActive,
   isBackupWriteGateActiveInTx,
+  isMaintenanceWriteBlockedError,
+  MaintenanceWriteBlockedError,
 } from './backup-gate';
 import { recordAuditEvent } from '@/lib/audit';
 import { getEnv, isWorkerDispatchDisabled, redactErrorMessage } from '@/lib/env';
@@ -997,6 +999,11 @@ export async function runExportWorkerTick(options?: {
           throw new ExportRenderError('تركيبة التقرير والصيغة غير مدعومة.');
         }
 
+        const preWriteNow = options?.now ?? new Date();
+        if (await isBackupWriteGateActive(prisma, preWriteNow)) {
+          throw new MaintenanceWriteBlockedError();
+        }
+
         const ext = claimedJob.format.toLowerCase() as 'pdf' | 'csv' | 'zip';
         const stored = await writeExportArtifactAtomically({
           exportJobId: claimedJob.id,
@@ -1021,6 +1028,9 @@ export async function runExportWorkerTick(options?: {
         const mimeType = mimeTypeForFormat(claimedJob.format);
 
         await prisma.$transaction(async (tx) => {
+          if (await isBackupWriteGateActiveInTx(tx, { now: readyAt })) {
+            throw new MaintenanceWriteBlockedError();
+          }
           const updatedReady = await tx.exportJob.updateMany({
             where: { id: claimedJob!.id, status: 'GENERATING' },
             data: {
@@ -1041,7 +1051,12 @@ export async function runExportWorkerTick(options?: {
 
           if (claimedJob!.jobRunId) {
             const updatedRun = await tx.jobRun.updateMany({
-              where: { id: claimedJob!.jobRunId, lockedBy: workerId },
+              where: {
+                id: claimedJob!.jobRunId,
+                lockedBy: workerId,
+                status: 'RUNNING',
+                leaseUntil: { gt: readyAt },
+              },
               data: {
                 status: 'SUCCEEDED',
                 lockedBy: null,
@@ -1101,20 +1116,36 @@ export async function runExportWorkerTick(options?: {
             continue;
           }
           if (verifyState === 'CONFIRMED_UNREFERENCED') {
-            await deleteExportArtifactIfExists({
-              storageKey: writtenStorageKey,
-              overrideRoot: options?.storageRoot,
-            }).catch(() => {});
+            const gateActive = await isBackupWriteGateActive(prisma, options?.now ?? new Date()).catch(
+              () => true
+            );
+            if (!gateActive) {
+              await deleteExportArtifactIfExists({
+                storageKey: writtenStorageKey,
+                overrideRoot: options?.storageRoot,
+              }).catch(() => {});
+            }
           }
+        }
+        if (isMaintenanceWriteBlockedError(err)) {
+          break;
         }
         const safeErr = toSafeExportErrorMessage(err);
         const failureAt = options?.now ?? new Date();
         try {
           await prisma.$transaction(async (tx) => {
+            if (await isBackupWriteGateActiveInTx(tx, { now: failureAt })) {
+              return;
+            }
             let ownsLease = !claimedJob!.jobRunId;
             if (claimedJob!.jobRunId) {
               const updatedRun = await tx.jobRun.updateMany({
-                where: { id: claimedJob!.jobRunId, lockedBy: workerId },
+                where: {
+                  id: claimedJob!.jobRunId,
+                  lockedBy: workerId,
+                  status: 'RUNNING',
+                  leaseUntil: { gt: failureAt },
+                },
                 data: {
                   status: 'FAILED',
                   lockedBy: null,
