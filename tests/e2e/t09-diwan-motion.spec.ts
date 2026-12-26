@@ -556,3 +556,339 @@ test('Document dropzone highlight, inbox bell no-replay on load, and finance zer
     await cleanupSeed(seed);
   }
 });
+
+test('R1-01-A..O: real dialog/confirm/quick-add exit ghosts spawn non-interactively, animate, clean up, and honor reduced motion', async ({
+  page,
+}) => {
+  const seed = await createSeedOwner(`diwan-r101-${randomUUID().slice(0, 6)}`);
+  await seedMotionFixture(seed);
+
+  try {
+    await signInWithTotp(page, seed.owner);
+    await page.goto('/today');
+    await expectShellReady(page);
+
+    // Helper: install MutationObserver on #app-shell-modal-root (and document.body fallback)
+    const installGhostObserver = async () => {
+      await page.evaluate(() => {
+        const w = window as unknown as {
+          __r101Log?: Array<{
+            ts: number;
+            event: 'added' | 'removed';
+            activeDialogs: number;
+            ghostCount: number;
+            inert: boolean;
+            ariaHidden: string | null;
+            pointerEvents: string;
+            hasId: boolean;
+            hasTestId: boolean;
+            role: string | null;
+            enabledControls: number;
+            animationName: string;
+            animationDuration: string;
+            webAnimations: number;
+            opacity: string;
+            transform: string;
+          }>;
+          __r101Obs?: MutationObserver;
+        };
+        w.__r101Obs?.disconnect();
+        w.__r101Log = [];
+        const root = document.getElementById('app-shell-modal-root') ?? document.body;
+        const snapshot = (event: 'added' | 'removed', ghost?: HTMLElement) => {
+          const activeDialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]').length;
+          const ghosts = document.querySelectorAll('[data-diwan-exit-ghost="true"]');
+          const el = ghost ?? (ghosts[0] as HTMLElement | undefined);
+          const cs = el ? getComputedStyle(el) : null;
+          const enabledControls = el
+            ? el.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled])').length
+            : 0;
+          w.__r101Log?.push({
+            ts: performance.now(),
+            event,
+            activeDialogs,
+            ghostCount: ghosts.length,
+            inert: el ? el.hasAttribute('inert') : false,
+            ariaHidden: el ? el.getAttribute('aria-hidden') : null,
+            pointerEvents: cs ? cs.pointerEvents : '',
+            hasId: el ? el.hasAttribute('id') : false,
+            hasTestId: el ? el.hasAttribute('data-testid') : false,
+            role: el ? el.getAttribute('role') : null,
+            enabledControls,
+            animationName: cs ? cs.animationName : '',
+            animationDuration: cs ? cs.animationDuration : '',
+            webAnimations: el && typeof el.getAnimations === 'function' ? el.getAnimations().length : 0,
+            opacity: cs ? cs.opacity : '',
+            transform: cs ? cs.transform : '',
+          });
+        };
+        const obs = new MutationObserver((mutations) => {
+          for (const m of mutations) {
+            for (const n of m.addedNodes) {
+              if (n instanceof HTMLElement) {
+                const ghost = n.matches('[data-diwan-exit-ghost="true"]')
+                  ? n
+                  : n.querySelector<HTMLElement>('[data-diwan-exit-ghost="true"]');
+                if (ghost) snapshot('added', ghost);
+              }
+            }
+            for (const n of m.removedNodes) {
+              if (n instanceof HTMLElement) {
+                const ghost = n.matches('[data-diwan-exit-ghost="true"]')
+                  ? n
+                  : n.querySelector<HTMLElement>('[data-diwan-exit-ghost="true"]');
+                if (ghost) snapshot('removed', ghost);
+              }
+            }
+          }
+        });
+        obs.observe(root, { childList: true, subtree: true });
+        w.__r101Obs = obs;
+      });
+    };
+
+    const readGhostLog = async () =>
+      page.evaluate(() => {
+        const w = window as unknown as { __r101Log?: Array<Record<string, unknown>> };
+        return w.__r101Log ?? [];
+      });
+
+    // 1) AccessibleDialog (Command Palette): Escape close creates sanitized animated exit ghost
+    const cmdTrigger = page.getByTestId('command-palette-trigger');
+    await installGhostObserver();
+    await cmdTrigger.click();
+    await expect(page.getByTestId('command-palette-dialog')).toBeVisible();
+    expect(await page.locator('[role="dialog"], [role="alertdialog"]').count()).toBe(1);
+    expect(await page.locator('[data-diwan-exit-ghost="true"]').count()).toBe(0);
+
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('command-palette-dialog')).toHaveCount(0);
+    await expect(cmdTrigger).toBeFocused();
+    await expect
+      .poll(async () => (await readGhostLog()).some((e) => e.event === 'added'), { timeout: 2000 })
+      .toBe(true);
+    await expect
+      .poll(async () => (await readGhostLog()).some((e) => e.event === 'removed'), { timeout: 2000 })
+      .toBe(true);
+
+    const cmdLog = await readGhostLog();
+    const cmdAdded = cmdLog.filter((e) => e.event === 'added');
+    expect(cmdAdded.length).toBe(1);
+    expect(cmdAdded[0].activeDialogs).toBe(0);
+    expect(cmdAdded[0].ghostCount).toBe(1);
+    expect(cmdAdded[0].inert).toBe(true);
+    expect(cmdAdded[0].ariaHidden).toBe('true');
+    expect(cmdAdded[0].pointerEvents).toBe('none');
+    expect(cmdAdded[0].hasId).toBe(false);
+    expect(cmdAdded[0].hasTestId).toBe(false);
+    expect(cmdAdded[0].role).toBeNull();
+    expect(cmdAdded[0].enabledControls).toBe(0);
+    expect(cmdAdded[0].animationName).toBe('diwanDialogExit');
+    expect(cmdAdded[0].animationDuration).toBe('0.155s');
+    expect(Number(cmdAdded[0].webAnimations)).toBeGreaterThanOrEqual(1);
+    expect(await page.locator('[data-diwan-exit-ghost="true"]').count()).toBe(0);
+    expect(await page.locator('[data-diwan-exit-ghost-wrapper="true"]').count()).toBe(0);
+
+    // 2) Quick-Add sheet: explicit close button creates exit ghost & unlocks body scroll
+    const quickAddBtn = page.getByTestId('header-quick-add-button');
+    await installGhostObserver();
+    await quickAddBtn.click();
+    await expect(page.getByTestId('quick-add-sheet')).toBeVisible();
+    await page.getByTestId('quick-add-close-button').click();
+    await expect(page.getByTestId('quick-add-sheet')).toHaveCount(0);
+    await expect(quickAddBtn).toBeFocused();
+    await expect
+      .poll(async () => (await readGhostLog()).filter((e) => e.event === 'removed').length, { timeout: 2000 })
+      .toBe(1);
+    const qaAdded = (await readGhostLog()).filter((e) => e.event === 'added');
+    expect(qaAdded.length).toBe(1);
+    expect(qaAdded[0].activeDialogs).toBe(0);
+    expect(qaAdded[0].animationName).toBe('diwanDialogExit');
+    const bodyState = await page.evaluate(() => ({
+      overflow: getComputedStyle(document.body).overflow,
+      pointerEvents: getComputedStyle(document.body).pointerEvents,
+    }));
+    expect(bodyState.overflow).not.toBe('hidden');
+    expect(bodyState.pointerEvents).not.toBe('none');
+
+    // 3) ConfirmModal (logout confirmation): cancel creates exit ghost and cleans up
+    await installGhostObserver();
+    await page.getByTestId('nav-button-logout').click();
+    await expect(page.getByTestId('confirm-modal')).toBeVisible();
+    await page.getByTestId('confirm-modal-cancel').click();
+    await expect(page.getByTestId('confirm-modal')).toHaveCount(0);
+    await expect
+      .poll(async () => (await readGhostLog()).filter((e) => e.event === 'removed').length, { timeout: 2000 })
+      .toBe(1);
+    const cfAdded = (await readGhostLog()).filter((e) => e.event === 'added');
+    expect(cfAdded.length).toBe(1);
+    expect(cfAdded[0].activeDialogs).toBe(0);
+    expect(cfAdded[0].inert).toBe(true);
+    expect(cfAdded[0].animationName).toBe('diwanDialogExit');
+
+    // 4) Immediate close & reopen removes stale exit ghost immediately
+    await installGhostObserver();
+    await quickAddBtn.click();
+    await expect(page.getByTestId('quick-add-sheet')).toBeVisible();
+    await page.evaluate(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    await quickAddBtn.click();
+    await expect(page.getByTestId('quick-add-sheet')).toBeVisible();
+    expect(await page.locator('[data-diwan-exit-ghost="true"]').count()).toBe(0);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('quick-add-sheet')).toHaveCount(0);
+    await expect
+      .poll(async () => page.locator('[data-diwan-exit-ghost="true"]').count(), { timeout: 2000 })
+      .toBe(0);
+
+    // 5) Route navigation leaves zero orphaned exit ghost nodes
+    await quickAddBtn.click();
+    await expect(page.getByTestId('quick-add-sheet')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.goto('/agenda');
+    await expectShellReady(page);
+    expect(await page.locator('[data-diwan-exit-ghost="true"]').count()).toBe(0);
+    expect(await page.locator('[data-diwan-exit-ghost-wrapper="true"]').count()).toBe(0);
+
+    // 6) R1-01-J: enabling reduced motion mid-exit immediately removes the exit ghost
+    await quickAddBtn.click();
+    await expect(page.getByTestId('quick-add-sheet')).toBeVisible();
+    const beforeMidExit = await page.evaluate(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await new Promise((r) => requestAnimationFrame(r));
+      return document.querySelectorAll('[data-diwan-exit-ghost="true"]').length;
+    });
+    expect(beforeMidExit).toBe(1);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect
+      .poll(async () => page.locator('[data-diwan-exit-ghost="true"]').count(), { timeout: 500 })
+      .toBe(0);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+    // Toggle real app reduced-motion switch in /settings and verify R1-01-H (no exit ghost created)
+    await page.goto('/settings');
+    await expectShellReady(page);
+    await page.getByTestId('toggle-reduced-motion').click();
+    await expect(page.locator('html')).toHaveAttribute('data-diwan-reduced-motion', 'true');
+    await installGhostObserver();
+    await page.getByTestId('header-quick-add-button').click();
+    await expect(page.getByTestId('quick-add-sheet')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('quick-add-sheet')).toHaveCount(0);
+    expect((await readGhostLog()).filter((e) => e.event === 'added').length).toBe(0);
+  } finally {
+    await cleanupSeed(seed);
+  }
+});
+
+test('R1-01-I: OS-only prefers-reduced-motion suppresses dialog exit ghost creation', async ({
+  page,
+}) => {
+  const seed = await createSeedOwner(`diwan-r101-osrm-${randomUUID().slice(0, 6)}`);
+  await seedMotionFixture(seed);
+
+  try {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await signInWithTotp(page, seed.owner);
+    await page.goto('/today');
+    await expectShellReady(page);
+
+    await page.evaluate(() => {
+      const w = window as unknown as { __osGhostAdded?: number };
+      w.__osGhostAdded = 0;
+      const root = document.getElementById('app-shell-modal-root') ?? document.body;
+      new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          for (const n of m.addedNodes) {
+            if (n instanceof HTMLElement && (n.matches('[data-diwan-exit-ghost="true"]') || n.querySelector('[data-diwan-exit-ghost="true"]'))) {
+              w.__osGhostAdded = (w.__osGhostAdded ?? 0) + 1;
+            }
+          }
+        }
+      }).observe(root, { childList: true, subtree: true });
+    });
+
+    await page.getByTestId('header-quick-add-button').click();
+    await expect(page.getByTestId('quick-add-sheet')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('quick-add-sheet')).toHaveCount(0);
+
+    const added = await page.evaluate(() => (window as unknown as { __osGhostAdded?: number }).__osGhostAdded ?? 0);
+    expect(added).toBe(0);
+  } finally {
+    await cleanupSeed(seed);
+  }
+});
+
+test('R1-01-M: tablet drawer animates exit ghost and stays usable during rapid close/reopen @tablet', async ({
+  page,
+}) => {
+  const seed = await createSeedOwner(`diwan-r101-tab-${randomUUID().slice(0, 6)}`);
+  await seedMotionFixture(seed);
+
+  try {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await signInWithTotp(page, seed.owner);
+    await page.goto('/today');
+    await expectShellReady(page);
+
+    await page.evaluate(() => {
+      const w = window as unknown as { __tabLog?: Array<{ event: string; animationName: string; inert: boolean; activeDialogs: number }> };
+      w.__tabLog = [];
+      const root = document.getElementById('app-shell-modal-root') ?? document.body;
+      new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          for (const n of m.addedNodes) {
+            if (n instanceof HTMLElement) {
+              const g = n.matches('[data-diwan-exit-ghost="true"]') ? n : n.querySelector<HTMLElement>('[data-diwan-exit-ghost="true"]');
+              if (g) {
+                w.__tabLog?.push({
+                  event: 'added',
+                  animationName: getComputedStyle(g).animationName,
+                  inert: g.hasAttribute('inert'),
+                  activeDialogs: document.querySelectorAll('[role="dialog"]').length,
+                });
+              }
+            }
+          }
+          for (const n of m.removedNodes) {
+            if (n instanceof HTMLElement) {
+              const g = n.matches('[data-diwan-exit-ghost="true"]') ? n : n.querySelector<HTMLElement>('[data-diwan-exit-ghost="true"]');
+              if (g) w.__tabLog?.push({ event: 'removed', animationName: '', inert: true, activeDialogs: document.querySelectorAll('[role="dialog"]').length });
+            }
+          }
+        }
+      }).observe(root, { childList: true, subtree: true });
+    });
+
+    const toggle = page.getByTestId('drawer-toggle-button');
+    await toggle.click();
+    await expect(page.getByTestId('tablet-drawer')).toBeVisible();
+    await page.getByTestId('drawer-close-button').click();
+    await expect(page.getByTestId('tablet-drawer')).toHaveCount(0);
+    await expect
+      .poll(async () => page.evaluate(() => ((window as unknown as { __tabLog?: Array<{ event: string }> }).__tabLog ?? []).filter((e) => e.event === 'removed').length), { timeout: 2000 })
+      .toBe(1);
+
+    const log = await page.evaluate(() => (window as unknown as { __tabLog?: Array<{ event: string; animationName: string; inert: boolean; activeDialogs: number }> }).__tabLog ?? []);
+    const added = log.filter((e) => e.event === 'added');
+    expect(added.length).toBe(1);
+    expect(added[0].animationName).toBe('diwanDrawerExit');
+    expect(added[0].inert).toBe(true);
+    expect(added[0].activeDialogs).toBe(0);
+
+    // Rapid close -> reopen keeps drawer functional with zero stale ghosts
+    await toggle.click();
+    await expect(page.getByTestId('tablet-drawer')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await toggle.click();
+    await expect(page.getByTestId('tablet-drawer')).toBeVisible();
+    expect(await page.locator('[data-diwan-exit-ghost="true"]').count()).toBe(0);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('tablet-drawer')).toHaveCount(0);
+    await expect(toggle).toBeFocused();
+  } finally {
+    await cleanupSeed(seed);
+  }
+});
