@@ -29,6 +29,7 @@ import {
   EmptyStateContainer,
 } from '@/components/presentation-state';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
+import { DiwanDisclosure, useSlidingIndicator } from '@/components/diwan-motion';
 import { IconStar } from '@/components/stitch-icons';
 
 interface MatterListClientProps {
@@ -84,7 +85,25 @@ export function MatterListClient({
     if (initialKind === 'CONSULTATION') return 'consultations';
     return 'all';
   });
-  const { pinnedMatterIds, togglePinMatter, recentMatters, showToast } = useDiwanPreferences();
+  const { pinnedMatterIds, togglePinMatter, recentMatters, showToast, isReducedMotion } = useDiwanPreferences();
+  const quickTabUnderlineRef = useSlidingIndicator(quickTab, { duration: 220 });
+  const [poppedPinId, setPoppedPinId] = useState<string | null>(null);
+  const pinPopTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (pinPopTimerRef.current !== null) window.clearTimeout(pinPopTimerRef.current);
+    };
+  }, []);
+  const handleTogglePin = (id: string, currentlyPinned: boolean) => {
+    togglePinMatter(id);
+    showToast(currentlyPinned ? 'تم إلغاء تثبيت الملف' : 'تم تثبيت الملف');
+    setPoppedPinId(id);
+    if (pinPopTimerRef.current !== null) window.clearTimeout(pinPopTimerRef.current);
+    pinPopTimerRef.current = window.setTimeout(() => {
+      pinPopTimerRef.current = null;
+      setPoppedPinId(null);
+    }, 220);
+  };
   const [view, setView] = useState<MatterView>({
     kind: initialKind,
     status: initialStatus,
@@ -617,7 +636,11 @@ export function MatterListClient({
             >
               {tab.label}
               {isSelected && (
-                <span aria-hidden="true" className="absolute bottom-0 inset-x-0 h-[3px] rounded-[2px] bg-[#15594B]" />
+                <span
+                  ref={quickTabUnderlineRef}
+                  aria-hidden="true"
+                  className="absolute bottom-0 inset-x-0 h-[3px] rounded-[2px] bg-[#15594B]"
+                />
               )}
             </button>
           );
@@ -640,15 +663,15 @@ export function MatterListClient({
                       type="button"
                       aria-label={pinned ? `إلغاء تثبيت ${rm.title}` : `تثبيت ${rm.title}`}
                       aria-pressed={pinned}
-                      onClick={() => {
-                        togglePinMatter(rm.id);
-                        showToast(pinned ? 'تم إلغاء تثبيت الملف' : 'تم تثبيت الملف');
-                      }}
+                      onClick={() => handleTogglePin(rm.id, pinned)}
                       className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] inline-flex items-center justify-center diwan-pressable ${
                         pinned ? 'text-[#A67124] bg-[#FFF1DA]/60' : 'text-[#8EA39B] hover:bg-[#F5F6F2]'
                       }`}
                     >
-                      <IconStar className="w-[18px] h-[18px]" filled={pinned} />
+                      <IconStar
+                        className={`w-[18px] h-[18px] ${poppedPinId === rm.id && !isReducedMotion ? 'diwan-pin-pop' : ''}`}
+                        filled={pinned}
+                      />
                     </button>
                     <Link href={`/matters/${rm.id}`} className="flex-1 min-w-0">
                       <div className="font-semibold text-[0.94rem] text-[#162E2A] hover:text-[#15594B] truncate">
@@ -780,9 +803,12 @@ export function MatterListClient({
         })()}
 
         {/* Advanced Filters (collapsed on < 640px by default, always visible on >= 640px) */}
-        <div
+        <DiwanDisclosure
+          open={mobileFiltersOpen}
           id="matters-advanced-filters"
-          className={`${mobileFiltersOpen ? 'block' : 'hidden'} sm:block space-y-3 pt-2 border-t border-[#E8F2ED] min-w-0 max-w-full`}
+          alwaysVisibleQuery="(min-width: 640px)"
+          alwaysVisibleClass="sm:block"
+          className="space-y-3 pt-2 border-t border-[#E8F2ED] min-w-0 max-w-full"
         >
         {/* Filter Pills */}
         <div className="flex flex-wrap items-center justify-between gap-3 min-w-0 max-w-full">
@@ -936,7 +962,7 @@ export function MatterListClient({
                       dismissClientPicker();
                     }
                   }}
-                  className="absolute top-full mt-1.5 start-0 z-30 w-72 max-w-[calc(100vw-2rem)] bg-white border border-[#E1E5DF] rounded-[9px] shadow-lg p-3 space-y-2 text-xs"
+                  className="absolute top-full mt-1.5 start-0 z-30 w-72 max-w-[calc(100vw-2rem)] bg-white border border-[#E1E5DF] rounded-[9px] shadow-lg p-3 space-y-2 text-xs diwan-popover-in"
                 >
                   <div className="flex items-center justify-between pb-1 border-b border-[#E8F2ED]">
                     <span className="font-semibold text-[#182E2A]">اختيار موكل</span>
@@ -1054,7 +1080,7 @@ export function MatterListClient({
             </label>
           </div>
         </div>
-        </div>
+        </DiwanDisclosure>
       </div>
 
       {/* Content Area */}
@@ -1147,17 +1173,17 @@ export function MatterListClient({
                             data-testid={`matter-pin-${matter.id}`}
                             aria-label={isPinned ? `إلغاء تثبيت ${matter.title}` : `تثبيت ${matter.title}`}
                             aria-pressed={isPinned}
-                            onClick={() => {
-                              togglePinMatter(matter.id);
-                              showToast(isPinned ? 'تم إلغاء تثبيت الملف' : 'تم تثبيت الملف');
-                            }}
+                            onClick={() => handleTogglePin(matter.id, isPinned)}
                             className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-[9px] inline-flex items-center justify-center diwan-pressable ${
                               isPinned
                                 ? 'text-[#A67124] bg-[#FFF1DA]/70'
                                 : 'text-[#8EA39B] hover:bg-[#F5F6F2] hover:text-[#15594B]'
                             }`}
                           >
-                            <IconStar className="w-4 h-4" filled={isPinned} />
+                            <IconStar
+                              className={`w-4 h-4 ${poppedPinId === matter.id && !isReducedMotion ? 'diwan-pin-pop' : ''}`}
+                              filled={isPinned}
+                            />
                           </button>
                         </td>
                         <td className="px-4 py-3 font-semibold">
@@ -1296,15 +1322,15 @@ export function MatterListClient({
                           type="button"
                           aria-label={isPinned ? `إلغاء تثبيت ${matter.title}` : `تثبيت ${matter.title}`}
                           aria-pressed={isPinned}
-                          onClick={() => {
-                            togglePinMatter(matter.id);
-                            showToast(isPinned ? 'تم إلغاء تثبيت الملف' : 'تم تثبيت الملف');
-                          }}
+                          onClick={() => handleTogglePin(matter.id, isPinned)}
                           className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-[9px] inline-flex items-center justify-center diwan-pressable shrink-0 ${
                             isPinned ? 'text-[#A67124] bg-[#FFF1DA]/70' : 'text-[#8EA39B] hover:bg-[#F5F6F2]'
                           }`}
                         >
-                          <IconStar className="w-4 h-4" filled={isPinned} />
+                          <IconStar
+                            className={`w-4 h-4 ${poppedPinId === matter.id && !isReducedMotion ? 'diwan-pin-pop' : ''}`}
+                            filled={isPinned}
+                          />
                         </button>
                         <bdi dir="ltr" className="font-mono text-xs text-[#15594B] bg-[#F5F6F2] px-2 py-0.5 rounded border border-[#DFE6DF] inline-block font-bold">
                           {matter.fileCode}

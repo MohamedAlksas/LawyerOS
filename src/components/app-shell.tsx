@@ -455,6 +455,7 @@ export function AppShell({ children }: AppShellProps) {
         <MobileBottomNav
           navRef={mobileNavRef}
           isDrawerOpen={isDrawerOpen}
+          isQuickAddOpen={isQuickAddOpen}
           onOpenDrawer={(opener) => {
             drawerOpenerRef.current = opener;
             setIsDrawerOpen(true);

@@ -21,6 +21,7 @@ import type {
 import { formatCairoDateArabic } from '@/lib/cairo-date';
 import { normalizeArabicDigits } from '@/lib/normalization';
 import { EmptyStateContainer, ErrorContainer, LoadingIndicator } from '@/components/presentation-state';
+import { useNewItemIds } from '@/components/diwan-motion';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import {
   formatCairoInstantArabic,
@@ -90,6 +91,7 @@ const RULE_EVENT_LABELS: Record<ReminderRuleDTO['eventType'], string> = {
 export function InboxView({ initialOverview, initialError }: InboxViewProps) {
   const router = useRouter();
   const [overview, setOverview] = useState<InboxOverviewDTO | null>(initialOverview);
+  const newInboxItemIds = useNewItemIds(overview ? overview.items.map((item) => item.id) : []);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -635,7 +637,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                 data-testid={`inbox-item-${item.id}`}
                 className={`p-5 transition-colors flex flex-col lg:flex-row lg:items-start justify-between gap-4 min-w-0 ${
                   item.isRead ? 'bg-white' : 'bg-[#F7F8F5]'
-                }`}
+                } ${newInboxItemIds.has(item.id) ? 'diwan-list-insert' : ''}`}
               >
                 <div className="space-y-2 flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">

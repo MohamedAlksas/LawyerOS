@@ -4,7 +4,12 @@ import { toLocalizedErrorMessage } from '@/lib/localized-error';
 import { formatEgpPiastres } from '@/lib/egp-money';
 import { formatCairoDateArabic, formatCairoInstantArabic } from '@/lib/cairo-date';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
-import { useSlidingIndicator } from '@/components/diwan-motion';
+import {
+  DiwanDetailsDisclosure,
+  DiwanDisclosure,
+  useNewItemIds,
+  useSlidingIndicator,
+} from '@/components/diwan-motion';
 import { useAppShellViewLocked } from '@/components/app-shell';
 import { buildContextualReturnNoticeMessage } from '@/lib/contextual-return-notice';
 import {
@@ -184,8 +189,23 @@ export function MatterDetailClient({
   const canLeavePage = useCanLeavePage();
   const viewLocked = useAppShellViewLocked();
   const { consumePendingReturnFocus } = useQuickAddContext();
-  const { privacyMode, maskMoneyDisplay, pinnedMatterIds, togglePinMatter, recordRecentMatter, showToast } =
-    useDiwanPreferences();
+  const {
+    privacyMode,
+    maskMoneyDisplay,
+    pinnedMatterIds,
+    togglePinMatter,
+    recordRecentMatter,
+    showToast,
+    isReducedMotion,
+  } = useDiwanPreferences();
+  const [pinPopped, setPinPopped] = useState(false);
+  const pinPopTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (pinPopTimerRef.current !== null) window.clearTimeout(pinPopTimerRef.current);
+    };
+  }, []);
+  const newActivityIds = useNewItemIds((initialExtras?.activity ?? []).map((a) => a.id));
   const [matter, setMatter] = useState<MatterDTO>(initialMatter);
   // U8: router.refresh() supplies a newly confirmed aggregate. Replace the
   // optimistic local copy with it instead of keeping the first server render.
@@ -2081,6 +2101,12 @@ export function MatterDetailClient({
                   const wasPinned = pinnedMatterIds.has(matter.id);
                   togglePinMatter(matter.id);
                   showToast(wasPinned ? 'تم إلغاء تثبيت الملف' : 'تم تثبيت الملف للوصول السريع');
+                  setPinPopped(true);
+                  if (pinPopTimerRef.current !== null) window.clearTimeout(pinPopTimerRef.current);
+                  pinPopTimerRef.current = window.setTimeout(() => {
+                    pinPopTimerRef.current = null;
+                    setPinPopped(false);
+                  }, 220);
                 }}
                 className={`inline-flex items-center justify-center w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 ${
                   pinnedMatterIds.has(matter.id)
@@ -2088,7 +2114,10 @@ export function MatterDetailClient({
                     : 'text-[#8EA39B] hover:bg-[#F5F6F2] hover:text-[#15594B]'
                 }`}
               >
-                <IconStar className="w-5 h-5" filled={pinnedMatterIds.has(matter.id)} />
+                <IconStar
+                  className={`w-5 h-5 ${pinPopped && !isReducedMotion ? 'diwan-pin-pop' : ''}`}
+                  filled={pinnedMatterIds.has(matter.id)}
+                />
               </button>
               {isMatterArchived ? (
                 <span
@@ -2168,7 +2197,12 @@ export function MatterDetailClient({
             <span aria-hidden="true">{managementOpen ? '−' : '+'}</span>
           </button>
         )}
-        <div id="matter-management" className={!isMatterArchived && !managementOpen ? 'hidden lg:block' : ''}>
+        <DiwanDisclosure
+          open={isMatterArchived || managementOpen}
+          id="matter-management"
+          alwaysVisibleQuery="(min-width: 1024px)"
+          alwaysVisibleClass="lg:block"
+        >
           <div className="flex flex-wrap items-center gap-2">
             {!isMatterArchived ? (
               <>
@@ -2221,7 +2255,7 @@ export function MatterDetailClient({
               </button>
             ) : null}
           </div>
-        </div>
+        </DiwanDisclosure>
 
         {/* Quick Contextual Actions Strip */}
         {!isMatterArchived && (
@@ -4025,7 +4059,12 @@ export function MatterDetailClient({
             ) : (
               <div className="divide-y divide-[#E8EDE8]">
                 {initialExtras.activity.map((act) => (
-                  <div key={act.id} className="flex items-start gap-2.5 py-3">
+                  <div
+                    key={act.id}
+                    className={`flex items-start gap-2.5 py-3 ${
+                      newActivityIds.has(act.id) ? 'diwan-list-insert' : ''
+                    }`}
+                  >
                     <span className="w-2 h-2 rounded-full bg-[#3EA585] shrink-0 mt-2" aria-hidden="true" />
                     <div className="min-w-0 flex-1">
                       <div className="text-[0.92rem] font-medium text-[#162E2A]">{act.label}</div>
@@ -4066,9 +4105,8 @@ export function MatterDetailClient({
               <p className="text-xs text-[#586B65] italic">لا توجد ملاحظات داخلية مدونة.</p>
             )}
             {Boolean(matter.noteRevisions?.length) && (
-              <details className="mt-3 text-xs">
-                <summary className="cursor-pointer font-semibold">سجل تعديل الملاحظات</summary>
-                <ol className="mt-2 space-y-2">
+              <DiwanDetailsDisclosure summary="سجل تعديل الملاحظات" className="mt-3 text-xs">
+                <ol className="space-y-2">
                   {matter.noteRevisions?.map((revision) => (
                     <li key={revision.version} className="rounded border border-[#E8F2ED] p-2">
                       <time dateTime={revision.createdAt}>{formatCairoDateOnly(revision.createdAt)}</time>
@@ -4076,7 +4114,7 @@ export function MatterDetailClient({
                     </li>
                   ))}
                 </ol>
-              </details>
+              </DiwanDetailsDisclosure>
             )}
           </div>
           </div>

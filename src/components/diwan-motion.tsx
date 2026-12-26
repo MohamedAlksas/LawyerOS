@@ -1,14 +1,17 @@
 'use client';
 
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { useDiwanPreferences } from './diwan-preferences';
 
-const FLIP_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)';
-const FLIP_DURATION_MS = 260;
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+export const DIWAN_EASE = 'cubic-bezier(0.16, 1, 0.3, 1)';
+export const DIWAN_FLIP_DURATION_MS = 260;
+export const DIWAN_EXIT_DURATION_MS = 155;
 
 /**
- * Triggers the Diwan 2.0 `diwan-arrive` transition ONLY when the route pathname changes.
+ * Triggers the Diwan `diwan-arrive` transition ONLY when the route pathname changes.
  * Data refreshes on the same pathname never replay the arrival animation.
  */
 export function DiwanPageTransition({
@@ -32,22 +35,48 @@ export function DiwanPageTransition({
 }
 
 /**
- * Smoothly slides an active highlight indicator element across sibling links/tabs
+ * Smoothly slides an active highlight indicator element across sibling links/tabs/options
  * using the Web Animations API FLIP technique, guarded by `!isReducedMotion`.
+ * Handles zero-rect guards, rapid interruptions, and immediate reduced-motion cancellation.
  */
-export function useSlidingIndicator(activeKey: string | null | undefined) {
+export function useSlidingIndicator(
+  activeKey: string | null | undefined,
+  options?: { duration?: number }
+) {
+  const duration = options?.duration ?? DIWAN_FLIP_DURATION_MS;
   const indicatorRef = useRef<HTMLSpanElement | null>(null);
   const prevRectRef = useRef<DOMRect | null>(null);
+  const activeAnimRef = useRef<Animation | null>(null);
   const { isReducedMotion } = useDiwanPreferences();
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const el = indicatorRef.current;
-    if (!el) return;
+    if (!el) {
+      activeAnimRef.current?.cancel();
+      activeAnimRef.current = null;
+      return;
+    }
+
+    // If an animation is currently running, capture its live visual rect before canceling.
+    const liveRect = activeAnimRef.current ? el.getBoundingClientRect() : null;
+    if (activeAnimRef.current) {
+      activeAnimRef.current.cancel();
+      activeAnimRef.current = null;
+    }
+
     const nextRect = el.getBoundingClientRect();
-    const prevRect = prevRectRef.current;
+    const prevRect = liveRect ?? prevRectRef.current;
     prevRectRef.current = nextRect;
 
-    if (isReducedMotion || !prevRect || typeof el.animate !== 'function') {
+    if (
+      isReducedMotion ||
+      !prevRect ||
+      prevRect.width === 0 ||
+      prevRect.height === 0 ||
+      nextRect.width === 0 ||
+      nextRect.height === 0 ||
+      typeof el.animate !== 'function'
+    ) {
       return;
     }
 
@@ -77,15 +106,535 @@ export function useSlidingIndicator(activeKey: string | null | undefined) {
         },
       ],
       {
-        duration: FLIP_DURATION_MS,
-        easing: FLIP_EASING,
+        duration,
+        easing: DIWAN_EASE,
       }
     );
+    activeAnimRef.current = anim;
+
+    const handleFinish = () => {
+      if (activeAnimRef.current === anim) {
+        activeAnimRef.current = null;
+      }
+    };
+    anim.addEventListener('finish', handleFinish, { once: true });
+    anim.addEventListener('cancel', handleFinish, { once: true });
 
     return () => {
       anim.cancel();
+      if (activeAnimRef.current === anim) {
+        activeAnimRef.current = null;
+      }
     };
-  }, [activeKey, isReducedMotion]);
+  }, [activeKey, duration, isReducedMotion]);
 
   return indicatorRef;
+}
+
+/**
+ * Keeps an overlay/dialog/sheet mounted briefly for its exit animation when `!isReducedMotion`.
+ * Under reduced motion, closes synchronously with zero exit delay.
+ * Rapid close→reopen cancels any pending unmount timer cleanly.
+ */
+export function useAnimatedPresence(isOpen: boolean, exitDurationMs = DIWAN_EXIT_DURATION_MS) {
+  const { isReducedMotion } = useDiwanPreferences();
+  const [rendered, setRendered] = useState(isOpen);
+  const [isClosing, setIsClosing] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+  if (prevIsOpen !== isOpen) {
+    setPrevIsOpen(isOpen);
+    if (isOpen) {
+      setRendered(true);
+      setIsClosing(false);
+    } else if (isReducedMotion) {
+      setRendered(false);
+      setIsClosing(false);
+    } else if (rendered) {
+      setIsClosing(true);
+    }
+  }
+
+  useEffect(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+
+    if (isOpen) {
+      return;
+    }
+
+    if (isReducedMotion) {
+      const raf = window.requestAnimationFrame(() => {
+        setRendered(false);
+        setIsClosing(false);
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+
+    if (rendered) {
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        setRendered(false);
+        setIsClosing(false);
+      }, exitDurationMs);
+    }
+
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, [isOpen, isReducedMotion, rendered, exitDurationMs]);
+
+  if (isReducedMotion) {
+    return { shouldRender: isOpen, isClosing: false };
+  }
+
+  return { shouldRender: isOpen || rendered, isClosing: !isOpen && isClosing };
+}
+
+/**
+ * Smooth collapsible disclosure powered by WAAPI height/opacity animation.
+ * - Zero hidden focus targets (`inert` applied immediately when closing/collapsed).
+ * - Handles responsive breakpoints via `alwaysVisibleQuery` (e.g. `(min-width: 1024px)`).
+ * - Handles rapid reversals from live mid-flight height.
+ * - Synchronous zero-animation toggle under reduced motion.
+ */
+export function DiwanDisclosure({
+  open,
+  id,
+  alwaysVisibleQuery,
+  alwaysVisibleClass = '',
+  className = '',
+  children,
+}: {
+  open: boolean;
+  id?: string;
+  alwaysVisibleQuery?: string;
+  alwaysVisibleClass?: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const animRef = useRef<Animation | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const hasMountedRef = useRef(false);
+  const { isReducedMotion } = useDiwanPreferences();
+  const [isCollapsedDom, setIsCollapsedDom] = useState(!open);
+  const [prevOpen, setPrevOpen] = useState(open);
+
+  if (prevOpen !== open) {
+    setPrevOpen(open);
+    if (open) {
+      setIsCollapsedDom(false);
+    } else if (isReducedMotion) {
+      setIsCollapsedDom(true);
+    }
+  }
+
+  const applyVisibilityAndInert = useCallback((el: HTMLDivElement, shouldShow: boolean) => {
+    if (shouldShow) {
+      el.hidden = false;
+      el.removeAttribute('inert');
+      el.style.display = '';
+    } else {
+      el.setAttribute('inert', '');
+      el.hidden = true;
+      el.style.display = 'none';
+    }
+    el.style.height = '';
+    el.style.overflow = '';
+    el.style.opacity = '';
+  }, []);
+
+  useEffect(() => {
+    if (!alwaysVisibleQuery || typeof window === 'undefined') return;
+    const mq = window.matchMedia(alwaysVisibleQuery);
+    const onBreakpoint = () => {
+      const el = ref.current;
+      if (!el) return;
+      if (animRef.current) {
+        animRef.current.cancel();
+        animRef.current = null;
+      }
+      if (mq.matches) {
+        el.hidden = false;
+        el.removeAttribute('inert');
+        el.style.display = '';
+        el.style.height = '';
+        el.style.overflow = '';
+        el.style.opacity = '';
+      } else {
+        applyVisibilityAndInert(el, open);
+      }
+    };
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onBreakpoint);
+      return () => mq.removeEventListener('change', onBreakpoint);
+    }
+    mq.addListener(onBreakpoint);
+    return () => mq.removeListener(onBreakpoint);
+  }, [alwaysVisibleQuery, applyVisibilityAndInert, open]);
+
+  useIsomorphicLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+
+    const isAlwaysVisible =
+      alwaysVisibleQuery && typeof window !== 'undefined'
+        ? window.matchMedia(alwaysVisibleQuery).matches
+        : false;
+
+    if (isAlwaysVisible) {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      if (animRef.current) {
+        animRef.current.cancel();
+        animRef.current = null;
+      }
+      el.hidden = false;
+      el.removeAttribute('inert');
+      el.style.display = '';
+      el.style.height = '';
+      el.style.overflow = '';
+      el.style.opacity = '';
+      hasMountedRef.current = true;
+      return;
+    }
+
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      applyVisibilityAndInert(el, open);
+      return;
+    }
+
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+
+    const wasRunning = Boolean(animRef.current);
+    const currentHeight = wasRunning ? el.getBoundingClientRect().height : open ? 0 : el.scrollHeight;
+    const currentOpacity = wasRunning ? Number.parseFloat(getComputedStyle(el).opacity || '1') : open ? 0 : 1;
+
+    if (animRef.current) {
+      animRef.current.cancel();
+      animRef.current = null;
+    }
+
+    if (isReducedMotion || typeof el.animate !== 'function') {
+      applyVisibilityAndInert(el, open);
+      setIsCollapsedDom(!open);
+      return;
+    }
+
+    if (open) {
+      el.hidden = false;
+      el.removeAttribute('inert');
+      el.style.display = '';
+      el.style.height = 'auto';
+      el.style.overflow = 'hidden';
+      const targetHeight = el.scrollHeight;
+      el.style.height = `${currentHeight}px`;
+
+      const anim = el.animate(
+        [
+          { height: `${currentHeight}px`, opacity: String(currentOpacity) },
+          { height: `${targetHeight}px`, opacity: '1' },
+        ],
+        { duration: 180, easing: DIWAN_EASE }
+      );
+      animRef.current = anim;
+      anim.addEventListener(
+        'finish',
+        () => {
+          if (animRef.current === anim) {
+            animRef.current = null;
+            el.style.height = '';
+            el.style.overflow = '';
+            el.style.opacity = '';
+          }
+        },
+        { once: true }
+      );
+    } else {
+      // Prevent focus entering a closing disclosure immediately.
+      el.setAttribute('inert', '');
+      el.style.overflow = 'hidden';
+
+      const finishClose = () => {
+        if (closeTimerRef.current !== null) {
+          window.clearTimeout(closeTimerRef.current);
+          closeTimerRef.current = null;
+        }
+        applyVisibilityAndInert(el, false);
+        setIsCollapsedDom(true);
+      };
+
+      const anim = el.animate(
+        [
+          { height: `${currentHeight}px`, opacity: String(currentOpacity) },
+          { height: '0px', opacity: '0' },
+        ],
+        { duration: 160, easing: DIWAN_EASE }
+      );
+      animRef.current = anim;
+      anim.addEventListener(
+        'finish',
+        () => {
+          if (animRef.current === anim) {
+            animRef.current = null;
+            finishClose();
+          }
+        },
+        { once: true }
+      );
+      // Safety fallback so collapsed final state never depends solely on animation finish.
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        if (animRef.current === anim) {
+          anim.cancel();
+          animRef.current = null;
+        }
+        finishClose();
+      }, 190);
+    }
+
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      if (animRef.current) {
+        animRef.current.cancel();
+        animRef.current = null;
+      }
+    };
+  }, [open, alwaysVisibleQuery, applyVisibilityAndInert, isReducedMotion]);
+
+  const shouldApplyHidden = !open && (isReducedMotion || isCollapsedDom);
+  const resolvedClass = shouldApplyHidden ? `hidden ${alwaysVisibleClass} ${className}`.trim() : className;
+
+  return (
+    <div ref={ref} id={id} className={resolvedClass}>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * Accessible collapsible replacement for raw <details>, animating smoothly without
+ * leaving hidden focus targets when collapsed.
+ */
+export function DiwanDetailsDisclosure({
+  summary,
+  defaultOpen = false,
+  className = '',
+  children,
+}: {
+  summary: React.ReactNode;
+  defaultOpen?: boolean;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const contentId = React.useId();
+
+  return (
+    <div className={className}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={contentId}
+        onClick={() => setOpen((prev) => !prev)}
+        className="w-full min-h-[44px] flex items-center justify-between gap-2 text-start font-bold cursor-pointer rounded-[8px] px-2 py-1.5 hover:bg-[#F5F9F6] text-[#162E2A] focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 diwan-pressable"
+      >
+        <span>{summary}</span>
+        <svg
+          viewBox="0 0 24 24"
+          className={`w-4 h-4 shrink-0 text-[#586E68] transition-transform duration-[180ms] ${open ? 'rotate-180' : ''}`}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={2}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <polyline points="6 9 12 15 18 9" />
+        </svg>
+      </button>
+      <DiwanDisclosure open={open} id={contentId} className="pt-2">
+        {children}
+      </DiwanDisclosure>
+    </div>
+  );
+}
+
+const EMPTY_ID_SET = new Set<string>();
+
+/**
+ * Tracks strictly newly inserted IDs after initial mount so list items animate ONCE
+ * on genuine arrival and NEVER replay/stagger on first render, polling, or navigation.
+ */
+export function useNewItemIds(ids: readonly string[], durationMs = 260): Set<string> {
+  const { isReducedMotion } = useDiwanPreferences();
+  const seenRef = useRef<Set<string> | null>(null);
+  const clearTimerRef = useRef<number | null>(null);
+  const [newIds, setNewIds] = useState<Set<string>>(EMPTY_ID_SET);
+  const idsSignature = ids.join('\0');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onSessionEnded = () => {
+      seenRef.current = null;
+      setNewIds((prev) => (prev.size === 0 ? prev : EMPTY_ID_SET));
+    };
+    window.addEventListener('lawoffice:session-ended', onSessionEnded);
+    return () => window.removeEventListener('lawoffice:session-ended', onSessionEnded);
+  }, []);
+
+  useEffect(() => {
+    const currentIds = idsSignature ? idsSignature.split('\0') : [];
+    if (seenRef.current === null) {
+      seenRef.current = new Set(currentIds);
+      return;
+    }
+
+    const added: string[] = [];
+    for (const id of currentIds) {
+      if (id && !seenRef.current.has(id)) {
+        added.push(id);
+        seenRef.current.add(id);
+      }
+    }
+
+    if (added.length === 0 || isReducedMotion) {
+      return;
+    }
+
+    const addedSet = new Set(added);
+    const raf = window.requestAnimationFrame(() => {
+      setNewIds(addedSet);
+    });
+
+    if (clearTimerRef.current !== null) {
+      window.clearTimeout(clearTimerRef.current);
+    }
+    clearTimerRef.current = window.setTimeout(() => {
+      clearTimerRef.current = null;
+      setNewIds((prev) => (prev.size === 0 ? prev : EMPTY_ID_SET));
+    }, durationMs);
+
+    return () => {
+      window.cancelAnimationFrame(raf);
+      if (clearTimerRef.current !== null) {
+        window.clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = null;
+      }
+    };
+  }, [idsSignature, isReducedMotion, durationMs]);
+
+  return isReducedMotion ? EMPTY_ID_SET : newIds;
+}
+
+/**
+ * Restrained SVG checkmark that draws its stroke (320ms) ONLY on confirmed success
+ * when `!isReducedMotion`. Static completed check under reduced motion.
+ */
+export function DiwanCheckmark({
+  animate = true,
+  className = 'w-4 h-4',
+  dataTestId,
+}: {
+  animate?: boolean;
+  className?: string;
+  dataTestId?: string;
+}) {
+  const { isReducedMotion } = useDiwanPreferences();
+  const shouldAnimate = animate && !isReducedMotion;
+
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className={`${className} shrink-0 fill-none stroke-current`}
+      strokeWidth={2.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      data-testid={dataTestId}
+    >
+      <path d="M20 6L9 17l-5-5" className={shouldAnimate ? 'diwan-tick-path' : undefined} />
+    </svg>
+  );
+}
+
+/**
+ * Visual-only RTL-logical pill switch track and thumb to pair inside existing
+ * `aria-pressed` toggle buttons without changing accessible semantics or labels.
+ */
+export function DiwanSwitchVisual({
+  checked,
+  onDark = false,
+}: {
+  checked: boolean;
+  onDark?: boolean;
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`diwan-switch-track ${checked ? 'is-on' : ''} ${
+        onDark ? 'border border-white/50 !bg-white/25' : ''
+      }`.trim()}
+    >
+      <span className="diwan-switch-thumb" />
+    </span>
+  );
+}
+
+/**
+ * Small reusable helper for clipboard copy buttons (resets confirmation after durationMs).
+ * No clipboard permissions are requested until invoked.
+ */
+export function useCopyConfirmation(durationMs = 1800) {
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const copyText = useCallback(
+    async (text: string, key = 'default'): Promise<boolean> => {
+      if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+        return false;
+      }
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopiedKey(key);
+        if (timerRef.current !== null) {
+          window.clearTimeout(timerRef.current);
+        }
+        timerRef.current = window.setTimeout(() => {
+          timerRef.current = null;
+          setCopiedKey(null);
+        }, durationMs);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [durationMs]
+  );
+
+  return { copiedKey, copyText };
 }

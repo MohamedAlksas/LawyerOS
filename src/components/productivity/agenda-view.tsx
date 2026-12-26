@@ -38,6 +38,7 @@ import {
   IconWarning,
 } from '@/components/stitch-icons';
 import { AgendaNavTabs } from './agenda-nav-tabs';
+import { DiwanDisclosure, useSlidingIndicator } from '@/components/diwan-motion';
 import { buildSaturdayMonthGrid } from './diwan-today-helpers';
 import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
 import {
@@ -297,6 +298,12 @@ export function AgendaView({
   const [view, setView] = useState<AgendaViewMode>(initialFilters.view);
   const [courtMode, setCourtMode] = useState<boolean>(initialCourtMode);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [monthSlide, setMonthSlide] = useState<{ dir: 'next' | 'prev' | null; seq: number }>({
+    dir: null,
+    seq: 0,
+  });
+  const normalizedRangeView = view === 'today' ? 'day' : view;
+  const rangeIndicatorRef = useSlidingIndicator(normalizedRangeView, { duration: 220 });
   const [courtDate, setCourtDate] = useState<string>(
     initialCourtMode
       ? initialAgenda?.anchorDate ?? initialFilters.anchorDate
@@ -818,6 +825,7 @@ export function AgendaView({
       nextDate = addCairoDays(safeAnchor, direction * 7);
     } else if (view === 'month') {
       nextDate = shiftCairoMonth(safeAnchor, direction);
+      setMonthSlide((prev) => ({ dir: direction > 0 ? 'next' : 'prev', seq: prev.seq + 1 }));
     } else {
       nextDate = addCairoDays(safeAnchor, direction * 7);
     }
@@ -1449,7 +1457,7 @@ export function AgendaView({
                 { id: 'month', label: 'شهر', testId: 'agenda-view-month' },
               ] as const
             ).map((opt) => {
-              const isSelected = view === opt.id || (opt.id === 'day' && view === 'today');
+              const isSelected = normalizedRangeView === opt.id;
               return (
               <button
                 key={opt.id}
@@ -1457,12 +1465,19 @@ export function AgendaView({
                 data-testid={opt.testId}
                 aria-pressed={isSelected}
                 onClick={() => applyFilterChange({ view: opt.id })}
-                className={`px-2.5 lg:px-4 py-2 min-w-[44px] rounded-[9px] text-sm font-bold border transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
+                className={`relative isolate px-2.5 lg:px-4 py-2 min-w-[44px] rounded-[9px] text-sm font-bold border transition-colors min-h-[44px] diwan-pressable focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
                   isSelected
-                    ? 'bg-[#15594B] text-white border-[#15594B]'
+                    ? 'text-white border-[#15594B]'
                     : 'bg-white text-[#182E2A] border-[#E1E5DF] hover:bg-[#F7F8F5]'
                 }`}
               >
+                {isSelected && (
+                  <span
+                    ref={rangeIndicatorRef}
+                    aria-hidden="true"
+                    className="absolute inset-0 -z-10 rounded-[8px] bg-[#15594B] pointer-events-none"
+                  />
+                )}
                 {opt.label}
               </button>
               );
@@ -1485,7 +1500,13 @@ export function AgendaView({
             </p>
           )}
         </div>
-        <div id="agenda-extra-tools" className={toolsOpen ? 'space-y-3' : 'hidden lg:block space-y-3'}>
+        <DiwanDisclosure
+          open={toolsOpen}
+          id="agenda-extra-tools"
+          alwaysVisibleQuery="(min-width: 1024px)"
+          alwaysVisibleClass="lg:block"
+          className="space-y-3"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
               <button
@@ -1606,7 +1627,7 @@ export function AgendaView({
               </label>
             </div>
           </div>
-        </div>
+        </DiwanDisclosure>
       </section>
 
       {/* Body States (Screen-only; print uses the dedicated Word-style roll above) */}
@@ -1697,10 +1718,13 @@ export function AgendaView({
             onSelectDay={(dateStr) => applyFilterChange({ view: 'day', anchorDate: dateStr })}
             onStepMonth={(dir) => {
               const nextDate = shiftCairoMonth(anchorDate, dir);
+              setMonthSlide((prev) => ({ dir: dir > 0 ? 'next' : 'prev', seq: prev.seq + 1 }));
               applyFilterChange({ view: 'month', anchorDate: nextDate, selectedMonthDate: nextDate });
             }}
+            monthSlide={monthSlide}
             onJumpToday={() => {
               const today = agenda.cairoToday;
+              setMonthSlide({ dir: null, seq: 0 });
               applyFilterChange({ view: 'month', anchorDate: today, selectedMonthDate: today });
             }}
             buildGroupedByDate={buildGroupedByDate}
@@ -1899,6 +1923,7 @@ function AgendaResultsSection({
   onSelectMonthDate,
   onSelectDay,
   onStepMonth,
+  monthSlide,
   onJumpToday,
   buildGroupedByDate,
   renderDayBucketContent,
@@ -1910,6 +1935,7 @@ function AgendaResultsSection({
   onSelectMonthDate: (dateStr: string) => void;
   onSelectDay: (dateStr: string) => void;
   onStepMonth: (dir: -1 | 1) => void;
+  monthSlide?: { dir: 'next' | 'prev' | null; seq: number };
   onJumpToday: () => void;
   buildGroupedByDate: (dto: AgendaDTO) => {
     byDate: Map<string, { timed: RenderableAgendaItem[]; untimed: RenderableAgendaItem[] }>;
@@ -2140,7 +2166,16 @@ function AgendaResultsSection({
               aria-label="أيام الشهر"
               className="overflow-x-auto max-w-full focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 rounded-[10px]"
             >
-              <div className="grid grid-cols-[repeat(7,minmax(max(44px,3rem),1fr))] w-max min-w-full gap-y-1 text-center">
+              <div
+                key={`${monthGrid.monthStart}-${monthSlide?.seq ?? 0}`}
+                className={`grid grid-cols-[repeat(7,minmax(max(44px,3rem),1fr))] w-max min-w-full gap-y-1 text-center ${
+                  monthSlide?.dir === 'next'
+                    ? 'diwan-month-slide-next'
+                    : monthSlide?.dir === 'prev'
+                      ? 'diwan-month-slide-prev'
+                      : ''
+                }`}
+              >
                 {WEEKDAY_NAMES_SAT_FIRST.map((dayName) => (
                   <div key={dayName} className="py-1 text-[0.78rem] font-semibold text-[#586E68]">
                     {dayName}
@@ -2225,10 +2260,10 @@ function AgendaResultsSection({
             </button>
           </div>
 
-          {/* Selected Day Details Panel */}
+          {/* Selected Day Details Panel (existing secondary detail surface) */}
           <div
             data-testid="agenda-selected-day-panel"
-            className="space-y-4 min-w-0 diwan-appear"
+            className="space-y-4 min-w-0 diwan-side-panel-update"
             key={effectiveSelectedDate}
           >
             <div className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">

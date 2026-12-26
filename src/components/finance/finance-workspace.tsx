@@ -26,6 +26,7 @@ import {
 import { parseEgpToPiastres } from '@/lib/egp-money';
 import { EgpAmount } from './finance-ui-helpers';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
+import { DiwanCheckmark } from '@/components/diwan-motion';
 import {
   isAuthErrorResponse,
   isUncertainMutationOutcome,
@@ -37,7 +38,6 @@ import {
 } from '@/components/accessible-dialog';
 import { useLeaveGuard } from '@/components/navigation-guard';
 import {
-  IconCheck,
   IconDocument,
   IconPlus,
   IconPrint,
@@ -1736,9 +1736,9 @@ export function FinanceWorkspace({
         <div
           role="status"
           data-testid="finance-success-banner"
-          className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-[9px] text-sm font-semibold flex items-center gap-2 print:hidden"
+          className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-[9px] text-sm font-semibold flex items-center gap-2 diwan-appear print:hidden"
         >
-          <IconCheck className="w-4 h-4 shrink-0 text-emerald-700" />
+          <DiwanCheckmark animate className="w-4 h-4 shrink-0 text-emerald-700" dataTestId="finance-success-check" />
           <span>{actionNotice}</span>
         </div>
       )}

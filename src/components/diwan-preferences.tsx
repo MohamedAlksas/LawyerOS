@@ -163,6 +163,20 @@ export function DiwanPreferencesProvider({ actorKey, children }: DiwanPreference
     };
   }, [effectiveState.reducedMotionPref]);
 
+  // Immediately cancel any in-flight WAAPI/CSS/SVG animations after CSS suppression is applied.
+  useEffect(() => {
+    if (!isReducedMotion || typeof document === 'undefined' || typeof document.getAnimations !== 'function') {
+      return;
+    }
+    try {
+      for (const anim of document.getAnimations()) {
+        anim.cancel();
+      }
+    } catch {
+      // Ignore if environment does not implement animation queries
+    }
+  }, [isReducedMotion]);
+
   useEffect(() => {
     return () => {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);

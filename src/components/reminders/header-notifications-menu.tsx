@@ -78,6 +78,8 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
   const lastVisibilityRefreshAtRef = useRef(0);
   const enabledRef = useRef(enabled);
   const isMountedRef = useRef(true);
+  const seenUnreadIdsRef = useRef<Set<string> | null>(null);
+  const [bellPulseKey, setBellPulseKey] = useState(0);
   useEffect(() => {
     enabledRef.current = enabled;
   }, [enabled]);
@@ -88,12 +90,31 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
     };
   }, []);
 
+  const applyInboxOverview = useCallback((data: InboxOverviewDTO) => {
+    const unreadIds = data.items.filter((i) => !i.isRead).map((i) => i.id);
+    if (seenUnreadIdsRef.current === null) {
+      seenUnreadIdsRef.current = new Set(unreadIds);
+    } else {
+      let hasNewUnread = false;
+      for (const id of unreadIds) {
+        if (!seenUnreadIdsRef.current.has(id)) {
+          hasNewUnread = true;
+          seenUnreadIdsRef.current.add(id);
+        }
+      }
+      if (hasNewUnread) {
+        setBellPulseKey((k) => k + 1);
+      }
+    }
+    setLoadError(null);
+    setOverview(data);
+  }, []);
+
   const runFetch = useCallback((controller: AbortController, seq: number) => {
     fetchInboxPreview(controller.signal)
       .then((data) => {
         if (controller.signal.aborted || seq !== seqRef.current || !isMountedRef.current || !enabledRef.current) return;
-        setLoadError(null);
-        setOverview(data);
+        applyInboxOverview(data);
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || seq !== seqRef.current || !isMountedRef.current || !enabledRef.current) return;
@@ -107,7 +128,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
           setLoading(false);
         }
       });
-  }, []);
+  }, [applyInboxOverview]);
 
   const triggerRefresh = useCallback(() => {
     abortRef.current?.abort();
@@ -147,8 +168,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
     fetchInboxPreview(controller.signal)
       .then((data) => {
         if (controller.signal.aborted || seq !== seqRef.current) return;
-        setLoadError(null);
-        setOverview(data);
+        applyInboxOverview(data);
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || seq !== seqRef.current) return;
@@ -189,7 +209,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
       controller.abort();
       abortRef.current?.abort();
     };
-  }, [enabled, triggerRefresh]);
+  }, [enabled, triggerRefresh, applyInboxOverview]);
 
   const isOpen = enabled && open;
 
@@ -283,7 +303,13 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
             aria-controls={isOpen ? 'header-notifications-popover' : undefined}
             className="relative flex items-center justify-center min-h-[44px] min-w-[44px] rounded-[9px] border border-[#25554B] bg-[#174C41]/70 text-[#D4E3DD] hover:bg-[#25554B] lg:border-[#E1E5DF] lg:bg-[#F7F8F5] lg:hover:bg-[#E8F2ED] lg:text-[#182E2A] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1] lg:focus-visible:ring-[#15594B] lg:focus-visible:ring-offset-2"
           >
-            <IconBell className="w-5 h-5" />
+            <span
+              key={bellPulseKey}
+              className={bellPulseKey > 0 ? 'inline-flex diwan-bell-nudge' : 'inline-flex'}
+              data-bell-pulse-count={bellPulseKey}
+            >
+              <IconBell className="w-5 h-5" />
+            </span>
             {unreadCount > 0 && (
               <span
                 data-testid="header-notifications-badge"
@@ -321,7 +347,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
                 e.preventDefault();
               }
             }}
-            className="z-50 w-[min(22rem,calc(100vw-1.5rem))] bg-white border border-[#E1E5DF] rounded-[15px] shadow-xl overflow-hidden text-right focus:outline-none lo-animate-fade-in print:hidden"
+            className="z-50 w-[min(22rem,calc(100vw-1.5rem))] bg-white border border-[#E1E5DF] rounded-[15px] shadow-xl overflow-hidden text-right focus:outline-none diwan-popover-in print:hidden"
           >
           {/* Header */}
           <div className="px-3.5 py-2.5 border-b border-[#E1E5DF] bg-[#F7F8F5] flex items-center justify-between gap-2">

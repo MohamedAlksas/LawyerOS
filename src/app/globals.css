@@ -217,13 +217,14 @@
   box-shadow: 0 12px 32px rgba(7, 30, 37, 0.25);
   transform: translate(-50%, 20px);
   opacity: 0;
-  transition: transform 220ms var(--ease), opacity 220ms var(--ease);
+  transition: transform 160ms var(--ease), opacity 160ms var(--ease);
   pointer-events: none;
 }
 
 .diwan-toast.open {
   opacity: 1;
   transform: translate(-50%, 0);
+  transition: transform 220ms var(--ease), opacity 220ms var(--ease);
 }
 
 @media (max-width: 1030px) {
@@ -363,6 +364,172 @@
   }
 }
 
+@keyframes diwanLoginEnter {
+  from {
+    opacity: 0.55;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes diwanLogoEnter {
+  from {
+    opacity: 0.65;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes diwanSecondaryArrive {
+  from {
+    opacity: 0.62;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes diwanPinPop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.16); }
+  100% { transform: scale(1); }
+}
+
+@keyframes diwanBellNudge {
+  0% { transform: rotate(0deg); }
+  25% { transform: rotate(-10deg); }
+  55% { transform: rotate(8deg); }
+  80% { transform: rotate(-4deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes diwanListInsert {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes diwanPopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes diwanBackdropExit {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes diwanDialogExit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+}
+
+@keyframes diwanSheetExit {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+}
+
+@keyframes diwanDrawerExit {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+
+@keyframes diwanProgressIndeterminate {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+/* Switch visual primitive (always readable; slides under normal motion) */
+.diwan-switch-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 34px;
+  height: 20px;
+  border-radius: 9999px;
+  background: #b6c7bf;
+  padding: 2px;
+  flex-shrink: 0;
+  transition: background-color 180ms var(--ease);
+}
+
+.diwan-switch-track.is-on {
+  background: var(--pine);
+}
+
+.diwan-switch-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(16, 47, 43, 0.25);
+  transform: translateX(0);
+  transition: transform 180ms var(--ease);
+}
+
+[dir="rtl"] .diwan-switch-track.is-on .diwan-switch-thumb {
+  transform: translateX(-14px);
+}
+
+[dir="ltr"] .diwan-switch-track.is-on .diwan-switch-thumb {
+  transform: translateX(14px);
+}
+
+.diwan-dropzone-active {
+  border-color: var(--pine) !important;
+  background-color: var(--soft) !important;
+}
+
+.diwan-quick-add-plus {
+  display: inline-flex;
+  transition: transform 180ms var(--ease);
+}
+
+[aria-expanded="true"] .diwan-quick-add-plus {
+  transform: rotate(45deg);
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .lo-animate-fade-in {
     animation: loFadeIn 150ms ease-out both;
@@ -382,8 +549,33 @@
     transform: scale(0.974);
   }
 
+  /* Mobile bottom-nav: animate only the inner icon so 44x44 touch targets never shift */
+  .diwan-mobile-press {
+    transition: background-color 160ms ease-out, color 160ms ease-out;
+  }
+
+  .diwan-mobile-press .diwan-nav-icon {
+    transition: transform 150ms var(--ease), color 160ms ease-out;
+  }
+
+  .diwan-mobile-press:active:not(:disabled) .diwan-nav-icon {
+    transform: scale(0.9);
+  }
+
   .diwan-arrive {
     animation: diwanArrive 280ms var(--ease) backwards;
+  }
+
+  .diwan-login-enter {
+    animation: diwanLoginEnter 220ms var(--ease) backwards;
+  }
+
+  .diwan-logo-enter {
+    animation: diwanLogoEnter 200ms var(--ease) backwards;
+  }
+
+  .diwan-secondary-arrive {
+    animation: diwanSecondaryArrive 240ms var(--ease) backwards;
   }
 
   .diwan-slide-next {
@@ -394,6 +586,49 @@
   .diwan-slide-prev {
     --diwan-slide-off: -16px;
     animation: diwanSlide 240ms var(--ease) both;
+  }
+
+  /* RTL-logical calendar month slide direction */
+  [dir="rtl"] .diwan-month-slide-next {
+    --diwan-slide-off: -16px;
+    animation: diwanSlide 240ms var(--ease) both;
+  }
+
+  [dir="rtl"] .diwan-month-slide-prev {
+    --diwan-slide-off: 16px;
+    animation: diwanSlide 240ms var(--ease) both;
+  }
+
+  [dir="ltr"] .diwan-month-slide-next {
+    --diwan-slide-off: 16px;
+    animation: diwanSlide 240ms var(--ease) both;
+  }
+
+  [dir="ltr"] .diwan-month-slide-prev {
+    --diwan-slide-off: -16px;
+    animation: diwanSlide 240ms var(--ease) both;
+  }
+
+  .diwan-side-panel-update {
+    --diwan-slide-off: -10px;
+    animation: diwanSlide 220ms var(--ease) backwards;
+  }
+
+  .diwan-pin-pop {
+    animation: diwanPinPop 180ms var(--ease) 1;
+  }
+
+  .diwan-bell-nudge {
+    transform-origin: top center;
+    animation: diwanBellNudge 260ms var(--ease) 1;
+  }
+
+  .diwan-list-insert {
+    animation: diwanListInsert 220ms var(--ease) backwards;
+  }
+
+  .diwan-popover-in {
+    animation: diwanPopoverIn 180ms var(--ease) both;
   }
 
   .diwan-unfold {
@@ -408,15 +643,13 @@
     animation: diwanAppear 190ms ease-out both;
   }
 
-  .diwan-dialog-in {
-    animation: diwanDialogIn 290ms var(--ease) both;
+  .diwan-backdrop-exit {
+    animation: diwanBackdropExit 155ms ease-in forwards;
+    pointer-events: none;
   }
 
-  @media (max-width: 739px) {
-    .diwan-dialog-in,
-    .diwan-sheet-in {
-      animation: diwanSheetIn 310ms var(--ease) both;
-    }
+  .diwan-dialog-in {
+    animation: diwanDialogIn 290ms var(--ease) both;
   }
 
   .diwan-sheet-in {
@@ -424,8 +657,25 @@
   }
 
   .diwan-dialog-exit {
-    animation: diwanAppear 155ms ease-in reverse both;
+    animation: diwanDialogExit 155ms ease-in forwards;
     pointer-events: none;
+  }
+
+  .diwan-drawer-exit {
+    animation: diwanDrawerExit 160ms ease-in forwards;
+    pointer-events: none;
+  }
+
+  @media (max-width: 739px) {
+    .diwan-dialog-in,
+    .diwan-sheet-in {
+      animation: diwanSheetIn 310ms var(--ease) both;
+    }
+
+    .diwan-dialog-exit {
+      animation: diwanSheetExit 155ms ease-in forwards;
+      pointer-events: none;
+    }
   }
 
   .diwan-tick-path {
@@ -442,6 +692,10 @@
   .diwan-progress-fill[data-animate="true"] {
     animation: diwanProgressTrace 340ms var(--ease) backwards;
   }
+
+  .diwan-progress-indeterminate {
+    animation: diwanProgressIndeterminate 1.1s linear infinite;
+  }
 }
 
 /* Reduced motion preference (user toggle, overridden by OS setting below) */
@@ -450,7 +704,10 @@
 [data-diwan-reduced-motion="true"] *::before,
 [data-diwan-reduced-motion="true"] *::after {
   animation: none !important;
-  transition-duration: 0.06s !important;
+  animation-duration: 0ms !important;
+  animation-iteration-count: 1 !important;
+  transition: none !important;
+  transition-duration: 0ms !important;
   scroll-behavior: auto !important;
 }
 
@@ -460,9 +717,11 @@
   }
 
   *, ::before, ::after {
-    animation-duration: 0.01ms !important;
+    animation: none !important;
+    animation-duration: 0ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    transition: none !important;
+    transition-duration: 0ms !important;
     scroll-behavior: auto !important;
   }
 }

@@ -159,10 +159,10 @@ function VerifyForm() {
 
   return (
     <main className="min-h-screen bg-[#F7F8F5] flex items-center justify-center p-4" dir="rtl" lang="ar-EG">
-      <div className="w-full max-w-md bg-white rounded-[15px] shadow-xs border border-[#E1E5DF] p-6 sm:p-8">
+      <div className="w-full max-w-md bg-white rounded-[15px] shadow-xs border border-[#E1E5DF] p-6 sm:p-8 diwan-login-enter">
         <div className="text-center mb-6 space-y-2">
           <div
-            className="w-12 h-12 mx-auto rounded-[9px] bg-[#102F2B] flex items-center justify-center select-none"
+            className="w-12 h-12 mx-auto rounded-[9px] bg-[#102F2B] flex items-center justify-center select-none diwan-logo-enter"
             aria-hidden="true"
           >
             <DiwanMark className="w-7 h-7 text-[#EACA88]" />

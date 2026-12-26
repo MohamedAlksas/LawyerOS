@@ -14,6 +14,7 @@ import type {
 import type { SelectableMatterOptionDTO } from '@/modules/productivity/productivity-types';
 import { generateClientRequestId, isAuthFailureResponse } from '@/components/matters/matter-ui-types';
 import { GuardedLink as Link, useCanLeavePage, useLeaveGuard } from '@/components/navigation-guard';
+import { DiwanCheckmark, useNewItemIds } from '@/components/diwan-motion';
 import {
   IconCheck,
   IconClock,
@@ -39,6 +40,7 @@ import {
   formatFileSizeArabic,
   isPdfFile,
   isPreviewableImageFile,
+  putFileWithProgress,
   resolveDeclaredMime,
   suggestTitleFromFilename,
   validateClientFile,
@@ -66,6 +68,7 @@ interface QueueItem {
   confirmDuplicateIdempotencyKey: string;
   duplicateMatches: DuplicateChecksumMatchDTO[];
   createdDocument: DocumentDTO | null;
+  progressPct?: number | null;
 }
 
 export interface DocumentUploadFormProps {
@@ -134,6 +137,9 @@ export function DocumentUploadForm({
   const [description, setDescription] = useState<string>('');
 
   const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const dragDepthRef = useRef(0);
+  const newQueueIds = useNewItemIds(queue.map((item) => item.queueId));
   const [isUploading, setIsUploading] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -256,16 +262,48 @@ export function DocumentUploadForm({
     };
   };
 
+  const addFilesToQueue = (selected: File[]) => {
+    if (selected.length === 0 || isUploading) return;
+    setFormError(null);
+    clearFieldError('files');
+    const newItems = selected.map(buildQueueItem);
+    syncSharedTitle(setQueueSynced((prev) => [...prev, ...newItems]));
+  };
+
   const handleFilesSelected = (event: React.ChangeEvent<HTMLInputElement>) => {
     const selected = Array.from(event.target.files ?? []);
     event.target.value = '';
-    if (selected.length === 0) return;
+    addFilesToQueue(selected);
+  };
 
-    setFormError(null);
-    clearFieldError('files');
+  const handleDropzoneDragEnter = (event: React.DragEvent<HTMLDivElement>) => {
+    if (isUploading) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDraggingOver(true);
+  };
 
-    const newItems = selected.map(buildQueueItem);
-    syncSharedTitle(setQueueSynced((prev) => [...prev, ...newItems]));
+  const handleDropzoneDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+    if (isUploading) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDropzoneDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDraggingOver(false);
+    }
+  };
+
+  const handleDropzoneDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDraggingOver(false);
+    if (isUploading) return;
+    const dropped = Array.from(event.dataTransfer.files ?? []);
+    addFilesToQueue(dropped);
   };
 
   const cancelServerAttemptBestEffort = (attemptId?: string) => {
@@ -593,26 +631,31 @@ export function DocumentUploadForm({
     }
 
     if (!contentUploaded) {
-      updateQueueItem(queueId, { status: 'UPLOADING', errorMessage: null });
-
-      const putTimeoutId = window.setTimeout(() => {
-        uploadAbortReasonRef.current = 'timeout';
-        uploadAbortRef.current?.abort();
-      }, 120_000);
+      updateQueueItem(queueId, { status: 'UPLOADING', errorMessage: null, progressPct: 0 });
 
       try {
-        const putRes = await fetch(`/api/documents/uploads/${encodeURIComponent(attemptId)}/content`, {
-          method: 'PUT',
-          headers: { 'Content-Type': resolveDeclaredMime(current.file) },
+        const putRes = await putFileWithProgress({
+          url: `/api/documents/uploads/${encodeURIComponent(attemptId)}/content`,
+          contentType: resolveDeclaredMime(current.file),
+          file: current.file,
           signal: uploadAbortRef.current?.signal,
-          body: current.file,
+          timeoutMs: 120_000,
+          onProgress: (pct) => {
+            if (isMountedRef.current) {
+              updateQueueItem(queueId, { progressPct: pct });
+            }
+          },
         });
 
-        const putBody = (await putRes.json().catch(() => null)) as
-          | DocumentActionResult<UploadAttemptDTO>
-          | null;
+        const putBody = putRes.body as DocumentActionResult<UploadAttemptDTO> | null;
 
-        if (isAuthFailureResponse(putRes, putBody && !putBody.success ? putBody.code : null) && typeof window !== 'undefined') {
+        if (
+          isAuthFailureResponse(
+            { status: putRes.status, ok: putRes.ok } as Response,
+            putBody && !putBody.success ? putBody.code : null
+          ) &&
+          typeof window !== 'undefined'
+        ) {
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
         }
         if (!isMountedRef.current) return 'INCOMPLETE';
@@ -626,6 +669,7 @@ export function DocumentUploadForm({
           updateQueueItem(queueId, {
             ...(failure.isConcurrencyConflict ? freshAttemptPatch() : {}),
             status: failure.status,
+            progressPct: undefined,
             needsReplacement: failure.status === 'REJECTED' && Boolean(putBody && !putBody.success &&
               (putBody.fieldErrors?.file || putBody.fieldErrors?.declaredMime)),
             errorMessage: failure.message,
@@ -635,19 +679,22 @@ export function DocumentUploadForm({
         }
 
         contentUploaded = true;
-        updateQueueItem(queueId, { contentUploaded: true });
-      } catch {
+        updateQueueItem(queueId, { contentUploaded: true, progressPct: 100 });
+      } catch (err) {
         if (!isMountedRef.current) return 'INCOMPLETE';
+        const isTimeout = err instanceof DOMException && err.name === 'TimeoutError';
         const abortMessage =
           uploadAbortReasonRef.current === 'user'
             ? 'تم إيقاف الرفع بناءً على طلبك.'
-            : uploadAbortReasonRef.current === 'timeout'
+            : isTimeout || uploadAbortReasonRef.current === 'timeout'
               ? 'انتهت مهلة الاتصال بالخادم، يرجى إعادة المحاولة.'
               : NETWORK_ERROR_MESSAGE;
-        updateQueueItem(queueId, { status: 'INCOMPLETE', errorMessage: abortMessage });
+        updateQueueItem(queueId, {
+          status: 'INCOMPLETE',
+          progressPct: undefined,
+          errorMessage: abortMessage,
+        });
         return 'INCOMPLETE';
-      } finally {
-        window.clearTimeout(putTimeoutId);
       }
     }
 
@@ -865,10 +912,22 @@ export function DocumentUploadForm({
       )}
 
       <form onSubmit={handleSubmit} noValidate className="space-y-5">
-        {/* File selection area */}
-        <div className="space-y-2 min-w-0">
+        {/* File selection area (supports restrained drag-and-drop plus mobile camera/file picker) */}
+        <div
+          className={`space-y-2 min-w-0 rounded-[12px] border-2 border-dashed p-3.5 transition-colors ${
+            isDraggingOver
+              ? 'diwan-dropzone-active'
+              : 'border-[#D7E0D9] bg-[#FAFBF8]'
+          }`}
+          data-testid="upload-dropzone"
+          data-drag-active={isDraggingOver ? 'true' : 'false'}
+          onDragEnter={handleDropzoneDragEnter}
+          onDragOver={handleDropzoneDragOver}
+          onDragLeave={handleDropzoneDragLeave}
+          onDrop={handleDropzoneDrop}
+        >
           <span className="block text-sm font-bold text-[#182E2A]">
-            اختيار الملفات أو الصور (أو الالتقاط بالكاميرا) *
+            اختيار الملفات أو الصور (أو السحب والإفلات / الالتقاط بالكاميرا) *
           </span>
           <div className="flex flex-wrap items-center gap-3 min-w-0">
             <input
@@ -886,7 +945,7 @@ export function DocumentUploadForm({
             />
             <label
               htmlFor="document-files-input"
-              className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[9px] border border-[#15594B] text-sm font-semibold bg-[#E8F2ED] text-[#15594B] hover:bg-[#DCEAF0] min-h-[44px] max-w-full cursor-pointer peer-focus:ring-2 peer-focus:ring-[#15594B] peer-focus:ring-offset-2 ${
+              className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[9px] border border-[#15594B] text-sm font-semibold bg-[#E8F2ED] text-[#15594B] hover:bg-[#DCEAF0] min-h-[44px] max-w-full cursor-pointer diwan-pressable peer-focus:ring-2 peer-focus:ring-[#15594B] peer-focus:ring-offset-2 ${
                 isUploading ? 'opacity-50 pointer-events-none' : ''
               }`}
             >
@@ -894,7 +953,11 @@ export function DocumentUploadForm({
               <span>اختيار ملفات أو صور</span>
             </label>
             <span className="text-xs text-[#586B65]">
-              {queue.length > 0 ? `عدد الملفات المختارة: ${queue.length}` : 'لم يتم اختيار ملفات بعد'}
+              {isDraggingOver
+                ? 'أفلت الملفات لإضافتها إلى قائمة الرفع'
+                : queue.length > 0
+                  ? `عدد الملفات المختارة: ${queue.length}`
+                  : 'لم يتم اختيار ملفات بعد — أو اسحب الملفات وأفلتها هنا'}
             </span>
             <input
               ref={replaceInputRef}
@@ -957,7 +1020,9 @@ export function DocumentUploadForm({
                     key={item.queueId}
                     data-testid={`upload-queue-item-${idx}`}
                     data-filename={item.file.name}
-                    className="rounded-[9px] border border-[#E1E5DF] bg-[#F7F8F5] p-3 sm:p-4 space-y-3"
+                    className={`rounded-[9px] border border-[#E1E5DF] bg-[#F7F8F5] p-3 sm:p-4 space-y-3 ${
+                      newQueueIds.has(item.queueId) ? 'diwan-list-insert' : ''
+                    }`}
                   >
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 min-w-0">
                       <div className="flex flex-wrap items-start gap-3 min-w-0 flex-1">
@@ -1008,11 +1073,18 @@ export function DocumentUploadForm({
                               aria-live="polite"
                               className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-[9px] border ${statusMeta.badgeClass}`}
                             >
-                              {item.status === 'READY' && <IconCheck className="w-3.5 h-3.5" />}
+                              {item.status === 'READY' && (
+                                <DiwanCheckmark animate className="w-3.5 h-3.5" dataTestId={`queue-ready-check-${idx}`} />
+                              )}
                               {(item.status === 'REJECTED' || item.status === 'INCOMPLETE' || item.status === 'DUPLICATE_WARNING') && (
                                 <IconWarning className="w-3.5 h-3.5" />
                               )}
                               <span>{statusMeta.label}</span>
+                              {item.status === 'UPLOADING' && typeof item.progressPct === 'number' && (
+                                <bdi dir="ltr" className="font-mono text-[11px]">
+                                  {item.progressPct}%
+                                </bdi>
+                              )}
                             </span>
 
                             {item.status === 'READY' && item.createdDocument?.currentVersion && (
@@ -1031,6 +1103,30 @@ export function DocumentUploadForm({
                               </span>
                             )}
                           </div>
+                          {(item.status === 'UPLOADING' || item.status === 'VALIDATING') && (
+                            <div
+                              role="progressbar"
+                              aria-label={`تقدم رفع ${item.file.name}`}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              aria-valuenow={
+                                item.status === 'UPLOADING' && typeof item.progressPct === 'number'
+                                  ? item.progressPct
+                                  : undefined
+                              }
+                              data-testid={`queue-item-progress-${idx}`}
+                              className="h-1.5 w-full max-w-xs mt-1.5 rounded-full bg-[#DCE6E0] overflow-hidden"
+                            >
+                              {item.status === 'UPLOADING' && typeof item.progressPct === 'number' ? (
+                                <div
+                                  className="h-full bg-[#15594B] rounded-full diwan-progress-fill"
+                                  style={{ transform: `scaleX(${item.progressPct / 100})` }}
+                                />
+                              ) : (
+                                <div className="h-full w-1/2 bg-[#15594B]/80 rounded-full diwan-progress-indeterminate" />
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
 

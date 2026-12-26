@@ -3,6 +3,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useAppShellViewLocked } from '@/components/app-shell';
+import { useAnimatedPresence } from '@/components/diwan-motion';
 import {
   isFocusableElement,
   registerModalLayer,
@@ -36,12 +37,27 @@ export function ConfirmModal({
 }: ConfirmModalProps) {
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const prevOpenForFocusRef = useRef(isOpen);
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
   const viewLocked = useAppShellViewLocked();
+  const { shouldRender, isClosing } = useAnimatedPresence(isOpen, 155);
+
+  useEffect(() => {
+    const wasOpen = prevOpenForFocusRef.current;
+    prevOpenForFocusRef.current = isOpen;
+    if (!wasOpen && isOpen && shouldRender) {
+      const frameId = requestAnimationFrame(() => {
+        if (isFocusableElement(cancelButtonRef.current)) {
+          cancelButtonRef.current?.focus();
+        }
+      });
+      return () => cancelAnimationFrame(frameId);
+    }
+  }, [isOpen, shouldRender]);
 
   useIsomorphicLayoutEffect(() => {
     setMountedRoot(document.getElementById('app-shell-modal-root') ?? document.body);
-  }, [isOpen]);
+  }, [shouldRender]);
 
   useIsomorphicLayoutEffect(() => {
     if (!isOpen) return;
@@ -51,7 +67,7 @@ export function ConfirmModal({
     return () => unregisterModalLayer(layerId);
   }, [isOpen]);
 
-  if (!isOpen || !mountedRoot) return null;
+  if (!shouldRender || !mountedRoot) return null;
 
   return (
     <Dialog.Root
@@ -63,11 +79,19 @@ export function ConfirmModal({
         }
       }}
     >
-      <Dialog.Portal container={mountedRoot}>
-        <Dialog.Overlay
-          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden lo-animate-fade-in"
-        />
+      <Dialog.Portal container={mountedRoot} forceMount>
+        {!isClosing && (
+          <Dialog.Overlay className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden diwan-backdrop-in" />
+        )}
+        {isClosing && (
+          <div
+            aria-hidden="true"
+            style={{ pointerEvents: 'none' }}
+            className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden diwan-backdrop-exit pointer-events-none"
+          />
+        )}
         <Dialog.Content
+          forceMount
           role="alertdialog"
           data-testid="confirm-modal"
           aria-modal="true"
@@ -93,7 +117,9 @@ export function ConfirmModal({
           onInteractOutside={(e) => {
             e.preventDefault();
           }}
-          className="fixed left-1/2 top-1/2 z-[61] -translate-x-1/2 -translate-y-1/2 bg-white rounded-[15px] border border-[#E1E5DF] shadow-xl w-[calc(100%-2rem)] max-w-md p-6 space-y-4 text-right max-h-[90vh] overflow-y-auto print:hidden focus:outline-none lo-animate-dialog-in"
+          className={`fixed left-1/2 top-1/2 z-[61] -translate-x-1/2 -translate-y-1/2 bg-white rounded-[15px] border border-[#E1E5DF] shadow-xl w-[calc(100%-2rem)] max-w-md p-6 space-y-4 text-right max-h-[90vh] overflow-y-auto print:hidden focus:outline-none ${
+            isClosing ? 'diwan-dialog-exit pointer-events-none' : 'diwan-dialog-in'
+          }`}
         >
           <Dialog.Title className="text-base font-bold text-[#182E2A]">
             {title}

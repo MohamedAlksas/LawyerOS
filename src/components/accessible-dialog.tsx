@@ -3,6 +3,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useAppShellViewLocked } from '@/components/app-shell';
+import { useAnimatedPresence } from '@/components/diwan-motion';
 import {
   isFocusableElement,
   registerModalLayer,
@@ -58,8 +59,26 @@ export function AccessibleDialog({
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const prevOpenForFocusRef = useRef(isOpen);
   const viewLocked = useAppShellViewLocked();
   const prevViewLockedRef = useRef(viewLocked);
+  const { shouldRender, isClosing } = useAnimatedPresence(isOpen, 155);
+
+  useEffect(() => {
+    const wasOpen = prevOpenForFocusRef.current;
+    prevOpenForFocusRef.current = isOpen;
+    if (!wasOpen && isOpen && shouldRender) {
+      const frameId = requestAnimationFrame(() => {
+        const target = initialFocusRef?.current ?? contentRef.current;
+        if (isFocusableElement(target)) {
+          target.focus();
+        } else {
+          contentRef.current?.focus();
+        }
+      });
+      return () => cancelAnimationFrame(frameId);
+    }
+  }, [isOpen, shouldRender, initialFocusRef]);
 
   useEffect(() => {
     const wasLocked = prevViewLockedRef.current;
@@ -79,7 +98,7 @@ export function AccessibleDialog({
 
   useIsomorphicLayoutEffect(() => {
     setMountedRoot(document.getElementById('app-shell-modal-root') ?? document.body);
-  }, [isOpen]);
+  }, [shouldRender]);
 
   useIsomorphicLayoutEffect(() => {
     if (!isOpen) return;
@@ -102,7 +121,7 @@ export function AccessibleDialog({
     return () => cancelAnimationFrame(frameId);
   }, [isOpen, hasPending, isSubmitting]);
 
-  if (!isOpen || !mountedRoot) return null;
+  if (!shouldRender || !mountedRoot) return null;
 
   return (
     <Dialog.Root
@@ -114,14 +133,24 @@ export function AccessibleDialog({
         }
       }}
     >
-      <Dialog.Portal container={mountedRoot}>
-        <Dialog.Overlay
-          className={
-            overlayClassName ??
-            'fixed inset-0 z-50 bg-black/50 backdrop-blur-xs print:hidden lo-animate-fade-in'
-          }
-        />
+      <Dialog.Portal container={mountedRoot} forceMount>
+        {!isClosing && (
+          <Dialog.Overlay
+            className={
+              overlayClassName ??
+              'fixed inset-0 z-50 bg-black/50 backdrop-blur-xs print:hidden diwan-backdrop-in'
+            }
+          />
+        )}
+        {isClosing && (
+          <div
+            aria-hidden="true"
+            style={{ pointerEvents: 'none' }}
+            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs print:hidden diwan-backdrop-exit pointer-events-none"
+          />
+        )}
         <Dialog.Content
+          forceMount
           ref={contentRef}
           id={id}
           data-testid={dataTestId}
@@ -171,7 +200,9 @@ export function AccessibleDialog({
               e.preventDefault();
             }
           }}
-          className={`fixed left-1/2 top-1/2 z-[51] -translate-x-1/2 -translate-y-1/2 w-[calc(100%-2rem)] max-h-[90vh] overflow-y-auto focus:outline-none lo-animate-dialog-in ${
+          className={`fixed left-1/2 top-1/2 z-[51] -translate-x-1/2 -translate-y-1/2 w-[calc(100%-2rem)] max-h-[90vh] overflow-y-auto focus:outline-none ${
+            isClosing ? 'diwan-dialog-exit pointer-events-none' : 'diwan-dialog-in'
+          } ${
             printable
               ? 'print:static print:inset-auto print:translate-x-0 print:translate-y-0 print:w-full print:max-w-none print:max-h-none print:overflow-visible print:shadow-none print:border-0 '
               : 'print:hidden '

@@ -4,6 +4,7 @@ import React from 'react';
 import Link from 'next/link';
 import type { UserRole } from '@/modules/identity/types';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
+import { DiwanSwitchVisual } from '@/components/diwan-motion';
 import {
   IconChevronLeft,
   IconCourt,
@@ -57,7 +58,7 @@ export function SettingsHubClient({ role, actorName }: SettingsHubClientProps) {
         </p>
       </div>
 
-      <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[739px]:px-4 py-1.5 divide-y divide-[#E8EDE8]">
+      <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[739px]:px-4 py-1.5 divide-y divide-[#E8EDE8] diwan-appear">
         {isOwner && (
           <Link
             href="/settings/reference"
@@ -85,13 +86,14 @@ export function SettingsHubClient({ role, actorName }: SettingsHubClientProps) {
           </div>
           <button type="button" aria-pressed={largeText} aria-label="تكبير الخط" data-testid="settings-large-text"
             onClick={toggleLargeText}
-            className="min-h-[44px] px-3.5 rounded-[10px] border border-[#D7E0D9] text-sm font-semibold text-[#15594B] aria-pressed:bg-[#15594B] aria-pressed:text-white focus-visible:ring-2 focus-visible:ring-[#B67A21]">
-            {largeText ? 'العودة للحجم العادي' : 'تكبير الخط'}
+            className="min-h-[44px] px-3.5 rounded-[10px] border border-[#D7E0D9] text-sm font-semibold text-[#15594B] aria-pressed:bg-[#15594B] aria-pressed:text-white inline-flex items-center gap-2 diwan-pressable focus-visible:ring-2 focus-visible:ring-[#B67A21]">
+            <DiwanSwitchVisual checked={largeText} onDark={largeText} />
+            <span>{largeText ? 'العودة للحجم العادي' : 'تكبير الخط'}</span>
           </button>
         </div>
 
-        <div className="flex items-center justify-between gap-3 py-4 min-h-[68px]">
-          <div className="flex items-center gap-3.5 min-w-0 flex-1">
+        <div className="flex flex-wrap items-center justify-between gap-3 py-4 min-h-[68px]">
+          <div className="flex items-center gap-3.5 min-w-0 flex-1 basis-[14rem]">
             <span className="w-10 h-10 rounded-[12px] bg-[#E9F3ED] text-[#15594B] inline-grid place-items-center shrink-0">
               <IconSettings className="w-5 h-5" />
             </span>
@@ -110,16 +112,17 @@ export function SettingsHubClient({ role, actorName }: SettingsHubClientProps) {
             aria-pressed={reducedMotionPref}
             disabled={prefersReducedMotion}
             onClick={handleToggleMotion}
-            className="min-h-[44px] px-3.5 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F5F9F6] disabled:opacity-60 text-[0.86rem] font-semibold text-[#15594B] shrink-0 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
+            className="min-h-[44px] px-3.5 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F5F9F6] disabled:opacity-60 text-[0.86rem] font-semibold text-[#15594B] shrink-0 inline-flex items-center gap-2 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
           >
-            {prefersReducedMotion || reducedMotionPref ? 'مخفّضة' : 'ناعمة وسريعة'}
+            <DiwanSwitchVisual checked={prefersReducedMotion || reducedMotionPref} />
+            <span>{prefersReducedMotion || reducedMotionPref ? 'مخفّضة' : 'ناعمة وسريعة'}</span>
           </button>
         </div>
 
         {isOwner && (
           <>
-            <div className="flex items-center justify-between gap-3 py-4 min-h-[68px]">
-              <div className="flex items-center gap-3.5 min-w-0 flex-1">
+            <div className="flex flex-wrap items-center justify-between gap-3 py-4 min-h-[68px]">
+              <div className="flex items-center gap-3.5 min-w-0 flex-1 basis-[14rem]">
                 <span className="w-10 h-10 rounded-[12px] bg-[#E9F3ED] text-[#15594B] inline-grid place-items-center shrink-0">
                   {privacyMode ? <IconEyeOff className="w-5 h-5" /> : <IconEye className="w-5 h-5" />}
                 </span>
@@ -135,13 +138,14 @@ export function SettingsHubClient({ role, actorName }: SettingsHubClientProps) {
                 data-testid="toggle-privacy-mode"
                 aria-pressed={privacyMode}
                 onClick={handleTogglePrivacy}
-                className={`min-h-[44px] px-3.5 rounded-[10px] border text-[0.86rem] font-semibold shrink-0 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] ${
+                className={`min-h-[44px] px-3.5 rounded-[10px] border text-[0.86rem] font-semibold shrink-0 inline-flex items-center gap-2 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] ${
                   privacyMode
                     ? 'bg-[#15594B] border-[#15594B] text-white'
                     : 'bg-white border-[#D7E0D9] text-[#15594B] hover:bg-[#F5F9F6]'
                 }`}
               >
-                {privacyMode ? 'مفعّل' : 'متوقف'}
+                <DiwanSwitchVisual checked={privacyMode} onDark={privacyMode} />
+                <span>{privacyMode ? 'مفعّل' : 'متوقف'}</span>
               </button>
             </div>
 

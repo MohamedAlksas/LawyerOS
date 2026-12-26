@@ -14,6 +14,7 @@ import {
   type DiwanNavIconKey,
 } from '@/lib/diwan-navigation';
 import { useDiwanPreferences } from './diwan-preferences';
+import { DiwanSwitchVisual, useAnimatedPresence } from './diwan-motion';
 import { ConfirmModal } from './confirm-modal';
 import { DiwanMark } from './diwan-artwork';
 import {
@@ -78,11 +79,25 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
+  const { shouldRender: shouldRenderDrawer, isClosing: isDrawerClosing } =
+    useAnimatedPresence(isOpen, 160);
   const viewLocked = useAppShellViewLocked();
   const isOwner = userRole === 'OWNER';
   const destinations = getDrawerDestinations(userRole);
   const prevPathnameRef = useRef(pathname);
   const shouldRestoreFocusRef = useRef(true);
+  const prevOpenForFocusRef = useRef(isOpen);
+
+  useEffect(() => {
+    const wasOpen = prevOpenForFocusRef.current;
+    prevOpenForFocusRef.current = isOpen;
+    if (!wasOpen && isOpen && shouldRenderDrawer) {
+      const frameId = requestAnimationFrame(() => {
+        closeButtonRef.current?.focus();
+      });
+      return () => cancelAnimationFrame(frameId);
+    }
+  }, [isOpen, shouldRenderDrawer]);
 
   const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
   if (prevIsOpen !== isOpen) {
@@ -95,7 +110,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
 
   useIsomorphicLayoutEffect(() => {
     setMountedRoot(document.getElementById('app-shell-modal-root') ?? document.body);
-  }, [isOpen]);
+  }, [shouldRenderDrawer]);
 
   const handleClose = useCallback(() => {
     if (isLoggingOut) return;
@@ -164,20 +179,30 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
           }
         }}
       >
-        {mountedRoot && (
-          <Dialog.Portal container={mountedRoot}>
-            <Dialog.Overlay
-              data-testid="drawer-backdrop"
-              aria-hidden="true"
-              onClick={() => {
-                if (!viewLocked && !isLoggingOut && !showLogoutConfirm) {
-                  handleClose();
-                }
-              }}
-              className="fixed inset-0 z-50 min-[1031px]:hidden bg-[#09201D]/50 backdrop-blur-xs diwan-backdrop-in print:hidden"
-            />
+        {mountedRoot && shouldRenderDrawer && (
+          <Dialog.Portal container={mountedRoot} forceMount>
+            {!isDrawerClosing && (
+              <Dialog.Overlay
+                data-testid="drawer-backdrop"
+                aria-hidden="true"
+                onClick={() => {
+                  if (!viewLocked && !isLoggingOut && !showLogoutConfirm) {
+                    handleClose();
+                  }
+                }}
+                className="fixed inset-0 z-50 min-[1031px]:hidden bg-[#09201D]/50 backdrop-blur-xs print:hidden diwan-backdrop-in"
+              />
+            )}
+            {isDrawerClosing && (
+              <div
+                aria-hidden="true"
+                style={{ pointerEvents: 'none' }}
+                className="fixed inset-0 z-50 min-[1031px]:hidden bg-[#09201D]/50 backdrop-blur-xs print:hidden diwan-backdrop-exit pointer-events-none"
+              />
+            )}
 
             <Dialog.Content
+              forceMount
               id="tablet-drawer"
               data-testid="tablet-drawer"
               aria-modal="true"
@@ -221,7 +246,9 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
               onInteractOutside={(e) => {
                 if (viewLocked || isLoggingOut || showLogoutConfirm) e.preventDefault();
               }}
-              className="fixed inset-y-0 start-0 z-[51] min-[1031px]:hidden w-full max-w-xs sm:w-80 bg-[#102F2B] text-[#DCE9E4] h-full shadow-2xl flex flex-col justify-between p-4 overflow-y-auto focus:outline-none diwan-slide-next print:hidden"
+              className={`fixed inset-y-0 start-0 z-[51] min-[1031px]:hidden w-full max-w-xs sm:w-80 bg-[#102F2B] text-[#DCE9E4] h-full shadow-2xl flex flex-col justify-between p-4 overflow-y-auto focus:outline-none print:hidden ${
+                isDrawerClosing ? 'diwan-drawer-exit pointer-events-none' : 'diwan-slide-next'
+              }`}
             >
               <div>
                 <div className="flex items-center justify-between pb-4 border-b border-white/15 mb-4">
@@ -328,8 +355,9 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                         )}
                         <span>إخفاء المبالغ</span>
                       </span>
-                      <span className="text-xs font-bold text-[#EFCE89]">
-                        {privacyMode ? 'مفعّل' : 'متوقف'}
+                      <span className="inline-flex items-center gap-2 text-xs font-bold text-[#EFCE89]">
+                        <span>{privacyMode ? 'مفعّل' : 'متوقف'}</span>
+                        <DiwanSwitchVisual checked={privacyMode} onDark />
                       </span>
                     </button>
                   )}
@@ -343,8 +371,9 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                     className="w-full flex items-center justify-between gap-2 px-3 min-h-[44px] rounded-[10px] text-sm font-medium text-[#DCE9E4] hover:bg-[#21493F] disabled:opacity-65 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFDB91] diwan-pressable"
                   >
                     <span>الحركة والانتقالات</span>
-                    <span className="text-xs font-bold text-[#EFCE89]">
-                      {prefersReducedMotion || reducedMotionPref ? 'مخفّضة' : 'ناعمة'}
+                    <span className="inline-flex items-center gap-2 text-xs font-bold text-[#EFCE89]">
+                      <span>{prefersReducedMotion || reducedMotionPref ? 'مخفّضة' : 'ناعمة'}</span>
+                      <DiwanSwitchVisual checked={prefersReducedMotion || reducedMotionPref} onDark />
                     </span>
                   </button>
                 </div>

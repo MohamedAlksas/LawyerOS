@@ -21,6 +21,7 @@ import { validateAssembledPrintSnapshot } from '@/lib/home-print-consistency';
 import { resolvePinnedMattersInBatches } from '@/lib/pinned-matters-batch';
 import { CourtElevationArt } from '@/components/diwan-artwork';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
+import { useNewItemIds, useSlidingIndicator } from '@/components/diwan-motion';
 import { ErrorContainer, LoadingIndicator } from '@/components/presentation-state';
 import {
   buildConsolidatedTodayAlerts,
@@ -213,7 +214,31 @@ export function DiwanHomeView({
     togglePinMatter,
     recentMatters,
     showToast,
+    isReducedMotion,
   } = useDiwanPreferences();
+  const mattersTabPillRef = useSlidingIndicator(matterTab, { duration: 220 });
+  const [poppedPinId, setPoppedPinId] = useState<string | null>(null);
+  const pinPopTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (pinPopTimerRef.current !== null) window.clearTimeout(pinPopTimerRef.current);
+    };
+  }, []);
+  const handleTogglePinWithFeedback = useCallback(
+    (id: string) => {
+      togglePinMatter(id);
+      setPoppedPinId(id);
+      if (pinPopTimerRef.current !== null) window.clearTimeout(pinPopTimerRef.current);
+      pinPopTimerRef.current = window.setTimeout(() => {
+        pinPopTimerRef.current = null;
+        setPoppedPinId(null);
+      }, 220);
+    },
+    [togglePinMatter]
+  );
+  const newActivityIds = useNewItemIds(
+    (overview?.recentActivity ?? []).slice(0, 6).map((a) => a.id)
+  );
 
   const runHealthProbe = useCallback(() => {
     healthAbortRef.current?.abort();
@@ -1254,7 +1279,7 @@ export function DiwanHomeView({
             </div>
           </section>
 
-          <section data-diwan-section="sessions" className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-1 min-[740px]:row-start-2">
+          <section data-diwan-section="sessions" className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-1 min-[740px]:row-start-2 diwan-secondary-arrive">
             <div className="min-h-[56px] flex items-center justify-between gap-2 flex-wrap border-b border-[#E9EDE7]">
               <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A] flex items-center gap-2.5">
                 <span>{featuredHearing ? 'باقي جلسات اليوم' : 'جلسات اليوم'}</span>
@@ -1345,7 +1370,7 @@ export function DiwanHomeView({
           <section
             data-diwan-section="todo"
             data-testid="home-tasks-panel"
-            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-3 min-w-0 min-[740px]:col-start-2 min-[740px]:row-start-2"
+            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-3 min-w-0 min-[740px]:col-start-2 min-[740px]:row-start-2 diwan-secondary-arrive"
           >
             <div className="min-h-[56px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
               <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A]">
@@ -1418,7 +1443,7 @@ export function DiwanHomeView({
                           <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <path
                               d="M20 6L9 17l-5-5"
-                              className={isDone && animateTick ? 'diwan-tick-path' : undefined}
+                              className={isDone && animateTick && !isReducedMotion ? 'diwan-tick-path' : undefined}
                             />
                           </svg>
                         </span>
@@ -1461,7 +1486,7 @@ export function DiwanHomeView({
             </div>
           </section>
 
-          <section data-diwan-section="pins" className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-1 min-[740px]:row-start-3">
+          <section data-diwan-section="pins" className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-1 min-[740px]:row-start-3 diwan-secondary-arrive">
             <div className="min-h-[56px] flex items-center justify-between gap-2 flex-wrap border-b border-[#E9EDE7]">
               <div className="flex items-center gap-3 flex-wrap">
                 <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A]">
@@ -1499,10 +1524,17 @@ export function DiwanHomeView({
                     tabIndex={matterTab === 'recent' ? 0 : -1}
                     data-testid="home-matters-tab-recent"
                     onClick={() => setMatterTab('recent')}
-                    className={`px-3 min-h-[44px] min-w-[44px] rounded-[7px] text-[0.83rem] font-semibold diwan-pressable ${
-                      matterTab === 'recent' ? 'bg-white text-[#15594B] shadow-xs' : 'text-[#586E68]'
+                    className={`relative isolate px-3 min-h-[44px] min-w-[44px] rounded-[7px] text-[0.83rem] font-semibold diwan-pressable ${
+                      matterTab === 'recent' ? 'text-[#15594B]' : 'text-[#586E68]'
                     }`}
                   >
+                    {matterTab === 'recent' && (
+                      <span
+                        ref={mattersTabPillRef}
+                        aria-hidden="true"
+                        className="absolute inset-0 -z-10 rounded-[7px] bg-white shadow-xs pointer-events-none"
+                      />
+                    )}
                     آخر زيارة
                   </button>
                   <button
@@ -1515,10 +1547,17 @@ export function DiwanHomeView({
                     tabIndex={matterTab === 'pinned' ? 0 : -1}
                     data-testid="home-matters-tab-pinned"
                     onClick={() => setMatterTab('pinned')}
-                    className={`px-3 min-h-[44px] min-w-[44px] rounded-[7px] text-[0.83rem] font-semibold diwan-pressable ${
-                      matterTab === 'pinned' ? 'bg-white text-[#15594B] shadow-xs' : 'text-[#586E68]'
+                    className={`relative isolate px-3 min-h-[44px] min-w-[44px] rounded-[7px] text-[0.83rem] font-semibold diwan-pressable ${
+                      matterTab === 'pinned' ? 'text-[#15594B]' : 'text-[#586E68]'
                     }`}
                   >
+                    {matterTab === 'pinned' && (
+                      <span
+                        ref={mattersTabPillRef}
+                        aria-hidden="true"
+                        className="absolute inset-0 -z-10 rounded-[7px] bg-white shadow-xs pointer-events-none"
+                      />
+                    )}
                     المثبّتة (<bdi dir="ltr">{pinnedLoadStatus === 'loading' || pinnedLoadStatus === 'error' ? pinnedMatterIds.size : pinnedMatters.length}</bdi>)
                   </button>
                 </div>
@@ -1630,14 +1669,17 @@ export function DiwanHomeView({
                           type="button"
                           aria-label={pinned ? `إلغاء تثبيت ${m.title}` : `تثبيت ${m.title}`}
                           aria-pressed={pinned}
-                          onClick={() => togglePinMatter(m.id)}
+                          onClick={() => handleTogglePinWithFeedback(m.id)}
                           className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] inline-flex items-center justify-center diwan-pressable ${
                             pinned
                               ? 'text-[#A67124] bg-[#FFF1DA]/60'
                               : 'text-[#8EA39B] hover:bg-[#F5F6F2] hover:text-[#15594B]'
                           }`}
                         >
-                          <IconStar className="w-[18px] h-[18px]" filled={pinned} />
+                          <IconStar
+                            className={`w-[18px] h-[18px] ${poppedPinId === m.id && !isReducedMotion ? 'diwan-pin-pop' : ''}`}
+                            filled={pinned}
+                          />
                         </button>
                         <Link href={`/matters/${m.id}`} className="flex-1 min-w-0 min-h-[44px] flex flex-col justify-center">
                           <div className="font-semibold text-[0.94rem] text-[#162E2A] hover:text-[#15594B] truncate">
@@ -1662,7 +1704,7 @@ export function DiwanHomeView({
           <section
             data-diwan-section="fin"
             data-testid="home-finance-summary"
-            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-2 min-[740px]:row-start-3"
+            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-2 min-[740px]:row-start-3 diwan-secondary-arrive"
           >
             <div className="min-h-[56px] flex items-center justify-between gap-2 flex-wrap border-b border-[#E9EDE7]">
               <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A] flex items-center gap-2">
@@ -1710,7 +1752,7 @@ export function DiwanHomeView({
             </p>
           </section>
 
-          <section data-diwan-section="changes" className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-1 min-[740px]:row-start-4">
+          <section data-diwan-section="changes" className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-1 min-[740px]:row-start-4 diwan-secondary-arrive">
             <div className="min-h-[56px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
               <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A]">
                 آخر النشاطات
@@ -1738,16 +1780,22 @@ export function DiwanHomeView({
                       </div>
                     </>
                   );
+                  const isNewAct = newActivityIds.has(act.id);
                   return act.matterId ? (
                     <Link
                       key={act.id}
                       href={`/matters/${act.matterId}`}
-                      className="flex items-start gap-2.5 py-2.5 min-h-[44px] hover:bg-[#F5F9F6] -mx-2 px-2 rounded-[8px]"
+                      className={`flex items-start gap-2.5 py-2.5 min-h-[44px] hover:bg-[#F5F9F6] -mx-2 px-2 rounded-[8px] ${
+                        isNewAct ? 'diwan-list-insert' : ''
+                      }`}
                     >
                       {content}
                     </Link>
                   ) : (
-                    <div key={act.id} className="flex items-start gap-2.5 py-2.5">
+                    <div
+                      key={act.id}
+                      className={`flex items-start gap-2.5 py-2.5 ${isNewAct ? 'diwan-list-insert' : ''}`}
+                    >
                       {content}
                     </div>
                   );

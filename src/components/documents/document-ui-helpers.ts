@@ -290,3 +290,111 @@ export function isPreviewableImageFile(file: File): boolean {
 export function isPdfFile(file: File): boolean {
   return resolveDeclaredMime(file) === 'application/pdf';
 }
+
+export interface UploadContentResponse {
+  ok: boolean;
+  status: number;
+  body: DocumentActionResult<unknown> | null;
+}
+
+/**
+ * Uploads raw file bytes via PUT using XMLHttpRequest so browsers expose real
+ * `upload.onprogress` percentages while preserving AbortSignal and timeout behavior.
+ * When `event.lengthComputable` is false, reports `null` (indeterminate).
+ */
+export function putFileWithProgress(params: {
+  url: string;
+  contentType: string;
+  file: File;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  onProgress?: (percent: number | null) => void;
+}): Promise<UploadContentResponse> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+    let timeoutId: number | null = null;
+
+    const cleanup = () => {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      params.signal?.removeEventListener('abort', onAbort);
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onAbort = () => {
+      try {
+        xhr.abort();
+      } catch {
+        // Ignore abort race
+      }
+      fail(new DOMException('Upload aborted', 'AbortError'));
+    };
+
+    if (params.signal?.aborted) {
+      fail(new DOMException('Upload aborted', 'AbortError'));
+      return;
+    }
+
+    params.signal?.addEventListener('abort', onAbort, { once: true });
+
+    if (typeof params.timeoutMs === 'number' && params.timeoutMs > 0) {
+      timeoutId = window.setTimeout(() => {
+        try {
+          xhr.abort();
+        } catch {
+          // Ignore abort race
+        }
+        fail(new DOMException('Upload timed out', 'TimeoutError'));
+      }, params.timeoutMs);
+    }
+
+    xhr.open('PUT', params.url, true);
+    xhr.setRequestHeader('Content-Type', params.contentType);
+
+    xhr.upload.onprogress = (event) => {
+      if (!params.onProgress) return;
+      if (event.lengthComputable && event.total > 0) {
+        const pct = Math.min(100, Math.max(0, Math.round((event.loaded / event.total) * 100)));
+        params.onProgress(pct);
+      } else {
+        params.onProgress(null);
+      }
+    };
+
+    xhr.onload = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      let parsed: DocumentActionResult<unknown> | null = null;
+      try {
+        parsed = xhr.responseText ? (JSON.parse(xhr.responseText) as DocumentActionResult<unknown>) : null;
+      } catch {
+        parsed = null;
+      }
+      resolve({
+        ok: xhr.status >= 200 && xhr.status < 300,
+        status: xhr.status,
+        body: parsed,
+      });
+    };
+
+    xhr.onerror = () => {
+      fail(new Error('Network error during upload'));
+    };
+
+    xhr.onabort = () => {
+      fail(new DOMException('Upload aborted', 'AbortError'));
+    };
+
+    xhr.send(params.file);
+  });
+}
