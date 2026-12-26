@@ -646,16 +646,86 @@ const EXIT_GHOST_STRIP_ATTRS = [
   'aria-modal',
   'aria-labelledby',
   'aria-describedby',
+  'aria-controls',
+  'aria-owns',
+  'aria-live',
   'name',
   'tabindex',
+  'for',
+  'form',
+  'autofocus',
+  'action',
+  'method',
+  'href',
+  'download',
+  'target',
+  'contenteditable',
 ] as const;
 
-const FORM_CONTROL_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON']);
+const FORM_CONTROL_TAGS = new Set([
+  'INPUT',
+  'TEXTAREA',
+  'SELECT',
+  'BUTTON',
+  'FIELDSET',
+  'OPTGROUP',
+  'OPTION',
+]);
+
+const SENSITIVE_AUTOCOMPLETE_TOKENS = new Set([
+  'current-password',
+  'new-password',
+  'one-time-code',
+  'cc-number',
+  'cc-csc',
+]);
+
+function isSensitiveControl(el: HTMLElement): boolean {
+  const getAttr = typeof el.getAttribute === 'function' ? el.getAttribute.bind(el) : () => null;
+  if (getAttr('data-sensitive') === 'true' || getAttr('data-private') === 'true') {
+    return true;
+  }
+  const type = getAttr('type')?.toLowerCase() ?? '';
+  if (type === 'password' || type === 'hidden') {
+    return true;
+  }
+  const ac = getAttr('autocomplete')?.toLowerCase() ?? '';
+  if (ac) {
+    for (const token of ac.split(/\s+/)) {
+      if (SENSITIVE_AUTOCOMPLETE_TOKENS.has(token)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+interface ActiveExitGhostRecord {
+  wrapper: HTMLDivElement;
+  cleanup: () => void;
+}
+
+const activeExitGhosts = new Set<ActiveExitGhostRecord>();
+
+/**
+ * Immediately removes all active visual exit ghosts and cancels their animations.
+ * Safe to invoke during reduced-motion activation, privacy lock, or session termination.
+ */
+export function clearAllDialogExitGhosts(): void {
+  for (const record of Array.from(activeExitGhosts)) {
+    record.cleanup();
+  }
+  if (typeof document !== 'undefined') {
+    document
+      .querySelectorAll('[data-diwan-exit-ghost-wrapper="true"], [data-diwan-exit-ghost="true"]')
+      .forEach((el) => el.remove());
+  }
+}
 
 /**
  * Sanitizes a cloned dialog/drawer DOM tree so it can serve purely as a
  * non-interactive visual exit animation ghost without duplicate IDs, test IDs,
- * ARIA landmarks, focus targets, or stale form control values.
+ * ARIA landmarks, focus targets, sensitive values, scripts, or active media requests.
  */
 export function sanitizeExitGhostTree(source: HTMLElement, clone: HTMLElement): void {
   const sourceControls = source.querySelectorAll<HTMLElement>('input, textarea, select');
@@ -669,14 +739,89 @@ export function sanitizeExitGhostTree(source: HTMLElement, clone: HTMLElement): 
     if (tag === 'INPUT') {
       const srcInput = srcEl as HTMLInputElement;
       const dstInput = dstEl as HTMLInputElement;
-      dstInput.value = srcInput.value;
-      dstInput.checked = srcInput.checked;
+      const inputType =
+        srcEl.getAttribute?.('type')?.toLowerCase() ??
+        dstEl.getAttribute?.('type')?.toLowerCase() ??
+        '';
+      if (inputType === 'file') {
+        // Never assign a non-empty value to a file input (throws DOMException InvalidStateError).
+        dstInput.removeAttribute('value');
+        continue;
+      }
+      if (isSensitiveControl(srcEl) || isSensitiveControl(dstEl)) {
+        try {
+          dstInput.value = '';
+        } catch {
+          // Ignore non-writable value properties
+        }
+        dstInput.checked = false;
+        dstInput.removeAttribute('value');
+        dstInput.removeAttribute('checked');
+        continue;
+      }
+      if (inputType === 'checkbox' || inputType === 'radio') {
+        dstInput.checked = Boolean(srcInput.checked);
+      } else {
+        try {
+          dstInput.value = srcInput.value;
+        } catch {
+          // Ignore inputs that disallow programmatic value assignment
+        }
+        if (typeof srcInput.checked === 'boolean') {
+          dstInput.checked = srcInput.checked;
+        }
+      }
     } else if (tag === 'TEXTAREA') {
-      (dstEl as HTMLTextAreaElement).value = (srcEl as HTMLTextAreaElement).value;
+      if (isSensitiveControl(srcEl) || isSensitiveControl(dstEl)) {
+        (dstEl as HTMLTextAreaElement).value = '';
+        dstEl.removeAttribute('value');
+      } else {
+        (dstEl as HTMLTextAreaElement).value = (srcEl as HTMLTextAreaElement).value;
+      }
     } else if (tag === 'SELECT') {
-      (dstEl as HTMLSelectElement).value = (srcEl as HTMLSelectElement).value;
+      if (isSensitiveControl(srcEl) || isSensitiveControl(dstEl)) {
+        (dstEl as HTMLSelectElement).value = '';
+      } else {
+        (dstEl as HTMLSelectElement).value = (srcEl as HTMLSelectElement).value;
+      }
     }
   }
+
+  // Remove any script tags from the visual clone
+  clone.querySelectorAll?.('script').forEach((node) => node.remove());
+
+  // Neutralize embedded/active media so cloning never triggers duplicate loads or plugins
+  clone
+    .querySelectorAll?.('iframe, object, embed, video, audio, source, track')
+    .forEach((node) => {
+      for (const attr of ['src', 'srcdoc', 'data', 'poster', 'srcset', 'autoplay', 'controls']) {
+        node.removeAttribute(attr);
+      }
+      if (typeof (node as HTMLElement).replaceChildren === 'function') {
+        (node as HTMLElement).replaceChildren();
+      }
+    });
+
+  // Strip private document preview or blob image URLs to avoid leaking or refetching private content
+  clone.querySelectorAll?.('img').forEach((node) => {
+    const src = node.getAttribute?.('src') ?? '';
+    const testId = node.getAttribute?.('data-testid') ?? '';
+    if (
+      src.includes('/api/documents/') ||
+      src.startsWith('blob:') ||
+      testId === 'document-preview-image'
+    ) {
+      node.removeAttribute('src');
+      node.removeAttribute('srcset');
+    }
+  });
+
+  // Clear explicitly marked sensitive content containers (e.g. one-time recovery codes)
+  clone
+    .querySelectorAll?.('[data-sensitive="true"], [data-private="true"]')
+    .forEach((node) => {
+      node.textContent = '';
+    });
 
   const sanitizeNode = (el: HTMLElement) => {
     for (const attr of EXIT_GHOST_STRIP_ATTRS) {
@@ -711,12 +856,15 @@ interface UseDialogExitGhostOptions {
   enterClass: string;
   exitClass: string;
   durationMs?: number;
+  disabled?: boolean;
 }
 
 /**
  * Spawns a sanitized, non-interactive visual exit clone when a Radix dialog/drawer
- * unmounts synchronously on close. This eliminates lingering DismissableLayer,
- * hideOthers, RemoveScroll, and duplicate data-testid nodes during exit animations.
+ * unmounts synchronously on close. Captures the real committed DOM node via a stable
+ * callback ref so layout-effect ordering never drops the reference.
+ * Clears immediately on reopen, route change, unmount, privacy lock, session end,
+ * or live/OS reduced-motion activation.
  */
 export function useDialogExitGhost({
   isOpen,
@@ -725,11 +873,17 @@ export function useDialogExitGhost({
   enterClass,
   exitClass,
   durationMs = DIWAN_EXIT_DURATION_MS,
+  disabled = false,
 }: UseDialogExitGhostOptions) {
-  const { isReducedMotion } = useDiwanPreferences();
-  const ghostRef = useRef<HTMLDivElement | null>(null);
+  const { isReducedMotion, privacyMode } = useDiwanPreferences();
+  const pathname = usePathname();
+  const liveNodeRef = useRef<HTMLElement | null>(null);
+  const activeRecordRef = useRef<ActiveExitGhostRecord | null>(null);
   const timerRef = useRef<number | null>(null);
+  const prevIsOpenRef = useRef(isOpen);
+  const prevPathnameRef = useRef(pathname);
   const isReducedMotionRef = useRef(isReducedMotion);
+  const disabledRef = useRef(disabled);
   const mountedRootRef = useRef(mountedRoot);
   const isUnmountedRef = useRef(false);
   const optionsRef = useRef({ backdropClassName, enterClass, exitClass, durationMs });
@@ -737,6 +891,10 @@ export function useDialogExitGhost({
   useIsomorphicLayoutEffect(() => {
     isReducedMotionRef.current = isReducedMotion;
   }, [isReducedMotion]);
+
+  useIsomorphicLayoutEffect(() => {
+    disabledRef.current = disabled;
+  }, [disabled]);
 
   useIsomorphicLayoutEffect(() => {
     mountedRootRef.current = mountedRoot;
@@ -751,32 +909,48 @@ export function useDialogExitGhost({
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    if (ghostRef.current) {
-      ghostRef.current.remove();
-      ghostRef.current = null;
+    const record = activeRecordRef.current;
+    if (record) {
+      activeRecordRef.current = null;
+      activeExitGhosts.delete(record);
+      try {
+        if (typeof record.wrapper.getAnimations === 'function') {
+          for (const anim of record.wrapper.getAnimations({ subtree: true })) {
+            anim.cancel();
+          }
+        }
+      } catch {
+        // Ignore if environment does not implement getAnimations
+      }
+      record.wrapper.remove();
     }
   }, []);
 
-  useIsomorphicLayoutEffect(() => {
-    if (isOpen || isReducedMotion) {
-      clearGhost();
+  const captureContentNode = useCallback((node: HTMLElement | null) => {
+    if (node) {
+      liveNodeRef.current = node;
     }
-  }, [isOpen, isReducedMotion, clearGhost]);
-
-  useIsomorphicLayoutEffect(() => {
-    isUnmountedRef.current = false;
-    return () => {
-      isUnmountedRef.current = true;
-      clearGhost();
-    };
-  }, [clearGhost]);
+  }, []);
 
   const spawnGhost = useCallback(
     (sourceEl: HTMLElement) => {
-      if (isUnmountedRef.current || isReducedMotionRef.current || typeof document === 'undefined') {
+      if (
+        isUnmountedRef.current ||
+        isReducedMotionRef.current ||
+        disabledRef.current ||
+        typeof document === 'undefined' ||
+        typeof window === 'undefined'
+      ) {
         return;
       }
-      const root = mountedRootRef.current;
+      if (
+        document.documentElement.getAttribute('data-diwan-reduced-motion') === 'true' ||
+        (typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+      ) {
+        return;
+      }
+      const root = mountedRootRef.current ?? document.getElementById('app-shell-modal-root') ?? document.body;
       if (!root) return;
 
       const {
@@ -790,7 +964,7 @@ export function useDialogExitGhost({
 
       const wrapper = document.createElement('div');
       wrapper.setAttribute('aria-hidden', 'true');
-      wrapper.setAttribute('data-diwan-exit-ghost', 'true');
+      wrapper.setAttribute('data-diwan-exit-ghost-wrapper', 'true');
       wrapper.setAttribute('inert', '');
       (wrapper as HTMLElement & { inert?: boolean }).inert = true;
       wrapper.style.pointerEvents = 'none';
@@ -801,55 +975,135 @@ export function useDialogExitGhost({
       backdrop.className = `${currentBackdropClass} diwan-backdrop-exit pointer-events-none`.trim();
       wrapper.appendChild(backdrop);
 
-      const clone = sourceEl.cloneNode(true) as HTMLElement;
-      if (currentEnterClass) {
-        clone.classList.remove(currentEnterClass);
+      let clone: HTMLElement | null = null;
+      try {
+        clone = sourceEl.cloneNode(true) as HTMLElement;
+        if (currentEnterClass) {
+          clone.classList.remove(currentEnterClass);
+        }
+        if (currentExitClass) {
+          clone.classList.add(currentExitClass);
+        }
+        clone.classList.add('pointer-events-none');
+        sanitizeExitGhostTree(sourceEl, clone);
+        wrapper.appendChild(clone);
+      } catch {
+        // Safe fallback: animate backdrop fade only if cloning/sanitizing throws
+        clone = null;
       }
-      if (currentExitClass) {
-        clone.classList.add(currentExitClass);
-      }
-      clone.classList.add('pointer-events-none');
-      sanitizeExitGhostTree(sourceEl, clone);
-      wrapper.appendChild(clone);
 
       root.appendChild(wrapper);
-      ghostRef.current = wrapper;
 
+      const handleAnimationDone = (event: Event) => {
+        if (clone && event.target === clone) {
+          clearGhost();
+        }
+      };
+      if (clone) {
+        clone.addEventListener('animationend', handleAnimationDone, { once: true });
+        clone.addEventListener('animationcancel', handleAnimationDone, { once: true });
+      }
+
+      const record: ActiveExitGhostRecord = {
+        wrapper,
+        cleanup: () => {
+          if (clone) {
+            clone.removeEventListener('animationend', handleAnimationDone);
+            clone.removeEventListener('animationcancel', handleAnimationDone);
+          }
+          clearGhost();
+        },
+      };
+      activeRecordRef.current = record;
+      activeExitGhosts.add(record);
+
+      // Bounded safety fallback so cleanup never depends solely on animationend firing
       timerRef.current = window.setTimeout(() => {
-        clearGhost();
-      }, currentDurationMs);
+        record.cleanup();
+      }, currentDurationMs + 45);
     },
     [clearGhost]
   );
 
-  return { clearGhost, spawnGhost };
-}
-
-/**
- * Mounted inside Radix Dialog.Content to capture its live DOM node on mount
- * and trigger the sanitized visual exit ghost when Dialog.Content unmounts.
- */
-export function DialogExitCapture({
-  contentRef,
-  onExit,
-}: {
-  contentRef: React.RefObject<HTMLDivElement | null>;
-  onExit: (node: HTMLElement) => void;
-}) {
-  const onExitRef = useRef(onExit);
-
   useIsomorphicLayoutEffect(() => {
-    onExitRef.current = onExit;
-  }, [onExit]);
+    const wasOpen = prevIsOpenRef.current;
+    const pathnameChanged = prevPathnameRef.current !== pathname;
+    prevIsOpenRef.current = isOpen;
+    prevPathnameRef.current = pathname;
 
-  useIsomorphicLayoutEffect(() => {
-    const node = contentRef.current;
-    return () => {
+    if (pathnameChanged || isReducedMotion || disabled) {
+      clearGhost();
+      if (!isOpen) {
+        liveNodeRef.current = null;
+      }
+      return;
+    }
+
+    if (isOpen) {
+      clearGhost();
+      return;
+    }
+
+    if (wasOpen && !isOpen) {
+      const node = liveNodeRef.current;
+      liveNodeRef.current = null;
       if (node) {
-        onExitRef.current(node);
+        spawnGhost(node);
+      }
+    }
+  }, [isOpen, pathname, isReducedMotion, disabled, clearGhost, spawnGhost]);
+
+  useIsomorphicLayoutEffect(() => {
+    if (privacyMode) {
+      clearGhost();
+    }
+  }, [privacyMode, clearGhost]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onSessionEnded = () => {
+      liveNodeRef.current = null;
+      clearGhost();
+    };
+    window.addEventListener('lawoffice:session-ended', onSessionEnded);
+
+    const mq =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    const onMotionChange = (event: MediaQueryListEvent | MediaQueryList) => {
+      if (event.matches) {
+        clearGhost();
       }
     };
-  }, [contentRef]);
+    if (mq) {
+      if (typeof mq.addEventListener === 'function') {
+        mq.addEventListener('change', onMotionChange);
+      } else {
+        mq.addListener(onMotionChange);
+      }
+    }
 
-  return null;
+    return () => {
+      window.removeEventListener('lawoffice:session-ended', onSessionEnded);
+      if (mq) {
+        if (typeof mq.removeEventListener === 'function') {
+          mq.removeEventListener('change', onMotionChange);
+        } else {
+          mq.removeListener(onMotionChange);
+        }
+      }
+    };
+  }, [clearGhost]);
+
+  useIsomorphicLayoutEffect(() => {
+    isUnmountedRef.current = false;
+    return () => {
+      isUnmountedRef.current = true;
+      liveNodeRef.current = null;
+      clearGhost();
+    };
+  }, [clearGhost]);
+
+  return { captureContentNode, clearGhost };
 }

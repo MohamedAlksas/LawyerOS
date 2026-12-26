@@ -441,11 +441,11 @@
 @keyframes diwanDialogExit {
   from {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
   to {
     opacity: 0;
-    transform: translateY(10px) scale(0.985);
+    transform: translateY(10px);
   }
 }
 

@@ -1,9 +1,9 @@
 'use client';
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useAppShellViewLocked } from '@/components/app-shell';
-import { DialogExitCapture, useDialogExitGhost } from '@/components/diwan-motion';
+import { useDialogExitGhost } from '@/components/diwan-motion';
 import {
   isFocusableElement,
   registerModalLayer,
@@ -41,14 +41,22 @@ export function ConfirmModal({
   const prevOpenForFocusRef = useRef(isOpen);
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
   const viewLocked = useAppShellViewLocked();
-  const { spawnGhost } = useDialogExitGhost({
+  const { captureContentNode } = useDialogExitGhost({
     isOpen,
     mountedRoot,
     backdropClassName: 'fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden',
     enterClass: 'diwan-dialog-in',
     exitClass: 'diwan-dialog-exit',
     durationMs: 155,
+    disabled: viewLocked,
   });
+  const setContentRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      contentRef.current = node;
+      captureContentNode(node);
+    },
+    [captureContentNode]
+  );
 
   useEffect(() => {
     const wasOpen = prevOpenForFocusRef.current;
@@ -89,7 +97,7 @@ export function ConfirmModal({
         <Dialog.Portal container={mountedRoot}>
           <Dialog.Overlay className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden diwan-backdrop-in" />
           <Dialog.Content
-            ref={contentRef}
+            ref={setContentRef}
             role="alertdialog"
             data-testid="confirm-modal"
             aria-modal="true"
@@ -117,7 +125,6 @@ export function ConfirmModal({
             }}
             className="fixed left-1/2 top-1/2 z-[61] -translate-x-1/2 -translate-y-1/2 bg-white rounded-[15px] border border-[#E1E5DF] shadow-xl w-[calc(100%-2rem)] max-w-md p-6 space-y-4 text-right max-h-[90vh] overflow-y-auto print:hidden focus:outline-none diwan-dialog-in"
           >
-            <DialogExitCapture contentRef={contentRef} onExit={spawnGhost} />
             <Dialog.Title className="text-base font-bold text-[#182E2A]">
             {title}
           </Dialog.Title>

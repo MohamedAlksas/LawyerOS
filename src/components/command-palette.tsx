@@ -72,7 +72,7 @@ export function CommandPalette({
     }
   }
 
-  if (!shouldRender) return null;
+  if (!enabled || !shouldRender) return null;
 
   return (
     <CommandPaletteDialog

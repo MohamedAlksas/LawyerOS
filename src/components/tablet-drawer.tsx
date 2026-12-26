@@ -14,7 +14,7 @@ import {
   type DiwanNavIconKey,
 } from '@/lib/diwan-navigation';
 import { useDiwanPreferences } from './diwan-preferences';
-import { DialogExitCapture, DiwanSwitchVisual, useDialogExitGhost } from './diwan-motion';
+import { DiwanSwitchVisual, useDialogExitGhost } from './diwan-motion';
 import { ConfirmModal } from './confirm-modal';
 import { DiwanMark } from './diwan-artwork';
 import {
@@ -80,15 +80,23 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
-  const { spawnGhost } = useDialogExitGhost({
+  const viewLocked = useAppShellViewLocked();
+  const { captureContentNode } = useDialogExitGhost({
     isOpen,
     mountedRoot,
     backdropClassName: 'fixed inset-0 z-50 min-[1031px]:hidden bg-[#09201D]/50 backdrop-blur-xs print:hidden',
     enterClass: 'diwan-slide-next',
     exitClass: 'diwan-drawer-exit',
     durationMs: 160,
+    disabled: viewLocked,
   });
-  const viewLocked = useAppShellViewLocked();
+  const setContentRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      contentRef.current = node;
+      captureContentNode(node);
+    },
+    [captureContentNode]
+  );
   const isOwner = userRole === 'OWNER';
   const destinations = getDrawerDestinations(userRole);
   const prevPathnameRef = useRef(pathname);
@@ -205,7 +213,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
             />
 
             <Dialog.Content
-              ref={contentRef}
+              ref={setContentRef}
               id="tablet-drawer"
               data-testid="tablet-drawer"
               aria-modal="true"
@@ -251,7 +259,6 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
               }}
               className="fixed inset-y-0 start-0 z-[51] min-[1031px]:hidden w-full max-w-xs sm:w-80 bg-[#102F2B] text-[#DCE9E4] h-full shadow-2xl flex flex-col justify-between p-4 overflow-y-auto focus:outline-none print:hidden diwan-slide-next"
             >
-              <DialogExitCapture contentRef={contentRef} onExit={spawnGhost} />
               <div>
                 <div className="flex items-center justify-between pb-4 border-b border-white/15 mb-4">
                   <div className="flex items-center gap-2.5">

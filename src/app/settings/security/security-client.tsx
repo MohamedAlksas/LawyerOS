@@ -493,6 +493,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
             </AccessibleDialogDescription>
 
             <div
+              data-sensitive="true"
               className="p-3 bg-slate-50 border border-[#E1E5DF] rounded font-mono text-xs grid grid-cols-2 gap-2 text-center"
               dir="ltr"
             >

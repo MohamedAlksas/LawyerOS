@@ -9,6 +9,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { clearAllDialogExitGhosts } from './diwan-motion';
 
 export interface RecentMatterItem {
   id: string;
@@ -123,6 +124,7 @@ export function DiwanPreferencesProvider({ actorKey, children }: DiwanPreference
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleSessionEnded = () => {
+      clearAllDialogExitGhosts();
       setState(createEmptyState(normalizedKey));
       setToastOpen(false);
       setToastMessage(null);
@@ -169,7 +171,7 @@ export function DiwanPreferencesProvider({ actorKey, children }: DiwanPreference
       return;
     }
     try {
-      document.querySelectorAll('[data-diwan-exit-ghost="true"]').forEach((el) => el.remove());
+      clearAllDialogExitGhosts();
       if (typeof document.getAnimations === 'function') {
         for (const anim of document.getAnimations()) {
           anim.cancel();
@@ -179,6 +181,11 @@ export function DiwanPreferencesProvider({ actorKey, children }: DiwanPreference
       // Ignore if environment does not implement animation queries
     }
   }, [isReducedMotion]);
+
+  useEffect(() => {
+    if (!effectiveState.privacyMode) return;
+    clearAllDialogExitGhosts();
+  }, [effectiveState.privacyMode]);
 
   useEffect(() => {
     return () => {

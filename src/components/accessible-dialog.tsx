@@ -1,9 +1,9 @@
 'use client';
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useAppShellViewLocked } from '@/components/app-shell';
-import { DialogExitCapture, useDialogExitGhost } from '@/components/diwan-motion';
+import { useDialogExitGhost } from '@/components/diwan-motion';
 import {
   isFocusableElement,
   registerModalLayer,
@@ -65,14 +65,22 @@ export function AccessibleDialog({
   const resolvedOverlayClass =
     overlayClassName ?? 'fixed inset-0 z-50 bg-black/50 backdrop-blur-xs print:hidden diwan-backdrop-in';
   const ghostBackdropClass = resolvedOverlayClass.replace(/\bdiwan-backdrop-in\b/g, '').trim();
-  const { spawnGhost } = useDialogExitGhost({
+  const { captureContentNode } = useDialogExitGhost({
     isOpen,
     mountedRoot,
     backdropClassName: ghostBackdropClass,
     enterClass: 'diwan-dialog-in',
     exitClass: 'diwan-dialog-exit',
     durationMs: 155,
+    disabled: viewLocked,
   });
+  const setContentRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      contentRef.current = node;
+      captureContentNode(node);
+    },
+    [captureContentNode]
+  );
 
   useEffect(() => {
     const wasOpen = prevOpenForFocusRef.current;
@@ -145,7 +153,7 @@ export function AccessibleDialog({
         <Dialog.Portal container={mountedRoot}>
           <Dialog.Overlay className={resolvedOverlayClass} />
           <Dialog.Content
-            ref={contentRef}
+            ref={setContentRef}
             id={id}
             data-testid={dataTestId}
             data-printable-modal={printable ? 'true' : undefined}
@@ -200,7 +208,6 @@ export function AccessibleDialog({
                 : 'print:hidden '
             }${contentClassName ?? 'bg-white rounded-[15px] border border-[#E1E5DF] shadow-xl max-w-lg p-6 space-y-4 text-right'}`}
           >
-            <DialogExitCapture contentRef={contentRef} onExit={spawnGhost} />
             {children}
           </Dialog.Content>
         </Dialog.Portal>

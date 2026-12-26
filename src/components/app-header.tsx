@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import * as Dialog from '@radix-ui/react-dialog';
 import type { UserRole } from '@/modules/identity/types';
@@ -9,7 +9,7 @@ import { GuardedLink as Link } from './navigation-guard';
 import { HeaderNotificationsMenu } from './reminders/header-notifications-menu';
 import { DiwanMark } from './diwan-artwork';
 import { useDiwanPreferences } from './diwan-preferences';
-import { DialogExitCapture, useDialogExitGhost } from './diwan-motion';
+import { useDialogExitGhost } from './diwan-motion';
 import { useQuickAddMatterContext } from './quick-add-context';
 import {
   IconCalendar,
@@ -74,14 +74,23 @@ export function AppHeader({
 
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
   const quickAddContentRef = useRef<HTMLDivElement>(null);
-  const { spawnGhost } = useDialogExitGhost({
+  const viewLocked = useAppShellViewLocked();
+  const { captureContentNode: captureQuickAddNode } = useDialogExitGhost({
     isOpen: quickAddOpen,
     mountedRoot,
     backdropClassName: 'fixed inset-0 z-50 bg-[#09201D]/45 backdrop-blur-xs print:hidden',
     enterClass: 'diwan-dialog-in',
     exitClass: 'diwan-dialog-exit',
     durationMs: 155,
+    disabled: viewLocked,
   });
+  const setQuickAddContentRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      quickAddContentRef.current = node;
+      captureQuickAddNode(node);
+    },
+    [captureQuickAddNode]
+  );
   const quickAddTriggerRef = useRef<HTMLButtonElement | null>(null);
   const quickAddCloseRef = useRef<HTMLButtonElement>(null);
   const shouldRestoreFocusRef = useRef(true);
@@ -98,7 +107,6 @@ export function AppHeader({
     }
   }, [quickAddOpen]);
   const pathname = usePathname();
-  const viewLocked = useAppShellViewLocked();
   const isOwner = user?.role === 'OWNER';
   const { privacyMode, togglePrivacyMode } = useDiwanPreferences();
   const matterContext = useQuickAddMatterContext();
@@ -360,7 +368,7 @@ export function AppHeader({
                 <Dialog.Portal container={mountedRoot}>
                   <Dialog.Overlay className="fixed inset-0 z-50 bg-[#09201D]/45 backdrop-blur-xs print:hidden diwan-backdrop-in" />
                   <Dialog.Content
-                    ref={quickAddContentRef}
+                    ref={setQuickAddContentRef}
                     id="quick-add-sheet"
                     data-testid="quick-add-sheet"
                     aria-modal="true"
@@ -392,7 +400,6 @@ export function AppHeader({
                     }}
                     className="fixed inset-x-0 bottom-0 min-[740px]:inset-auto min-[740px]:left-1/2 min-[740px]:top-1/2 min-[740px]:-translate-x-1/2 min-[740px]:-translate-y-1/2 z-[51] w-full min-[740px]:w-[min(540px,96vw)] bg-white rounded-t-[21px] min-[740px]:rounded-[19px] shadow-[0_24px_80px_rgba(7,30,37,0.22)] max-h-[90dvh] overflow-y-auto text-right focus:outline-none print:hidden diwan-dialog-in"
                   >
-                    <DialogExitCapture contentRef={quickAddContentRef} onExit={spawnGhost} />
                     <div className="sticky top-0 z-10 bg-white border-b border-[#DFE6DF] px-4 min-[740px]:px-[22px] py-3 flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <Dialog.Title className="text-[1.05rem] font-bold text-[#162E2A]">
