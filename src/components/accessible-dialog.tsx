@@ -62,6 +62,7 @@ export function AccessibleDialog({
   const prevOpenForFocusRef = useRef(isOpen);
   const viewLocked = useAppShellViewLocked();
   const prevViewLockedRef = useRef(viewLocked);
+  const dismissedInTickRef = useRef(false);
   const resolvedOverlayClass =
     overlayClassName ?? 'fixed inset-0 z-50 bg-black/50 backdrop-blur-xs print:hidden diwan-backdrop-in';
   const ghostBackdropClass = resolvedOverlayClass.replace(/\bdiwan-backdrop-in\b/g, '').trim();
@@ -119,6 +120,21 @@ export function AccessibleDialog({
   }, [isOpen]);
 
   useIsomorphicLayoutEffect(() => {
+    dismissedInTickRef.current = false;
+  }, [isOpen]);
+
+  const requestClose = useCallback(() => {
+    if (viewLocked || (isSubmitting && !allowEscapeWhileSubmitting) || dismissedInTickRef.current) {
+      return;
+    }
+    dismissedInTickRef.current = true;
+    queueMicrotask(() => {
+      dismissedInTickRef.current = false;
+    });
+    onClose();
+  }, [viewLocked, isSubmitting, allowEscapeWhileSubmitting, onClose]);
+
+  useIsomorphicLayoutEffect(() => {
     if (!isOpen) return;
     previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
     const layerId = Symbol('accessible-dialog');
@@ -144,14 +160,21 @@ export function AccessibleDialog({
       open={isOpen}
       modal={!viewLocked}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen && !viewLocked && (!isSubmitting || allowEscapeWhileSubmitting)) {
-          onClose();
+        if (!nextOpen) {
+          requestClose();
         }
       }}
     >
       {mountedRoot && (
         <Dialog.Portal container={mountedRoot}>
-          <Dialog.Overlay className={resolvedOverlayClass} />
+          <Dialog.Overlay
+            onClick={() => {
+              if (!viewLocked && allowBackdropDismiss && !isSubmitting) {
+                requestClose();
+              }
+            }}
+            className={resolvedOverlayClass}
+          />
           <Dialog.Content
             ref={setContentRef}
             id={id}

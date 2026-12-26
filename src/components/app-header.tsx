@@ -366,7 +366,14 @@ export function AppHeader({
             >
               {mountedRoot && (
                 <Dialog.Portal container={mountedRoot}>
-                  <Dialog.Overlay className="fixed inset-0 z-50 bg-[#09201D]/45 backdrop-blur-xs print:hidden diwan-backdrop-in" />
+                  <Dialog.Overlay
+                    onClick={() => {
+                      if (!viewLocked) {
+                        setQuickAddOpen(false);
+                      }
+                    }}
+                    className="fixed inset-0 z-50 bg-[#09201D]/45 backdrop-blur-xs print:hidden diwan-backdrop-in"
+                  />
                   <Dialog.Content
                     ref={setQuickAddContentRef}
                     id="quick-add-sheet"

@@ -143,22 +143,25 @@ Environment: Windows 11, Node 26.13.0, Docker 29.9.2, isolated disposable Postgr
 - Unit: `tests/unit/diwan-motion.test.ts` (`R1-01-L`), `tests/unit/document-upload-progress.test.ts` (`R1-02-A`, `R1-02-A (native ontimeout)`, `R1-02-B`, `R1-02-C`, `R1-02-D`, `R1-02-E`, `R1-02-F`, `R1-02-G`, `R1-02-H`, `R1-02-I`, `R1-02-J`, `R1-02-Q`).
 - Browser E2E: `tests/e2e/t09-diwan-motion.spec.ts` (`R1-01-A..O`, `R1-01-I`, `R1-01-M` @tablet), `tests/e2e/t11-upload-timeout-regression.spec.ts` (`R1-02-K/N/P`, `R1-02-M`), `tests/e2e/t12-version-upload-timeout-regression.spec.ts` (`R1-02-L/N/O/P`, `R1-02-M`).
 
-### Fresh visual QA and performance remeasurement (Round 1 corrected build `ExPRnSE6I-YyABdsQawd0`)
+### Fresh visual QA and performance remeasurement (Round 1 corrected build `ZptagtDt0U-jYZAF1Pwji`)
 
-Captured outside the repository in `D:\Lawyer\work\diwan-2.2-round1-final-evidence` (`metrics.json`, screenshots, `home-print.pdf`, `agenda-print.pdf`, 3 `.webm` recordings; Chromium `158.0.8127.18`, Node `v26.13.0`, isolated PostgreSQL 16.8):
+Captured outside the repository in `D:\Lawyer\work\diwan-2.2-round1-final-evidence` (`metrics.json`, screenshots, `home-print.pdf`, `agenda-print.pdf`, `.webm` recordings; Chromium `158.0.8127.18`, Node `v26.13.0`, isolated PostgreSQL 16.8):
 
 - **Dialog exit observations (MutationObserver):**
-  - `commandPalette`: 1 created, `activeImmediatelyAfter: 0`, `diwanDialogExit` `0.155s`, `webAnimationsOnAdd: 1`, lifetime `175.9 ms`, cleaned up to `0`, focus restored to `command-palette-trigger`.
-  - `quickAdd`: 1 created, `activeImmediatelyAfter: 0`, `diwanDialogExit` `0.155s`, `webAnimationsOnAdd: 1`, lifetime `197.1 ms`, cleaned up to `0`, focus restored to `header-quick-add-button`.
-  - `confirmModal`: 1 created, `activeImmediatelyAfter: 0`, `diwanDialogExit` `0.155s`, `webAnimationsOnAdd: 1`, lifetime `189.1 ms`, cleaned up to `0`, focus restored to `nav-button-logout`.
-  - `tabletDrawer`: 1 created, `activeImmediatelyAfter: 0`, `diwanDrawerExit` `0.16s`, mid-flight `opacity: 0.769401` / `translateX(+5.53438px)`, `webAnimationsOnAdd: 1`, lifetime `185.9 ms`, cleaned up to `0`, focus restored to `drawer-toggle-button`.
+  - `commandPalette`: 1 created, `activeImmediatelyAfter: 0`, `diwanDialogExit` `0.155s`, `webAnimationsOnAdd: 1`, lifetime `171.5 ms`, cleaned up to `0`, focus restored to `command-palette-trigger`.
+  - `quickAdd`: 1 created, `activeImmediatelyAfter: 0`, `diwanDialogExit` `0.155s`, `webAnimationsOnAdd: 1`, lifetime `203.0 ms`, cleaned up to `0`, focus restored to `header-quick-add-button`.
+  - `confirmModal`: 1 created, `activeImmediatelyAfter: 0`, `diwanDialogExit` `0.155s`, `webAnimationsOnAdd: 1`, lifetime `197.6 ms`, cleaned up to `0`, focus restored to `nav-button-logout`.
+  - `tabletDrawer`: 1 created, `activeImmediatelyAfter: 0`, `diwanDrawerExit` `0.16s`, `webAnimationsOnAdd: 1`, lifetime `206.1 ms`, cleaned up to `0`, focus restored to `drawer-toggle-button`. (Prior build `ExPRnSE6I-YyABdsQawd0` also captured mid-flight `opacity: 0.769401` / `translateX(+5.53438px)` at 65 ms.)
+- **CI run `52000021252` (`d598f02`) follow-up — `V04` backdrop-click race fix:**
+  - `E2E (t03-t05)` failed on `V04: quick-add sheet` (reproduced 1/5 locally) because `mouse.click(10, 10)` fired 4 ms after opening, inside `@radix-ui/react-dismissable-layer`'s `useEffect` + `setTimeout(0)` window before its `pointerdown` outside listener attached.
+  - Added explicit `onClick` dismissal on `<Dialog.Overlay>` in `src/components/app-header.tsx` and `src/components/accessible-dialog.tsx` (with single-shot `dismissedInTickRef` guard), matching `tablet-drawer.tsx`. Verified locally: `V04` **10/10 passed** (`--repeat-each=10 --retries=0`), full `t04` **70/70 passed**, `t09-diwan-motion` **12/12**, `t11` R1-02 **2/2**, `t12` R1-02 **2/2**.
 - **Bundle & responsiveness (fresh contexts / 4–5 samples each):**
-  - Home encoded JS (14 scripts): `290,608 B` (vs baseline `290,581 B`, `+27 B` / `+0.01%`; vs previous `293,419 B`, `-2,811 B`).
-  - Agenda encoded JS (14 scripts): `298,721 B` (vs baseline `293,561 B`, `+5,160 B` / `+1.76%`; vs previous `296,408 B`, `+2,313 B`).
-  - Command palette open median: `211.2 ms` (n=5, min `80.1`, max `239.4`, p95 `239.4`); close median: `55.5 ms` (n=5).
-  - Tablet drawer open median: `84.6 ms` (n=5); close median: `406.9 ms` (n=5, incl. `waitFor('hidden')` + layout).
-  - Agenda tools toggle median: `279.1 ms` (n=4); Agenda month switch median: `173.7 ms` (n=4).
-  - Immediate reopen: `491.4 ms`, stale ghosts: `0`.
+  - Home encoded JS (14 scripts): `290,648 B` (vs baseline `290,581 B`, `+67 B` / `+0.02%`; vs previous `293,419 B`, `-2,771 B`).
+  - Agenda encoded JS (14 scripts): `298,761 B` (vs baseline `293,561 B`, `+5,200 B` / `+1.77%`; vs previous `296,408 B`, `+2,353 B`).
+  - Command palette open median: `280.3 ms` (n=5, min `117.5`, max `402.3`, p95 `402.3`); close median: `92.6 ms` (n=5).
+  - Tablet drawer open median: `110.3 ms` (n=5); close median: `451.2 ms` (n=5, incl. `waitFor('hidden')` + layout).
+  - Agenda tools toggle median: `277.6 ms` (n=4); Agenda month switch median: `176.5 ms` (n=4).
+  - Immediate reopen: `517.5 ms`, stale ghosts: `0`.
   - Agenda animations: `15` normal / `0` OS-only reduced motion.
   - Stability: CLS `0`, long tasks `0`, remaining exit ghosts `0`.
 - **Accessibility, reduced motion, upload recovery, and remaining limits:**
