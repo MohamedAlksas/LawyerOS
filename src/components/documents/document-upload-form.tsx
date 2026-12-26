@@ -432,6 +432,20 @@ export function DocumentUploadForm({
     return true;
   };
 
+  const resolveUploadErrorMessage = (err: unknown): string => {
+    const errName = err instanceof Error ? err.name : '';
+    if (uploadAbortReasonRef.current === 'user') {
+      return 'تم إيقاف الرفع بناءً على طلبك.';
+    }
+    if (uploadAbortReasonRef.current === 'timeout' || errName === 'TimeoutError') {
+      return 'انتهت مهلة الاتصال بالخادم، يرجى إعادة المحاولة.';
+    }
+    if (errName === 'AbortError') {
+      return 'تم إيقاف الرفع بناءً على طلبك.';
+    }
+    return NETWORK_ERROR_MESSAGE;
+  };
+
   const runFinalizeStep = async (
     queueId: string,
     attemptId: string,
@@ -507,15 +521,10 @@ export function DocumentUploadForm({
       });
       onDocumentUploaded(body.data);
       return 'READY';
-    } catch {
+    } catch (err) {
       if (!isMountedRef.current) return 'INCOMPLETE';
-      const abortMessage =
-        uploadAbortReasonRef.current === 'user'
-          ? 'تم إيقاف الرفع بناءً على طلبك.'
-          : uploadAbortReasonRef.current === 'timeout'
-            ? 'انتهت مهلة الاتصال بالخادم، يرجى إعادة المحاولة.'
-            : NETWORK_ERROR_MESSAGE;
-      updateQueueItem(queueId, { status: 'INCOMPLETE', errorMessage: abortMessage });
+      const abortMessage = resolveUploadErrorMessage(err);
+      updateQueueItem(queueId, { status: 'INCOMPLETE', progressPct: undefined, errorMessage: abortMessage });
       return 'INCOMPLETE';
     } finally {
       window.clearTimeout(finalizeTimeoutId);
@@ -615,15 +624,10 @@ export function DocumentUploadForm({
 
         attemptId = beginBody.data.id;
         updateQueueItem(queueId, { attemptId, sentTitle: frozenTitle });
-      } catch {
+      } catch (err) {
         if (!isMountedRef.current) return 'INCOMPLETE';
-        const abortMessage =
-          uploadAbortReasonRef.current === 'user'
-            ? 'تم إيقاف الرفع بناءً على طلبك.'
-            : uploadAbortReasonRef.current === 'timeout'
-              ? 'انتهت مهلة الاتصال بالخادم، يرجى إعادة المحاولة.'
-              : NETWORK_ERROR_MESSAGE;
-        updateQueueItem(queueId, { status: 'INCOMPLETE', errorMessage: abortMessage });
+        const abortMessage = resolveUploadErrorMessage(err);
+        updateQueueItem(queueId, { status: 'INCOMPLETE', progressPct: undefined, errorMessage: abortMessage });
         return 'INCOMPLETE';
       } finally {
         window.clearTimeout(beginTimeoutId);
@@ -682,13 +686,7 @@ export function DocumentUploadForm({
         updateQueueItem(queueId, { contentUploaded: true, progressPct: 100 });
       } catch (err) {
         if (!isMountedRef.current) return 'INCOMPLETE';
-        const isTimeout = err instanceof DOMException && err.name === 'TimeoutError';
-        const abortMessage =
-          uploadAbortReasonRef.current === 'user'
-            ? 'تم إيقاف الرفع بناءً على طلبك.'
-            : isTimeout || uploadAbortReasonRef.current === 'timeout'
-              ? 'انتهت مهلة الاتصال بالخادم، يرجى إعادة المحاولة.'
-              : NETWORK_ERROR_MESSAGE;
+        const abortMessage = resolveUploadErrorMessage(err);
         updateQueueItem(queueId, {
           status: 'INCOMPLETE',
           progressPct: undefined,

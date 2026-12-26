@@ -310,17 +310,29 @@ export function putFileWithProgress(params: {
   timeoutMs?: number;
   onProgress?: (percent: number | null) => void;
 }): Promise<UploadContentResponse> {
+  if (params.signal?.aborted) {
+    return Promise.reject(new DOMException('Upload aborted', 'AbortError'));
+  }
+
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     let settled = false;
-    let timeoutId: number | null = null;
+    let terminalReason: 'timeout' | 'abort' | null = null;
+    let timeoutId: ReturnType<typeof globalThis.setTimeout> | null = null;
 
     const cleanup = () => {
       if (timeoutId !== null) {
-        window.clearTimeout(timeoutId);
+        globalThis.clearTimeout(timeoutId);
         timeoutId = null;
       }
       params.signal?.removeEventListener('abort', onAbort);
+      xhr.onload = null;
+      xhr.onerror = null;
+      xhr.onabort = null;
+      xhr.ontimeout = null;
+      if (xhr.upload) {
+        xhr.upload.onprogress = null;
+      }
     };
 
     const fail = (err: Error) => {
@@ -330,71 +342,93 @@ export function putFileWithProgress(params: {
       reject(err);
     };
 
-    const onAbort = () => {
+    const abortQuietly = () => {
       try {
         xhr.abort();
       } catch {
-        // Ignore abort race
+        // Ignore abort race after settlement
       }
-      fail(new DOMException('Upload aborted', 'AbortError'));
     };
 
-    if (params.signal?.aborted) {
+    const onAbort = () => {
+      if (settled) return;
+      terminalReason = 'abort';
+      // Settle with AbortError BEFORE calling xhr.abort() so synchronous abort events cannot misclassify
       fail(new DOMException('Upload aborted', 'AbortError'));
-      return;
-    }
+      abortQuietly();
+    };
+
+    const onTimeout = () => {
+      if (settled) return;
+      terminalReason = 'timeout';
+      // Settle with TimeoutError BEFORE calling xhr.abort() so synchronous abort events cannot misclassify
+      fail(new DOMException('Upload timed out', 'TimeoutError'));
+      abortQuietly();
+    };
 
     params.signal?.addEventListener('abort', onAbort, { once: true });
 
     if (typeof params.timeoutMs === 'number' && params.timeoutMs > 0) {
-      timeoutId = window.setTimeout(() => {
-        try {
-          xhr.abort();
-        } catch {
-          // Ignore abort race
-        }
-        fail(new DOMException('Upload timed out', 'TimeoutError'));
-      }, params.timeoutMs);
+      timeoutId = globalThis.setTimeout(onTimeout, params.timeoutMs);
     }
 
-    xhr.open('PUT', params.url, true);
-    xhr.setRequestHeader('Content-Type', params.contentType);
-
-    xhr.upload.onprogress = (event) => {
-      if (!params.onProgress) return;
-      if (event.lengthComputable && event.total > 0) {
-        const pct = Math.min(100, Math.max(0, Math.round((event.loaded / event.total) * 100)));
-        params.onProgress(pct);
-      } else {
-        params.onProgress(null);
+    try {
+      xhr.open('PUT', params.url, true);
+      xhr.setRequestHeader('Content-Type', params.contentType);
+      if (typeof params.timeoutMs === 'number' && params.timeoutMs > 0) {
+        try {
+          xhr.timeout = params.timeoutMs;
+        } catch {
+          // Ignore environments where xhr.timeout is read-only
+        }
       }
-    };
 
-    xhr.onload = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      let parsed: DocumentActionResult<unknown> | null = null;
-      try {
-        parsed = xhr.responseText ? (JSON.parse(xhr.responseText) as DocumentActionResult<unknown>) : null;
-      } catch {
-        parsed = null;
+      if (xhr.upload) {
+        xhr.upload.onprogress = (event) => {
+          if (settled || !params.onProgress) return;
+          if (event.lengthComputable && event.total > 0) {
+            const pct = Math.min(100, Math.max(0, Math.round((event.loaded / event.total) * 100)));
+            params.onProgress(pct);
+          } else {
+            params.onProgress(null);
+          }
+        };
       }
-      resolve({
-        ok: xhr.status >= 200 && xhr.status < 300,
-        status: xhr.status,
-        body: parsed,
-      });
-    };
 
-    xhr.onerror = () => {
-      fail(new Error('Network error during upload'));
-    };
+      xhr.onload = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        let parsed: DocumentActionResult<unknown> | null = null;
+        try {
+          parsed = xhr.responseText ? (JSON.parse(xhr.responseText) as DocumentActionResult<unknown>) : null;
+        } catch {
+          parsed = null;
+        }
+        resolve({
+          ok: xhr.status >= 200 && xhr.status < 300,
+          status: xhr.status,
+          body: parsed,
+        });
+      };
 
-    xhr.onabort = () => {
-      fail(new DOMException('Upload aborted', 'AbortError'));
-    };
+      xhr.onerror = () => {
+        fail(new Error('Network error during upload'));
+      };
 
-    xhr.send(params.file);
+      xhr.ontimeout = onTimeout;
+
+      xhr.onabort = () => {
+        if (terminalReason === 'timeout') {
+          fail(new DOMException('Upload timed out', 'TimeoutError'));
+        } else {
+          fail(new DOMException('Upload aborted', 'AbortError'));
+        }
+      };
+
+      xhr.send(params.file);
+    } catch (err) {
+      fail(err instanceof Error ? err : new Error('Failed to start upload'));
+    }
   });
 }

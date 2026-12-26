@@ -518,12 +518,19 @@ export function DocumentDetailView({
     }).catch(() => {});
   };
 
-  const getAbortErrorMessage = () =>
-    uploadAbortReasonRef.current === 'user'
-      ? 'تم إلغاء الرفع بواسطة المستخدم.'
-      : uploadAbortReasonRef.current === 'timeout'
-        ? 'انتهت مهلة الرفع. يرجى إعادة المحاولة.'
-        : NETWORK_ERROR_MESSAGE;
+  const getAbortErrorMessage = (err?: unknown) => {
+    const errName = err instanceof Error ? err.name : '';
+    if (uploadAbortReasonRef.current === 'user') {
+      return 'تم إلغاء الرفع بواسطة المستخدم.';
+    }
+    if (uploadAbortReasonRef.current === 'timeout' || errName === 'TimeoutError') {
+      return 'انتهت مهلة الرفع. يرجى إعادة المحاولة.';
+    }
+    if (errName === 'AbortError') {
+      return 'تم إلغاء الرفع بواسطة المستخدم.';
+    }
+    return NETWORK_ERROR_MESSAGE;
+  };
 
   const handleClearCandidate = () => {
     if (isUploadingVersion) return;
@@ -553,6 +560,11 @@ export function DocumentDetailView({
           }
         : null
     );
+
+    const finalizeTimeoutId = window.setTimeout(() => {
+      uploadAbortReasonRef.current = 'timeout';
+      uploadAbortRef.current?.abort();
+    }, 120_000);
 
     try {
       const response = await fetch(`/api/documents/uploads/${encodeURIComponent(attemptId)}/finalize`, {
@@ -635,19 +647,22 @@ export function DocumentDetailView({
           : 'تم اعتماد الإصدار الجديد بنجاح.'
       );
       router.refresh();
-    } catch {
+    } catch (err) {
       if (!isMountedRef.current) return;
-      const errMsg = getAbortErrorMessage();
+      const errMsg = getAbortErrorMessage(err);
       syncCandidate((prev) =>
         prev
           ? {
               ...prev,
               status: 'INCOMPLETE',
+              progressPct: undefined,
               errorMessage: errMsg,
               isConcurrencyConflict: false,
             }
           : null
       );
+    } finally {
+      window.clearTimeout(finalizeTimeoutId);
     }
   };
 
@@ -668,10 +683,6 @@ export function DocumentDetailView({
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     uploadAbortReasonRef.current = null;
-    const timeoutId = window.setTimeout(() => {
-      uploadAbortReasonRef.current = 'timeout';
-      controller.abort();
-    }, 120_000);
     setIsUploadingVersion(true);
 
     try {
@@ -710,6 +721,11 @@ export function DocumentDetailView({
               }
             : null
         );
+
+        const beginTimeoutId = window.setTimeout(() => {
+          uploadAbortReasonRef.current = 'timeout';
+          uploadAbortRef.current?.abort();
+        }, 120_000);
 
         try {
           const beginRes = await fetch(`/api/documents/${encodeURIComponent(docState.id)}/versions`, {
@@ -764,20 +780,23 @@ export function DocumentDetailView({
 
           attemptId = beginBody.data.id;
           syncCandidate((prev) => (prev ? { ...prev, attemptId } : null));
-        } catch {
+        } catch (err) {
           if (!isMountedRef.current) return;
-          const errMsg = getAbortErrorMessage();
+          const errMsg = getAbortErrorMessage(err);
           syncCandidate((prev) =>
             prev
               ? {
                   ...prev,
                   status: 'INCOMPLETE',
+                  progressPct: undefined,
                   errorMessage: errMsg,
                   isConcurrencyConflict: false,
                 }
               : null
           );
           return;
+        } finally {
+          window.clearTimeout(beginTimeoutId);
         }
       }
 
@@ -845,14 +864,15 @@ export function DocumentDetailView({
 
           contentUploaded = true;
           syncCandidate((prev) => (prev ? { ...prev, contentUploaded: true, progressPct: 100 } : null));
-        } catch {
+        } catch (err) {
           if (!isMountedRef.current) return;
-          const errMsg = getAbortErrorMessage();
+          const errMsg = getAbortErrorMessage(err);
           syncCandidate((prev) =>
             prev
               ? {
                   ...prev,
                   status: 'INCOMPLETE',
+                  progressPct: undefined,
                   errorMessage: errMsg,
                   isConcurrencyConflict: false,
                 }
@@ -867,7 +887,6 @@ export function DocumentDetailView({
       await runVersionFinalize(attemptId, false, finKey);
     } finally {
       versionUploadingRef.current = false;
-      window.clearTimeout(timeoutId);
       if (isMountedRef.current) {
         uploadAbortRef.current = new AbortController();
         uploadAbortReasonRef.current = null;
@@ -883,10 +902,6 @@ export function DocumentDetailView({
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     uploadAbortReasonRef.current = null;
-    const timeoutId = window.setTimeout(() => {
-      uploadAbortReasonRef.current = 'timeout';
-      controller.abort();
-    }, 120_000);
     setIsUploadingVersion(true);
     try {
       await runVersionFinalize(
@@ -896,7 +911,6 @@ export function DocumentDetailView({
       );
     } finally {
       versionUploadingRef.current = false;
-      window.clearTimeout(timeoutId);
       if (isMountedRef.current) {
         uploadAbortRef.current = new AbortController();
         uploadAbortReasonRef.current = null;
