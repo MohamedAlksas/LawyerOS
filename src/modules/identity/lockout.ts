@@ -5,6 +5,7 @@ import { getPrismaClient } from '@/lib/auth';
 export const ACCOUNT_MAX_FAILED_ATTEMPTS = 5;
 export const ACCOUNT_LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 const PASSWORD_LOCKOUT_IDENTIFIER_PREFIX = 'password-lockout:';
+const SIGN_IN_LOCKOUT_IDENTIFIER_PREFIX = 'sign-in-lockout:';
 const PASSWORD_LOCKOUT_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 interface PasswordLockoutState {
@@ -14,6 +15,15 @@ interface PasswordLockoutState {
 
 function getLockoutIdentifier(userId: string): string {
   return `${PASSWORD_LOCKOUT_IDENTIFIER_PREFIX}${userId}`;
+}
+
+function normalizeLockoutClientIp(clientIp?: string | null): string {
+  const trimmed = typeof clientIp === 'string' ? clientIp.trim().toLowerCase() : '';
+  return trimmed.length > 0 ? trimmed.slice(0, 128) : 'unknown';
+}
+
+function getSignInLockoutIdentifier(userId: string, clientIp?: string | null): string {
+  return `${SIGN_IN_LOCKOUT_IDENTIFIER_PREFIX}${userId}:${normalizeLockoutClientIp(clientIp)}`;
 }
 
 function parseLockoutState(raw: string | null | undefined): PasswordLockoutState {
@@ -35,15 +45,23 @@ function parseLockoutState(raw: string | null | undefined): PasswordLockoutState
   }
 }
 
-export async function isAccountLocked(userId: string): Promise<boolean> {
+async function isIdentifierLocked(identifier: string): Promise<boolean> {
   const prisma = getPrismaClient();
   const record = await prisma.verification.findFirst({
-    where: { identifier: getLockoutIdentifier(userId) },
+    where: { identifier },
     orderBy: { updatedAt: 'desc' },
     select: { value: true, expiresAt: true },
   });
   const state = parseLockoutState(record?.value);
   return Boolean(state.lockedUntil && new Date(state.lockedUntil) > new Date());
+}
+
+export async function isAccountLocked(userId: string): Promise<boolean> {
+  return isIdentifierLocked(getLockoutIdentifier(userId));
+}
+
+export async function isSignInLocked(userId: string, clientIp?: string | null): Promise<boolean> {
+  return isIdentifierLocked(getSignInLockoutIdentifier(userId, clientIp));
 }
 
 export async function isTwoFactorLocked(userId: string): Promise<boolean> {
@@ -56,11 +74,11 @@ export async function isTwoFactorLocked(userId: string): Promise<boolean> {
   return Boolean(tf?.lockedUntil && new Date(tf.lockedUntil) > new Date());
 }
 
-export async function recordAccountAuthFailure(
+async function recordIdentifierAuthFailure(
   userId: string,
+  identifier: string,
   tx?: Prisma.TransactionClient
 ): Promise<{ hasRecord: boolean; locked: boolean; remainingAttempts: number }> {
-  const identifier = getLockoutIdentifier(userId);
   const execute = async (client: Prisma.TransactionClient) => {
     const rows = await client.$queryRaw<Array<{ id: string }>>`
       SELECT id
@@ -124,8 +142,24 @@ export async function recordAccountAuthFailure(
   return prisma.$transaction(execute);
 }
 
-export async function resetAccountAuthFailure(
+export async function recordAccountAuthFailure(
   userId: string,
+  tx?: Prisma.TransactionClient
+): Promise<{ hasRecord: boolean; locked: boolean; remainingAttempts: number }> {
+  return recordIdentifierAuthFailure(userId, getLockoutIdentifier(userId), tx);
+}
+
+export async function recordSignInAuthFailure(
+  userId: string,
+  clientIp?: string | null,
+  tx?: Prisma.TransactionClient
+): Promise<{ hasRecord: boolean; locked: boolean; remainingAttempts: number }> {
+  return recordIdentifierAuthFailure(userId, getSignInLockoutIdentifier(userId, clientIp), tx);
+}
+
+async function resetIdentifierAuthFailure(
+  userId: string,
+  identifier: string,
   tx?: Prisma.TransactionClient
 ): Promise<void> {
   const execute = async (client: Prisma.TransactionClient) => {
@@ -136,7 +170,7 @@ export async function resetAccountAuthFailure(
       FOR UPDATE
     `;
     await client.verification.deleteMany({
-      where: { identifier: getLockoutIdentifier(userId) },
+      where: { identifier },
     });
   };
 
@@ -146,6 +180,21 @@ export async function resetAccountAuthFailure(
   }
   const prisma = getPrismaClient();
   await prisma.$transaction(execute);
+}
+
+export async function resetAccountAuthFailure(
+  userId: string,
+  tx?: Prisma.TransactionClient
+): Promise<void> {
+  return resetIdentifierAuthFailure(userId, getLockoutIdentifier(userId), tx);
+}
+
+export async function resetSignInAuthFailure(
+  userId: string,
+  clientIp?: string | null,
+  tx?: Prisma.TransactionClient
+): Promise<void> {
+  return resetIdentifierAuthFailure(userId, getSignInLockoutIdentifier(userId, clientIp), tx);
 }
 
 const userAuthSerializationQueues = new Map<string, Promise<unknown>>();

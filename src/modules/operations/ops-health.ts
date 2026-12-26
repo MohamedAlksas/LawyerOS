@@ -737,33 +737,115 @@ function computeOverallOperationalStatus(
   return 'ok';
 }
 
-export async function getSanitizedReadinessSummary(): Promise<SanitizedReadinessSummary> {
+const READINESS_SUMMARY_CACHE_TTL_MS = 2_000;
+let cachedReadinessSummary: {
+  cacheKey: string;
+  expiresAt: number;
+  value: SanitizedReadinessSummary;
+} | null = null;
+let inFlightReadinessSummary: {
+  cacheKey: string;
+  promise: Promise<SanitizedReadinessSummary>;
+} | null = null;
+
+export function resetReadinessSummaryCache(): void {
+  cachedReadinessSummary = null;
+  inFlightReadinessSummary = null;
+}
+
+function getBackupMarkerStatFingerprint(markerPath: string | null | undefined): string {
+  if (!markerPath) return 'none';
+  try {
+    const stat = fs.lstatSync(markerPath, { bigint: true });
+    return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.isSymbolicLink() ? 'L' : 'F'}`;
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : 'ERR';
+    return `err:${code}`;
+  }
+}
+
+export async function getSanitizedReadinessSummary(options?: {
+  cacheTtlMs?: number;
+}): Promise<SanitizedReadinessSummary> {
   const config = readOpsConfigSafely();
-  const now = new Date();
-
-  const [heartbeatRecord, backup, disk] = await Promise.all([
-    fetchWorkerHeartbeatBounded(),
-    readAndEvaluateBackupMarker(config.backupMarkerPath, {
-      now,
-      maxAgeHours: config.backupMaxAgeHours,
-    }),
-    measureDiskVolumes(buildDiskTargets(config.backupMarkerPath), {
-      warnPercent: config.warnPercent,
-      urgentPercent: config.urgentPercent,
-    }),
+  const cacheKey = JSON.stringify([
+    config.backupMarkerPath ?? '',
+    getBackupMarkerStatFingerprint(config.backupMarkerPath),
+    config.staleThresholdMs,
+    config.backupMaxAgeHours,
+    config.warnPercent,
+    config.urgentPercent,
+    process.env.RESTORE_MODE ?? '',
+    process.env.LAWOFFICE_SHELL_RESTORE_MODE ?? '',
+    process.env.REMINDER_DISPATCH_DISABLED ?? '',
   ]);
+  const ttlMs =
+    options?.cacheTtlMs ??
+    (process.env.NODE_ENV === 'test' ? 0 : READINESS_SUMMARY_CACHE_TTL_MS);
 
-  const worker = evaluateWorkerHeartbeat(heartbeatRecord, {
-    now,
-    staleThresholdMs: config.staleThresholdMs,
+  if (
+    ttlMs > 0 &&
+    cachedReadinessSummary &&
+    cachedReadinessSummary.cacheKey === cacheKey &&
+    cachedReadinessSummary.expiresAt > Date.now()
+  ) {
+    return cachedReadinessSummary.value;
+  }
+
+  if (inFlightReadinessSummary && inFlightReadinessSummary.cacheKey === cacheKey) {
+    return inFlightReadinessSummary.promise;
+  }
+
+  const runPromise = (async (): Promise<SanitizedReadinessSummary> => {
+    const now = new Date();
+    const [heartbeatRecord, backup, disk] = await Promise.all([
+      fetchWorkerHeartbeatBounded(),
+      readAndEvaluateBackupMarker(config.backupMarkerPath, {
+        now,
+        maxAgeHours: config.backupMaxAgeHours,
+      }),
+      measureDiskVolumes(buildDiskTargets(config.backupMarkerPath), {
+        warnPercent: config.warnPercent,
+        urgentPercent: config.urgentPercent,
+      }),
+    ]);
+
+    const worker = evaluateWorkerHeartbeat(heartbeatRecord, {
+      now,
+      staleThresholdMs: config.staleThresholdMs,
+    });
+
+    const value: SanitizedReadinessSummary = {
+      operationalStatus: computeOverallOperationalStatus(worker, backup, disk),
+      worker,
+      backup,
+      disk,
+    };
+
+    if (ttlMs > 0) {
+      cachedReadinessSummary = {
+        cacheKey,
+        expiresAt: Date.now() + ttlMs,
+        value,
+      };
+    }
+
+    return value;
+  })().finally(() => {
+    if (inFlightReadinessSummary?.promise === runPromise) {
+      inFlightReadinessSummary = null;
+    }
   });
 
-  return {
-    operationalStatus: computeOverallOperationalStatus(worker, backup, disk),
-    worker,
-    backup,
-    disk,
+  inFlightReadinessSummary = {
+    cacheKey,
+    promise: runPromise,
   };
+
+  return runPromise;
 }
 
 function readScanPolicySafely() {
@@ -1023,7 +1105,7 @@ export async function getAuthorizedOperationalStatus(
 
   const [dbReadiness, summary, backupOps] = await Promise.all([
     checkDatabaseReadiness(1500),
-    getSanitizedReadinessSummary(),
+    getSanitizedReadinessSummary({ cacheTtlMs: 0 }),
     fetchBackupOpsDetailsBounded(now),
   ]);
 

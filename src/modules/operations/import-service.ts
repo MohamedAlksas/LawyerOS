@@ -26,6 +26,7 @@ import {
   assertWritesAllowedInTx,
   isBackupWriteGateActive,
   isBackupWriteGateActiveInTx,
+  isMaintenanceWriteBlockedError,
 } from './backup-gate';
 import { addProceeding, openMatter } from '@/modules/matters/matter-service';
 import {
@@ -1826,7 +1827,11 @@ export async function commitImport(
     if (loopErr instanceof HardStopSimulationError) {
       throw loopErr;
     }
+    if (isMaintenanceWriteBlockedError(loopErr)) {
+      throw loopErr;
+    }
     await prisma.$transaction(async (tx) => {
+      await assertWritesAllowedInTx(tx, { now });
       const allRows = await tx.importRow.findMany({ where: { batchId } });
       const committedCount = allRows.filter((r) => r.status === ImportRowStatus.COMMITTED).length;
       const skippedCount = allRows.filter((r) => r.status === ImportRowStatus.SKIPPED).length;
@@ -1864,6 +1869,7 @@ export async function commitImport(
   }
 
   await prisma.$transaction(async (tx) => {
+    await assertWritesAllowedInTx(tx, { now });
     const locked = await tx.$queryRaw<
       Array<{ id: string; rolledBackAt: Date | null; commitIdempotencyKey: string | null }>
     >`
@@ -2596,6 +2602,9 @@ async function finalizePendingImportStagingDeletion(
 ): Promise<{ converged: boolean; deletedFile: boolean }> {
   try {
     return await prisma.$transaction(async (tx) => {
+      if (await isBackupWriteGateActiveInTx(tx, { now })) {
+        return { converged: false, deletedFile: false };
+      }
       const locked = await tx.$queryRaw<Array<{ id: string }>>`
         SELECT "id" FROM "import_batch" WHERE "id" = ${batchId} FOR UPDATE SKIP LOCKED
       `;
@@ -2664,6 +2673,12 @@ async function finalizePendingImportStagingDeletion(
       };
     }, { timeout: 15_000 });
   } catch (err) {
+    if (
+      isMaintenanceWriteBlockedError(err) ||
+      (await isBackupWriteGateActive(prisma, now).catch(() => true))
+    ) {
+      return { converged: false, deletedFile: false };
+    }
     await prisma.importBatch
       .update({
         where: { id: batchId },
@@ -2743,18 +2758,24 @@ export async function cleanupExpiredImportStaging(
 
   for (const batch of candidates) {
     if (await isBackupWriteGateActiveInTx(prisma, { now })) {
-      break;
+      return {
+        expiredBatchesCount,
+        cleanedBatchesCount,
+        deletedFilesCount,
+        sweptTempCount: 0,
+        restoreMode: false,
+      };
     }
     try {
       const txResult = await prisma.$transaction(async (tx) => {
         if (await isBackupWriteGateActiveInTx(tx, { now })) {
-          return { skipped: true as const };
+          return { skipped: true as const, gateActive: true as const };
         }
         const locked = await tx.$queryRaw<Array<{ id: string }>>`
           SELECT "id" FROM "import_batch" WHERE "id" = ${batch.id} FOR UPDATE SKIP LOCKED
         `;
         if (locked.length === 0) {
-          return { skipped: true as const };
+          return { skipped: true as const, gateActive: false as const };
         }
 
         const fresh = await tx.importBatch.findUnique({ where: { id: batch.id } });
@@ -2763,7 +2784,7 @@ export async function cleanupExpiredImportStaging(
           (fresh.expiresAt > now && fresh.rolledBackAt === null) ||
           (fresh.commitLeaseUntil && fresh.commitLeaseUntil > now)
         ) {
-          return { skipped: true as const };
+          return { skipped: true as const, gateActive: false as const };
         }
 
         const isExpiring = fresh.rolledBackAt === null && fresh.expiresAt <= now;
@@ -2806,6 +2827,15 @@ export async function cleanupExpiredImportStaging(
       }, { timeout: 30_000 });
 
       if (txResult.skipped) {
+        if (txResult.gateActive) {
+          return {
+            expiredBatchesCount,
+            cleanedBatchesCount,
+            deletedFilesCount,
+            sweptTempCount: 0,
+            restoreMode: false,
+          };
+        }
         continue;
       }
 
@@ -2831,15 +2861,37 @@ export async function cleanupExpiredImportStaging(
         cleanedBatchesCount++;
       }
     } catch (err) {
-      await prisma.importBatch
-        .update({
-          where: { id: batch.id },
-          data: {
-            lastError: redactErrorMessage(err),
-          },
-        })
-        .catch(() => {});
+      if (isMaintenanceWriteBlockedError(err)) {
+        return {
+          expiredBatchesCount,
+          cleanedBatchesCount,
+          deletedFilesCount,
+          sweptTempCount: 0,
+          restoreMode: false,
+        };
+      }
+      const gateActive = await isBackupWriteGateActive(prisma, now).catch(() => true);
+      if (!gateActive) {
+        await prisma.importBatch
+          .update({
+            where: { id: batch.id },
+            data: {
+              lastError: redactErrorMessage(err),
+            },
+          })
+          .catch(() => {});
+      }
     }
+  }
+
+  if (await isBackupWriteGateActiveInTx(prisma, { now })) {
+    return {
+      expiredBatchesCount,
+      cleanedBatchesCount,
+      deletedFilesCount,
+      sweptTempCount: 0,
+      restoreMode: false,
+    };
   }
 
   const sweptTempCount = await sweepStaleImportTempFiles(

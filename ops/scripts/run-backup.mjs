@@ -12,10 +12,14 @@ import {
   BACKUP_GATE_LOCK_NS,
   BACKUP_RUN_LOCK_NS,
   buildAndVerifyManifest,
+  collectCredentialSecrets,
+  createRedactedError,
   ensureLocalResticRepoInitializedAsync,
   parseCliFlags,
   readBuildReleaseIdentity,
   readSecretEnvOrFile,
+  redactErrorForOutput,
+  redactSecretsInText,
   REQUIRED_MANIFEST_TABLES,
   resolveBackupSetIdentity,
   resolveContainedFile,
@@ -254,6 +258,14 @@ export async function runCoordinatedBackup(opts) {
     : storageRoot;
   const resticRepo = opts.resticRepo;
   const resticPassword = opts.resticPassword;
+  const secretValues = collectCredentialSecrets([
+    databaseUrl,
+    resticPassword,
+    opts.resticEnv?.AWS_SECRET_ACCESS_KEY,
+    opts.resticEnv?.AWS_SESSION_TOKEN,
+    process.env.AWS_SECRET_ACCESS_KEY,
+    process.env.AWS_SESSION_TOKEN,
+  ]);
   const markerPath = opts.markerPath ? path.resolve(opts.markerPath) : null;
   const repositoryTarget = String(opts.repositoryTarget ?? 'LOCAL').toUpperCase();
   if (!['R2', 'USB', 'LOCAL'].includes(repositoryTarget)) {
@@ -539,7 +551,9 @@ export async function runCoordinatedBackup(opts) {
       });
       checkOwned();
       if (dumpRes.status !== 0) {
-        throw new Error(`PG_DUMP_FAILED: ${dumpRes.stderr || dumpRes.stdout || 'pg_dump exited non-zero'}`);
+        throw new Error(
+          `PG_DUMP_FAILED: ${redactSecretsInText(dumpRes.stderr || dumpRes.stdout || 'pg_dump exited non-zero', secretValues)}`
+        );
       }
 
       if (typeof opts.onStage === 'function') {
@@ -812,7 +826,9 @@ export async function runCoordinatedBackup(opts) {
     });
     checkOwned();
     if (bkpRes.status !== 0) {
-      throw new Error(`RESTIC_BACKUP_FAILED: ${bkpRes.stderr || bkpRes.stdout || 'restic backup failed'}`);
+      throw new Error(
+        `RESTIC_BACKUP_FAILED: ${redactSecretsInText(bkpRes.stderr || bkpRes.stdout || 'restic backup failed', secretValues)}`
+      );
     }
 
     let snapshotId = null;
@@ -876,7 +892,7 @@ export async function runCoordinatedBackup(opts) {
     });
     checkOwned();
     if (checkRes.status !== 0) {
-      throw new Error(`RESTIC_CHECK_FAILED: ${checkRes.stderr || checkRes.stdout}`);
+      throw new Error(`RESTIC_CHECK_FAILED: ${redactSecretsInText(checkRes.stderr || checkRes.stdout, secretValues)}`);
     }
 
     const restoreVerifyRes = await runResticAsync({
@@ -890,7 +906,9 @@ export async function runCoordinatedBackup(opts) {
     });
     checkOwned();
     if (restoreVerifyRes.status !== 0) {
-      throw new Error(`RESTIC_VERIFY_RESTORE_FAILED: ${restoreVerifyRes.stderr || restoreVerifyRes.stdout}`);
+      throw new Error(
+        `RESTIC_VERIFY_RESTORE_FAILED: ${redactSecretsInText(restoreVerifyRes.stderr || restoreVerifyRes.stdout, secretValues)}`
+      );
     }
 
     const restoredBundleDir = fs.existsSync(path.join(tmpVerifyRoot, 'backup-bundle', 'manifest.json'))
@@ -1068,7 +1086,7 @@ export async function runCoordinatedBackup(opts) {
         // preserve original error
       }
     }
-    throw effectiveErr;
+    throw createRedactedError(effectiveErr, secretValues);
   } finally {
     await stopHeartbeat();
     if (snapshotClient) {
@@ -1086,17 +1104,26 @@ export async function runCoordinatedBackup(opts) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  const cliSecrets = [];
   (async () => {
     if (resolveEffectiveRestoreMode().effective) {
       throw new Error('RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is enabled');
     }
     const flags = parseCliFlags(process.argv.slice(2));
     assertNoSecretCliFlags(flags, ['database-url', 'restic-password']);
+    const databaseUrl = readSecretEnvOrFile('DATABASE_URL', 'DATABASE_URL_FILE');
+    const resticPassword = readSecretEnvOrFile('RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE');
+    cliSecrets.push(
+      databaseUrl,
+      resticPassword,
+      process.env.AWS_SECRET_ACCESS_KEY,
+      process.env.AWS_SESSION_TOKEN
+    );
     const result = await runCoordinatedBackup({
-      databaseUrl: readSecretEnvOrFile('DATABASE_URL', 'DATABASE_URL_FILE'),
+      databaseUrl,
       storageRoot: flags['storage-root'] ?? process.env.DOCUMENTS_STORAGE_ROOT,
       resticRepo: flags['restic-repo'] ?? process.env.RESTIC_REPOSITORY,
-      resticPassword: readSecretEnvOrFile('RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE'),
+      resticPassword,
       markerPath: flags['marker-path'] ?? process.env.BACKUP_STATUS_MARKER_PATH,
       repositoryTarget: flags.target ?? process.env.BACKUP_REPOSITORY_TARGET ?? 'LOCAL',
       drainTimeoutMs: flags['drain-timeout-ms'] ? Number(flags['drain-timeout-ms']) : undefined,
@@ -1112,7 +1139,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     });
     process.stdout.write(JSON.stringify(result, null, 2) + '\n');
   })().catch((err) => {
-    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+    process.stderr.write(`${redactErrorForOutput(err, cliSecrets)}\n`);
     process.exitCode = 1;
   });
 }

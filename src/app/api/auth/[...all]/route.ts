@@ -1,14 +1,18 @@
 import { auth, getPrismaClient, getTrustedOrigins, isTrustedHostHeader } from '@/lib/auth';
-import { getEnv, redactErrorMessage } from '@/lib/env';
+import { getEnv, parseTrustedProxyIps, redactErrorMessage } from '@/lib/env';
+import { getIP } from 'better-auth/api';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireActor } from '@/modules/identity/require-actor';
 import { regenerateRecoveryCodes } from '@/modules/identity/recovery-codes';
 import {
   ACCOUNT_MAX_FAILED_ATTEMPTS,
   isAccountLocked,
+  isSignInLocked,
   isTwoFactorLocked,
   recordAccountAuthFailure,
+  recordSignInAuthFailure,
   resetAccountAuthFailure,
+  resetSignInAuthFailure,
   withUserAuthSerialization,
 } from '@/modules/identity/lockout';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
@@ -36,6 +40,20 @@ const ALLOWED_POST_AUTH_PATHS = new Set([
 
 function isMalformedAuthPath(pathname: string): boolean {
   return pathname.includes('//') || pathname.endsWith('/');
+}
+
+function resolveAuthClientIp(request: NextRequest): string | null {
+  try {
+    return getIP(request, {
+      advanced: {
+        ipAddress: {
+          trustedProxies: parseTrustedProxyIps(getEnv().TRUSTED_PROXY_IPS),
+        },
+      },
+    } as Parameters<typeof getIP>[1]);
+  } catch {
+    return null;
+  }
 }
 
 function noStoreJson(body: unknown, init?: ResponseInit): NextResponse {
@@ -559,6 +577,7 @@ export async function POST(request: NextRequest) {
   if (bodyError) return bodyError;
 
   const boundedRequest = buildBoundedNextRequest(request, bodyBytes);
+  const clientIp = resolveAuthClientIp(boundedRequest);
 
   // F06 & R11-03: Intercept raw POST /api/auth/two-factor/generate-backup-codes to enforce
   // Identity authorization, password reauthentication, and atomic lockout budget
@@ -627,8 +646,12 @@ export async function POST(request: NextRequest) {
   let signInUserCredentialVersion: number | null = null;
   let signInUserId: string | null = null;
   let normalizedSignInEmail: string | null = null;
+  let signInJsonBody: Record<string, unknown> | null = null;
   if (normalizedPath === '/api/auth/sign-in/email') {
     const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    if (contentType !== 'application/json' && contentType !== 'application/x-www-form-urlencoded') {
+      return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
+    }
     let email: unknown;
     if (contentType === 'application/x-www-form-urlencoded') {
       const formParams = new URLSearchParams(bodyBytes ? bodyBytes.toString('utf8') : '');
@@ -638,7 +661,11 @@ export async function POST(request: NextRequest) {
       }
       email = emailFields[0];
     } else {
-      email = parseBoundedJsonObject(bodyBytes)?.email;
+      signInJsonBody = parseBoundedJsonObject(bodyBytes);
+      if (!signInJsonBody) {
+        return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
+      }
+      email = signInJsonBody.email;
     }
     if (typeof email === 'string' && email.trim()) {
       normalizedSignInEmail = email.trim();
@@ -665,6 +692,7 @@ export async function POST(request: NextRequest) {
   let targetUserId: string | null = null;
   let expectedCredVer: number | null = null;
   let mfaRawToken: string | null = null;
+  let parsedMfaBody: Record<string, unknown> | null = null;
   const mfaMethod: 'totp' | 'backup_code' =
     normalizedPath === '/api/auth/two-factor/verify-backup-code' ? 'backup_code' : 'totp';
 
@@ -676,13 +704,16 @@ export async function POST(request: NextRequest) {
     if (contentType !== 'application/json') {
       return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
     }
-    const parsedMfaBody = parseBoundedJsonObject(bodyBytes);
-    if (parsedMfaBody?.trustDevice === true) {
+    parsedMfaBody = parseBoundedJsonObject(bodyBytes);
+    if (!parsedMfaBody) {
+      return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
+    }
+    if (parsedMfaBody.trustDevice === true) {
       return noStoreJson({ error: 'خيار الوثوق بالجهاز غير مسموح.' }, { status: 400 });
     }
     if (
       normalizedPath === '/api/auth/two-factor/verify-backup-code' &&
-      parsedMfaBody?.disableSession === true
+      parsedMfaBody.disableSession === true
     ) {
       return noStoreJson({ error: 'معامل تعطيل الجلسة غير مسموح.' }, { status: 400 });
     }
@@ -898,41 +929,41 @@ export async function POST(request: NextRequest) {
           body: formParams.toString(),
         });
       }
-    } else if (contentType === 'application/json') {
-      const parsedSignInBody = parseBoundedJsonObject(bodyBytes);
-      if (parsedSignInBody && 'rememberMe' in parsedSignInBody) {
-        const sanitizedBody = { ...parsedSignInBody };
-        delete sanitizedBody.rememberMe;
-        const nextHeaders = new Headers(boundedRequest.headers);
-        nextHeaders.delete('content-length');
-        reqToExecute = new NextRequest(boundedRequest.url, {
-          method: boundedRequest.method,
-          headers: nextHeaders,
-          body: JSON.stringify(sanitizedBody),
-        });
-      }
+    } else if (contentType === 'application/json' && signInJsonBody) {
+      const sanitizedBody = { ...signInJsonBody };
+      delete sanitizedBody.rememberMe;
+      const nextHeaders = new Headers(boundedRequest.headers);
+      nextHeaders.delete('content-length');
+      reqToExecute = new NextRequest(boundedRequest.url, {
+        method: boundedRequest.method,
+        headers: nextHeaders,
+        body: JSON.stringify(sanitizedBody),
+      });
     }
   }
   if (
-    normalizedPath === '/api/auth/two-factor/verify-totp' ||
-    normalizedPath === '/api/auth/two-factor/verify-backup-code'
+    (normalizedPath === '/api/auth/two-factor/verify-totp' ||
+      normalizedPath === '/api/auth/two-factor/verify-backup-code') &&
+    parsedMfaBody
   ) {
     // Strip session_token and dont_remember cookies so verifyTwoFactor() always runs sign-in lockout & 12h policy.
-    const rawCookies = boundedRequest.headers.get('cookie');
+    // Re-serialize the validated JSON body so route guards and Better Auth parse identical bytes.
+    const nextHeaders = new Headers(boundedRequest.headers);
+    nextHeaders.delete('content-length');
+    const rawCookies = nextHeaders.get('cookie');
     const stripped = stripMfaBypassCookieHeader(rawCookies);
     if (stripped !== null && stripped !== rawCookies) {
-      const nextHeaders = new Headers(boundedRequest.headers);
       if (stripped) {
         nextHeaders.set('cookie', stripped);
       } else {
         nextHeaders.delete('cookie');
       }
-      reqToExecute = new NextRequest(boundedRequest.url, {
-        method: boundedRequest.method,
-        headers: nextHeaders,
-        body: bodyBytes && bodyBytes.byteLength > 0 ? new Uint8Array(bodyBytes) : undefined,
-      });
     }
+    reqToExecute = new NextRequest(boundedRequest.url, {
+      method: boundedRequest.method,
+      headers: nextHeaders,
+      body: JSON.stringify(parsedMfaBody),
+    });
   }
   let passwordChangeUserId: string | null = null;
 
@@ -994,7 +1025,11 @@ export async function POST(request: NextRequest) {
   }> => {
     if (normalizedPath === '/api/auth/sign-in/email' && signInUserId) {
       try {
-        if ((await isAccountLocked(signInUserId)) || (await isTwoFactorLocked(signInUserId))) {
+        if (
+          (await isSignInLocked(signInUserId, clientIp)) ||
+          (await isAccountLocked(signInUserId)) ||
+          (await isTwoFactorLocked(signInUserId))
+        ) {
           await auditIdentityOutcome(signInUserId, 'SIGN_IN_PASSWORD_FAILED', {
             changedFields: { locked: true },
           });
@@ -1057,7 +1092,10 @@ export async function POST(request: NextRequest) {
       targetUserId
     ) {
       try {
-        if (await isAccountLocked(targetUserId)) {
+        if (
+          (await isAccountLocked(targetUserId)) ||
+          (await isSignInLocked(targetUserId, clientIp))
+        ) {
           return {
             response: new Response(null, { status: 429 }),
             earlyReturn: noStoreJson(
@@ -1131,7 +1169,7 @@ export async function POST(request: NextRequest) {
       authResponse.ok &&
       signInUserId
     ) {
-      await resetAccountAuthFailure(signInUserId).catch(() => {});
+      await resetSignInAuthFailure(signInUserId, clientIp).catch(() => {});
     }
 
     if (
@@ -1151,7 +1189,7 @@ export async function POST(request: NextRequest) {
           )?.id ??
           null;
         if (failedUserId) {
-          const lockRes = await recordAccountAuthFailure(failedUserId);
+          const lockRes = await recordSignInAuthFailure(failedUserId, clientIp);
           await auditIdentityOutcome(failedUserId, 'SIGN_IN_PASSWORD_FAILED', {
             changedFields: { locked: lockRes.locked },
           });
@@ -1176,7 +1214,10 @@ export async function POST(request: NextRequest) {
     return { response: authResponse };
   };
 
-  const authLockUserId = signInUserId ?? passwordChangeUserId ?? targetUserId;
+  const authLockUserId =
+    normalizedPath === '/api/auth/sign-in/email' && signInUserId
+      ? `sign-in:${signInUserId}:${clientIp ?? 'unknown'}`
+      : (signInUserId ?? passwordChangeUserId ?? targetUserId);
   const { response, earlyReturn } = authLockUserId
     ? await withUserAuthSerialization(authLockUserId, executeAuthCriticalSection)
     : await executeAuthCriticalSection();

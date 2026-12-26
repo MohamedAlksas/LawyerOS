@@ -1,4 +1,5 @@
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
+import { isMaintenanceWriteBlockedError } from '@/modules/operations/backup-gate';
 import { IdempotencyConcurrentConflictError, IdempotencyPayloadMismatchError } from '@/lib/idempotency';
 import { CalendarValidationError } from '@/lib/cairo-date';
 import { isSerializationOrDeadlockError } from '@/modules/scheduling/hearing-errors';
@@ -13,6 +14,13 @@ import {
 } from './reminder-types';
 
 export function reminderError(error: unknown): ActionResult<never> {
+  if (isMaintenanceWriteBlockedError(error)) {
+    return {
+      success: false,
+      error: error.message,
+      code: error.code,
+    };
+  }
   if (
     error instanceof ReminderValidationError ||
     error instanceof CalendarValidationError ||

@@ -19,6 +19,7 @@ import {
 } from '@/lib/cairo-date';
 import { assertAuthorized } from '@/modules/identity/authorize';
 import type { Actor, Permission } from '@/modules/identity/types';
+import { assertWritesAllowed, assertWritesAllowedInTx } from '@/modules/operations/backup-gate';
 import {
   enqueueMissingSourceReminderJobsBatch,
   ensureDefaultReminderRules,
@@ -630,6 +631,7 @@ export async function markReminderRead(
 
   const input = parseOrThrow(markReminderReadSchema, rawInput, 'بيانات تأشير التنبيه غير صالحة.');
   const now = opts?.now ?? new Date();
+  await assertWritesAllowed(prisma, { now });
   const cairoToday = getCairoTodayDateString(now);
 
   const performMarkRead = async (tx: Prisma.TransactionClient): Promise<InboxItemDTO> => {
@@ -696,7 +698,10 @@ export async function markReminderRead(
   };
 
   if (!input.idempotencyKey) {
-    return prisma.$transaction((tx) => performMarkRead(tx));
+    return prisma.$transaction(async (tx) => {
+      await assertWritesAllowedInTx(tx, { now });
+      return performMarkRead(tx);
+    });
   }
 
   const params = {
@@ -708,6 +713,7 @@ export async function markReminderRead(
 
   const execute = () =>
     prisma.$transaction(async (tx) => {
+      await assertWritesAllowedInTx(tx, { now });
       const claim = await claimIdempotencyKey(tx, params);
       if (claim.isReplay) {
         const updated = await tx.reminderDelivery.findUnique({
@@ -850,6 +856,7 @@ export async function retryFailedReminderJob(
     'بيانات إعادة تشغيل مهمة التذكير غير صالحة.'
   );
   const now = opts?.now ?? new Date();
+  await assertWritesAllowed(prisma, { now });
   const params = {
     actorId: actor.id,
     commandType: 'retryFailedReminderJob',
@@ -859,6 +866,7 @@ export async function retryFailedReminderJob(
 
   const execute = () =>
     prisma.$transaction(async (tx) => {
+      await assertWritesAllowedInTx(tx, { now });
       const claim = await claimIdempotencyKey(tx, params);
       if (claim.isReplay && claim.resultPayload) {
         return claim.resultPayload as RetryReminderJobResultDTO;
@@ -1561,6 +1569,7 @@ export async function updateReminderRule(
   );
   const normTime =
     input.reminderTime !== undefined ? normalizeReminderTime(input.reminderTime) : undefined;
+  await assertWritesAllowed(prisma);
 
   const params = {
     actorId: actor.id,
@@ -1577,6 +1586,7 @@ export async function updateReminderRule(
 
   const execute = () =>
     prisma.$transaction(async (tx) => {
+      await assertWritesAllowedInTx(tx);
       const claim = await claimIdempotencyKey(tx, params);
       if (claim.isReplay && claim.resultPayload) {
         return claim.resultPayload as ReminderRuleDTO;

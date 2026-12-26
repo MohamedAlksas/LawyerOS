@@ -1,4 +1,4 @@
-import { afterAll, describe, it, expect } from 'vitest';
+import { afterAll, describe, it, expect, vi } from 'vitest';
 import {
   authorize,
   assertAuthorized,
@@ -8,7 +8,7 @@ import {
   AuthenticationError,
 } from '@/modules/identity';
 import { validateEnv, EnvironmentValidationError, getEnv } from '@/lib/env';
-import { getAuth } from '@/lib/auth';
+import { getAuth, getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { NextRequest } from 'next/server';
 import { GET as authRouteGet, POST as authRoutePost } from '@/app/api/auth/[...all]/route';
@@ -415,6 +415,200 @@ describe('Identity & Authorization Unit Tests', () => {
           })
         );
         expect(nonJsonRes.status).toBe(400);
+      }
+    });
+
+    it('rejects non-allowlisted Content-Type headers on sign-in without invoking auth.handler (F-0ad614f309)', async () => {
+      const trustedOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
+      const handlerSpy = vi.spyOn(getAuth(), 'handler');
+      try {
+        const cases: Array<{ headers: Record<string, string>; body?: string }> = [
+          {
+            headers: {
+              origin: trustedOrigin,
+              'content-type': 'multipart/form-data; boundary=----TestBoundary',
+            },
+            body: '------TestBoundary\r\nContent-Disposition: form-data; name="email"\r\n\r\na@b.c\r\n------TestBoundary--\r\n',
+          },
+          {
+            headers: {
+              origin: trustedOrigin,
+              'content-type': 'text/plain',
+            },
+            body: '{"email":"a@b.c","password":"secret"}',
+          },
+          {
+            headers: {
+              origin: trustedOrigin,
+              'content-type': 'application/problem+json',
+            },
+            body: '{"email":"a@b.c","password":"secret"}',
+          },
+          {
+            headers: {
+              origin: trustedOrigin,
+            },
+            body: '{"email":"a@b.c","password":"secret"}',
+          },
+        ];
+
+        for (const testCase of cases) {
+          const res = await authRoutePost(
+            new NextRequest(`${trustedOrigin}/api/auth/sign-in/email`, {
+              method: 'POST',
+              headers: testCase.headers,
+              body: testCase.body,
+            })
+          );
+          expect(res.status).toBe(400);
+          expect(res.headers.get('cache-control')).toBe('private, no-store');
+          expect(res.headers.get('x-frame-options')).toBe('DENY');
+        }
+        expect(handlerSpy).not.toHaveBeenCalled();
+      } finally {
+        handlerSpy.mockRestore();
+      }
+    });
+
+    it('rejects UTF-8 BOM, invalid JSON, and non-object JSON on sign-in without invoking auth.handler (X-0e71fc7d74)', async () => {
+      const trustedOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
+      const handlerSpy = vi.spyOn(getAuth(), 'handler');
+      try {
+        const bomBody = Buffer.concat([
+          Buffer.from([0xef, 0xbb, 0xbf]),
+          Buffer.from(JSON.stringify({ email: 'a@b.c', password: 'secret' }), 'utf8'),
+        ]);
+        const payloads: Array<Buffer | string> = [
+          bomBody,
+          '{not-valid-json',
+          '[]',
+          'null',
+          '123',
+          '"string"',
+          '',
+        ];
+        for (const body of payloads) {
+          const res = await authRoutePost(
+            new NextRequest(`${trustedOrigin}/api/auth/sign-in/email`, {
+              method: 'POST',
+              headers: {
+                origin: trustedOrigin,
+                'content-type': 'application/json',
+              },
+              body: typeof body === 'string' ? body : new Uint8Array(body),
+            })
+          );
+          expect(res.status).toBe(400);
+          expect(res.headers.get('cache-control')).toBe('private, no-store');
+          expect(res.headers.get('x-frame-options')).toBe('DENY');
+        }
+        expect(handlerSpy).not.toHaveBeenCalled();
+      } finally {
+        handlerSpy.mockRestore();
+      }
+    });
+
+    it('rejects UTF-8 BOM and non-object JSON on MFA verification routes before cookie or handler execution (X-56a1a4f563)', async () => {
+      const trustedOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
+      const handlerSpy = vi.spyOn(getAuth(), 'handler');
+      try {
+        const totpBom = Buffer.concat([
+          Buffer.from([0xef, 0xbb, 0xbf]),
+          Buffer.from(JSON.stringify({ code: '123456', trustDevice: true }), 'utf8'),
+        ]);
+        const backupBom = Buffer.concat([
+          Buffer.from([0xef, 0xbb, 0xbf]),
+          Buffer.from(JSON.stringify({ code: 'BACKUP12', disableSession: true }), 'utf8'),
+        ]);
+
+        const invalidBodies: Array<{ path: string; body: Buffer | string }> = [
+          { path: '/api/auth/two-factor/verify-totp', body: totpBom },
+          { path: '/api/auth/two-factor/verify-backup-code', body: backupBom },
+          { path: '/api/auth/two-factor/verify-totp', body: 'null' },
+          { path: '/api/auth/two-factor/verify-totp', body: '[]' },
+          { path: '/api/auth/two-factor/verify-totp', body: '{not-valid-json' },
+          { path: '/api/auth/two-factor/verify-backup-code', body: 'null' },
+          { path: '/api/auth/two-factor/verify-backup-code', body: '[]' },
+          { path: '/api/auth/two-factor/verify-backup-code', body: '{not-valid-json' },
+        ];
+
+        for (const testCase of invalidBodies) {
+          const res = await authRoutePost(
+            new NextRequest(`${trustedOrigin}${testCase.path}`, {
+              method: 'POST',
+              headers: {
+                origin: trustedOrigin,
+                'content-type': 'application/json',
+                cookie: 'better-auth.two_factor=some-token',
+              },
+              body: typeof testCase.body === 'string' ? testCase.body : new Uint8Array(testCase.body),
+            })
+          );
+          expect(res.status).toBe(400);
+          expect(res.headers.get('cache-control')).toBe('private, no-store');
+          expect(res.headers.get('x-frame-options')).toBe('DENY');
+        }
+
+        expect(handlerSpy).not.toHaveBeenCalled();
+      } finally {
+        handlerSpy.mockRestore();
+      }
+    });
+
+    it('forwards validated JSON (reserialized) and form sign-in payloads with rememberMe stripped (F-0ad614f309, X-0e71fc7d74)', async () => {
+      const trustedOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
+      const captured: Array<{ contentType: string | null; body: string }> = [];
+      const userFindSpy = vi
+        .spyOn(getPrismaClient().user, 'findFirst')
+        .mockResolvedValue(null);
+      const handlerSpy = vi.spyOn(getAuth(), 'handler').mockImplementation(async (req: Request) => {
+        captured.push({
+          contentType: req.headers.get('content-type'),
+          body: await req.text(),
+        });
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      try {
+        const jsonRes = await authRoutePost(
+          new NextRequest(`${trustedOrigin}/api/auth/sign-in/email`, {
+            method: 'POST',
+            headers: {
+              origin: trustedOrigin,
+              'content-type': 'application/json; charset=utf-8',
+            },
+            body: '  { "email" : "owner@example.test", "password" : "SyntheticPassword!", "rememberMe" : true }  ',
+          })
+        );
+        expect(jsonRes.status).toBe(200);
+
+        const formRes = await authRoutePost(
+          new NextRequest(`${trustedOrigin}/api/auth/sign-in/email`, {
+            method: 'POST',
+            headers: {
+              origin: trustedOrigin,
+              'content-type': 'application/x-www-form-urlencoded',
+            },
+            body: 'email=owner%40example.test&password=SyntheticPassword%21&rememberMe=true',
+          })
+        );
+        expect(formRes.status).toBe(200);
+
+        expect(captured).toHaveLength(2);
+        expect(captured[0].body).toBe(
+          JSON.stringify({ email: 'owner@example.test', password: 'SyntheticPassword!' })
+        );
+        expect(captured[0].body).not.toContain('rememberMe');
+        const forwardedForm = new URLSearchParams(captured[1].body);
+        expect(forwardedForm.get('email')).toBe('owner@example.test');
+        expect(forwardedForm.get('password')).toBe('SyntheticPassword!');
+        expect(forwardedForm.has('rememberMe')).toBe(false);
+      } finally {
+        handlerSpy.mockRestore();
+        userFindSpy.mockRestore();
       }
     });
 
