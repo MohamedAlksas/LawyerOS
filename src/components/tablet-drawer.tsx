@@ -14,6 +14,7 @@ import {
   type DiwanNavIconKey,
 } from '@/lib/diwan-navigation';
 import { useDiwanPreferences } from './diwan-preferences';
+import { DiwanSwitchVisual, useDialogExitGhost } from './diwan-motion';
 import { ConfirmModal } from './confirm-modal';
 import { DiwanMark } from './diwan-artwork';
 import {
@@ -74,15 +75,49 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   } = useDiwanPreferences();
 
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
   const viewLocked = useAppShellViewLocked();
+  const { captureContentNode } = useDialogExitGhost({
+    isOpen,
+    mountedRoot,
+    backdropClassName: 'fixed inset-0 z-50 min-[1031px]:hidden bg-[#09201D]/50 backdrop-blur-xs print:hidden',
+    enterClass: 'diwan-slide-next',
+    exitClass: 'diwan-drawer-exit',
+    durationMs: 160,
+    disabled: viewLocked,
+  });
+  const setContentRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      contentRef.current = node;
+      captureContentNode(node);
+    },
+    [captureContentNode]
+  );
   const isOwner = userRole === 'OWNER';
   const destinations = getDrawerDestinations(userRole);
   const prevPathnameRef = useRef(pathname);
+  const isOpenRef = useRef(isOpen);
   const shouldRestoreFocusRef = useRef(true);
+  const prevOpenForFocusRef = useRef(isOpen);
+
+  useIsomorphicLayoutEffect(() => {
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
+
+  useEffect(() => {
+    const wasOpen = prevOpenForFocusRef.current;
+    prevOpenForFocusRef.current = isOpen;
+    if (!wasOpen && isOpen) {
+      const frameId = requestAnimationFrame(() => {
+        closeButtonRef.current?.focus();
+      });
+      return () => cancelAnimationFrame(frameId);
+    }
+  }, [isOpen]);
 
   const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
   if (prevIsOpen !== isOpen) {
@@ -117,12 +152,12 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   useEffect(() => {
     if (prevPathnameRef.current !== pathname) {
       prevPathnameRef.current = pathname;
-      if (isOpen) {
+      if (isOpenRef.current) {
         shouldRestoreFocusRef.current = false;
         handleCloseRef.current();
       }
     }
-  }, [pathname, isOpen]);
+  }, [pathname]);
 
   useEffect(() => {
     if (isOpen) {
@@ -174,10 +209,11 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                   handleClose();
                 }
               }}
-              className="fixed inset-0 z-50 min-[1031px]:hidden bg-[#09201D]/50 backdrop-blur-xs diwan-backdrop-in print:hidden"
+              className="fixed inset-0 z-50 min-[1031px]:hidden bg-[#09201D]/50 backdrop-blur-xs print:hidden diwan-backdrop-in"
             />
 
             <Dialog.Content
+              ref={setContentRef}
               id="tablet-drawer"
               data-testid="tablet-drawer"
               aria-modal="true"
@@ -221,7 +257,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
               onInteractOutside={(e) => {
                 if (viewLocked || isLoggingOut || showLogoutConfirm) e.preventDefault();
               }}
-              className="fixed inset-y-0 start-0 z-[51] min-[1031px]:hidden w-full max-w-xs sm:w-80 bg-[#102F2B] text-[#DCE9E4] h-full shadow-2xl flex flex-col justify-between p-4 overflow-y-auto focus:outline-none diwan-slide-next print:hidden"
+              className="fixed inset-y-0 start-0 z-[51] min-[1031px]:hidden w-full max-w-xs sm:w-80 bg-[#102F2B] text-[#DCE9E4] h-full shadow-2xl flex flex-col justify-between p-4 overflow-y-auto focus:outline-none print:hidden diwan-slide-next"
             >
               <div>
                 <div className="flex items-center justify-between pb-4 border-b border-white/15 mb-4">
@@ -328,8 +364,9 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                         )}
                         <span>إخفاء المبالغ</span>
                       </span>
-                      <span className="text-xs font-bold text-[#EFCE89]">
-                        {privacyMode ? 'مفعّل' : 'متوقف'}
+                      <span className="inline-flex items-center gap-2 text-xs font-bold text-[#EFCE89]">
+                        <span>{privacyMode ? 'مفعّل' : 'متوقف'}</span>
+                        <DiwanSwitchVisual checked={privacyMode} onDark />
                       </span>
                     </button>
                   )}
@@ -343,8 +380,9 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                     className="w-full flex items-center justify-between gap-2 px-3 min-h-[44px] rounded-[10px] text-sm font-medium text-[#DCE9E4] hover:bg-[#21493F] disabled:opacity-65 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFDB91] diwan-pressable"
                   >
                     <span>الحركة والانتقالات</span>
-                    <span className="text-xs font-bold text-[#EFCE89]">
-                      {prefersReducedMotion || reducedMotionPref ? 'مخفّضة' : 'ناعمة'}
+                    <span className="inline-flex items-center gap-2 text-xs font-bold text-[#EFCE89]">
+                      <span>{prefersReducedMotion || reducedMotionPref ? 'مخفّضة' : 'ناعمة'}</span>
+                      <DiwanSwitchVisual checked={prefersReducedMotion || reducedMotionPref} onDark />
                     </span>
                   </button>
                 </div>

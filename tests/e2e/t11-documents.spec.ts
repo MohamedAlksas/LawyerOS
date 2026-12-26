@@ -973,6 +973,11 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
       await expect(page.getByTestId('queue-item-status-1')).toHaveText('جاهز');
       await expect(page.getByTestId('queue-item-status-2')).toHaveText('مرفوض');
       await expect(page.getByTestId('queue-item-error-2')).toContainText('محتوى الملف الفعلي');
+      await expect(page.getByTestId('upload-batch-status')).toContainText('2 من 3');
+      await expect(page.getByTestId('upload-batch-status')).toContainText('الملفات المرفوضة · 1');
+      await expect(page.getByTestId('upload-queue-list').locator('[data-filename]').first()).toHaveAttribute('data-filename', `disguised_${tag}.jpg`);
+      await expect(page.getByTestId('queue-retry-2')).toHaveCount(0);
+      await expect(page.getByTestId('upload-queue-item-2').getByRole('button', { name: /استبدال الملف/ })).toBeVisible();
 
       const readyLink0 = await page.getByTestId('queue-ready-link-0').getAttribute('href');
       const readyLink1 = await page.getByTestId('queue-ready-link-1').getAttribute('href');

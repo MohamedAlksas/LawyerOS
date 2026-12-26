@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import * as Dialog from '@radix-ui/react-dialog';
 import type { UserRole } from '@/modules/identity/types';
@@ -9,6 +9,7 @@ import { GuardedLink as Link } from './navigation-guard';
 import { HeaderNotificationsMenu } from './reminders/header-notifications-menu';
 import { DiwanMark } from './diwan-artwork';
 import { useDiwanPreferences } from './diwan-preferences';
+import { useDialogExitGhost } from './diwan-motion';
 import { useQuickAddMatterContext } from './quick-add-context';
 import {
   IconCalendar,
@@ -72,11 +73,40 @@ export function AppHeader({
   };
 
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
+  const quickAddContentRef = useRef<HTMLDivElement>(null);
+  const viewLocked = useAppShellViewLocked();
+  const { captureContentNode: captureQuickAddNode } = useDialogExitGhost({
+    isOpen: quickAddOpen,
+    mountedRoot,
+    backdropClassName: 'fixed inset-0 z-50 bg-[#09201D]/45 backdrop-blur-xs print:hidden',
+    enterClass: 'diwan-dialog-in',
+    exitClass: 'diwan-dialog-exit',
+    durationMs: 155,
+    disabled: viewLocked,
+  });
+  const setQuickAddContentRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      quickAddContentRef.current = node;
+      captureQuickAddNode(node);
+    },
+    [captureQuickAddNode]
+  );
   const quickAddTriggerRef = useRef<HTMLButtonElement | null>(null);
   const quickAddCloseRef = useRef<HTMLButtonElement>(null);
   const shouldRestoreFocusRef = useRef(true);
+  const prevQuickAddOpenRef = useRef(quickAddOpen);
+
+  useEffect(() => {
+    const wasOpen = prevQuickAddOpenRef.current;
+    prevQuickAddOpenRef.current = quickAddOpen;
+    if (!wasOpen && quickAddOpen) {
+      const frameId = requestAnimationFrame(() => {
+        quickAddCloseRef.current?.focus();
+      });
+      return () => cancelAnimationFrame(frameId);
+    }
+  }, [quickAddOpen]);
   const pathname = usePathname();
-  const viewLocked = useAppShellViewLocked();
   const isOwner = user?.role === 'OWNER';
   const { privacyMode, togglePrivacyMode } = useDiwanPreferences();
   const matterContext = useQuickAddMatterContext();
@@ -319,7 +349,9 @@ export function AppHeader({
               onClick={() => setQuickAddOpen(true)}
               className="hidden min-[1031px]:inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-1.5 ms-2.5 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-[0.925rem] font-semibold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 shrink-0"
             >
-              <IconPlus className="w-[18px] h-[18px] shrink-0" />
+              <span className="diwan-quick-add-plus">
+                <IconPlus className="w-[18px] h-[18px] shrink-0" />
+              </span>
               <span>إضافة جديدة</span>
             </button>
 
@@ -334,8 +366,16 @@ export function AppHeader({
             >
               {mountedRoot && (
                 <Dialog.Portal container={mountedRoot}>
-                  <Dialog.Overlay className="fixed inset-0 z-50 bg-[#09201D]/45 backdrop-blur-xs diwan-backdrop-in print:hidden" />
+                  <Dialog.Overlay
+                    onClick={() => {
+                      if (!viewLocked) {
+                        setQuickAddOpen(false);
+                      }
+                    }}
+                    className="fixed inset-0 z-50 bg-[#09201D]/45 backdrop-blur-xs print:hidden diwan-backdrop-in"
+                  />
                   <Dialog.Content
+                    ref={setQuickAddContentRef}
                     id="quick-add-sheet"
                     data-testid="quick-add-sheet"
                     aria-modal="true"
@@ -365,7 +405,7 @@ export function AppHeader({
                     onEscapeKeyDown={(e) => {
                       if (viewLocked) e.preventDefault();
                     }}
-                    className="fixed inset-x-0 bottom-0 min-[740px]:inset-auto min-[740px]:left-1/2 min-[740px]:top-1/2 min-[740px]:-translate-x-1/2 min-[740px]:-translate-y-1/2 z-[51] w-full min-[740px]:w-[min(540px,96vw)] bg-white rounded-t-[21px] min-[740px]:rounded-[19px] shadow-[0_24px_80px_rgba(7,30,37,0.22)] max-h-[90dvh] overflow-y-auto text-right focus:outline-none diwan-dialog-in print:hidden"
+                    className="fixed inset-x-0 bottom-0 min-[740px]:inset-auto min-[740px]:left-1/2 min-[740px]:top-1/2 min-[740px]:-translate-x-1/2 min-[740px]:-translate-y-1/2 z-[51] w-full min-[740px]:w-[min(540px,96vw)] bg-white rounded-t-[21px] min-[740px]:rounded-[19px] shadow-[0_24px_80px_rgba(7,30,37,0.22)] max-h-[90dvh] overflow-y-auto text-right focus:outline-none print:hidden diwan-dialog-in"
                   >
                     <div className="sticky top-0 z-10 bg-white border-b border-[#DFE6DF] px-4 min-[740px]:px-[22px] py-3 flex items-center justify-between gap-2">
                       <div className="min-w-0">

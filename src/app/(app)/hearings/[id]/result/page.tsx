@@ -112,6 +112,10 @@ export default async function HearingResultPage({ params, searchParams }: Hearin
       circuit={hearing.proceeding.circuit}
       matterId={hearing.proceeding.matterId}
       matterFileCode={hearing.proceeding.matter.fileCode}
+      proceedingInstance={hearing.proceeding.instance}
+      proceedingNumber={hearing.proceeding.numberText}
+      proceedingYear={hearing.proceeding.yearLabel}
+      matterTitle={hearing.proceeding.matter.title}
       proceedingId={hearing.proceedingId}
       canReadDocuments={canReadDocuments}
       availableDocuments={availableDocuments}

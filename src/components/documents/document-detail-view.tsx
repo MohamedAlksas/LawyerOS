@@ -16,6 +16,12 @@ import type {
 import { formatCairoDateArabic } from '@/lib/cairo-date';
 import { generateClientRequestId, isAuthFailureResponse } from '@/components/matters/matter-ui-types';
 import { GuardedLink as Link, useLeaveGuard } from '@/components/navigation-guard';
+import { DiwanCheckmark } from '@/components/diwan-motion';
+import { useDiwanPreferences } from '@/components/diwan-preferences';
+import {
+  consumeDocumentTransition,
+  recordDocumentTransition,
+} from '@/lib/document-preview-transition';
 import {
   IconCheck,
   IconClock,
@@ -48,6 +54,7 @@ import {
   formatFileSizeArabic,
   isPdfFile,
   isPreviewableImageFile,
+  putFileWithProgress,
   resolveDeclaredMime,
   validateClientFile,
   type QueueUploadStatus,
@@ -73,6 +80,7 @@ interface VersionCandidateState {
   beginIdempotencyKey: string;
   finalizeIdempotencyKey: string;
   confirmDuplicateIdempotencyKey: string;
+  progressPct?: number | null;
 }
 
 interface MetadataSnapshot {
@@ -157,6 +165,28 @@ export function DocumentDetailView({
   canWriteDocuments = false,
 }: DocumentDetailViewProps) {
   const router = useRouter();
+  const { isReducedMotion } = useDiwanPreferences();
+  const detailContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = detailContainerRef.current;
+    if (!el || isReducedMotion) return;
+    const origin = consumeDocumentTransition('open', initialDocument.id);
+    if (!origin || !origin.rect || typeof el.animate !== 'function') return;
+    const targetRect = el.getBoundingClientRect();
+    if (targetRect.width === 0 || targetRect.height === 0) return;
+    const dx = origin.rect.left - targetRect.left;
+    const dy = origin.rect.top - targetRect.top;
+    const sx = Math.min(1, Math.max(0.75, origin.rect.width / targetRect.width));
+    const anim = el.animate(
+      [
+        { transformOrigin: 'top center', opacity: 0.72, transform: `translate(${dx}px, ${dy}px) scale(${sx}, 0.94)` },
+        { transformOrigin: 'top center', opacity: 1, transform: 'translate(0px, 0px) scale(1, 1)' },
+      ],
+      { duration: 260, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }
+    );
+    return () => anim.cancel();
+  }, [initialDocument.id, isReducedMotion]);
   const propStamp = `${initialDocument.version}:${initialDocument.updatedAt}:${Boolean(
     initialDocument.archivedAt || initialDocument.parentArchived
   )}:${initialDocument.matterTitle ?? ''}:${initialDocument.partyName ?? ''}:${
@@ -488,12 +518,19 @@ export function DocumentDetailView({
     }).catch(() => {});
   };
 
-  const getAbortErrorMessage = () =>
-    uploadAbortReasonRef.current === 'user'
-      ? 'تم إلغاء الرفع بواسطة المستخدم.'
-      : uploadAbortReasonRef.current === 'timeout'
-        ? 'انتهت مهلة الرفع. يرجى إعادة المحاولة.'
-        : NETWORK_ERROR_MESSAGE;
+  const getAbortErrorMessage = (err?: unknown) => {
+    const errName = err instanceof Error ? err.name : '';
+    if (uploadAbortReasonRef.current === 'user') {
+      return 'تم إلغاء الرفع بواسطة المستخدم.';
+    }
+    if (uploadAbortReasonRef.current === 'timeout' || errName === 'TimeoutError') {
+      return 'انتهت مهلة الرفع. يرجى إعادة المحاولة.';
+    }
+    if (errName === 'AbortError') {
+      return 'تم إلغاء الرفع بواسطة المستخدم.';
+    }
+    return NETWORK_ERROR_MESSAGE;
+  };
 
   const handleClearCandidate = () => {
     if (isUploadingVersion) return;
@@ -523,6 +560,11 @@ export function DocumentDetailView({
           }
         : null
     );
+
+    const finalizeTimeoutId = window.setTimeout(() => {
+      uploadAbortReasonRef.current = 'timeout';
+      uploadAbortRef.current?.abort();
+    }, 120_000);
 
     try {
       const response = await fetch(`/api/documents/uploads/${encodeURIComponent(attemptId)}/finalize`, {
@@ -605,19 +647,22 @@ export function DocumentDetailView({
           : 'تم اعتماد الإصدار الجديد بنجاح.'
       );
       router.refresh();
-    } catch {
+    } catch (err) {
       if (!isMountedRef.current) return;
-      const errMsg = getAbortErrorMessage();
+      const errMsg = getAbortErrorMessage(err);
       syncCandidate((prev) =>
         prev
           ? {
               ...prev,
               status: 'INCOMPLETE',
+              progressPct: undefined,
               errorMessage: errMsg,
               isConcurrencyConflict: false,
             }
           : null
       );
+    } finally {
+      window.clearTimeout(finalizeTimeoutId);
     }
   };
 
@@ -638,10 +683,6 @@ export function DocumentDetailView({
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     uploadAbortReasonRef.current = null;
-    const timeoutId = window.setTimeout(() => {
-      uploadAbortReasonRef.current = 'timeout';
-      controller.abort();
-    }, 120_000);
     setIsUploadingVersion(true);
 
     try {
@@ -680,6 +721,11 @@ export function DocumentDetailView({
               }
             : null
         );
+
+        const beginTimeoutId = window.setTimeout(() => {
+          uploadAbortReasonRef.current = 'timeout';
+          uploadAbortRef.current?.abort();
+        }, 120_000);
 
         try {
           const beginRes = await fetch(`/api/documents/${encodeURIComponent(docState.id)}/versions`, {
@@ -734,41 +780,54 @@ export function DocumentDetailView({
 
           attemptId = beginBody.data.id;
           syncCandidate((prev) => (prev ? { ...prev, attemptId } : null));
-        } catch {
+        } catch (err) {
           if (!isMountedRef.current) return;
-          const errMsg = getAbortErrorMessage();
+          const errMsg = getAbortErrorMessage(err);
           syncCandidate((prev) =>
             prev
               ? {
                   ...prev,
                   status: 'INCOMPLETE',
+                  progressPct: undefined,
                   errorMessage: errMsg,
                   isConcurrencyConflict: false,
                 }
               : null
           );
           return;
+        } finally {
+          window.clearTimeout(beginTimeoutId);
         }
       }
 
       if (!contentUploaded) {
         syncCandidate((prev) =>
-          prev ? { ...prev, status: 'UPLOADING', errorMessage: null } : null
+          prev ? { ...prev, status: 'UPLOADING', errorMessage: null, progressPct: 0 } : null
         );
 
         try {
-          const putRes = await fetch(`/api/documents/uploads/${encodeURIComponent(attemptId)}/content`, {
-            method: 'PUT',
-            headers: { 'Content-Type': resolveDeclaredMime(working.file) },
+          const putRes = await putFileWithProgress({
+            url: `/api/documents/uploads/${encodeURIComponent(attemptId)}/content`,
+            contentType: resolveDeclaredMime(working.file),
+            file: working.file,
             signal: uploadAbortRef.current?.signal,
-            body: working.file,
+            timeoutMs: 120_000,
+            onProgress: (pct) => {
+              if (isMountedRef.current) {
+                syncCandidate((prev) => (prev ? { ...prev, progressPct: pct } : null));
+              }
+            },
           });
 
-          const putBody = (await putRes.json().catch(() => null)) as
-            | DocumentActionResult<UploadAttemptDTO>
-            | null;
+          const putBody = putRes.body as DocumentActionResult<UploadAttemptDTO> | null;
 
-          if (isAuthFailureResponse(putRes, putBody && !putBody.success ? putBody.code : null) && typeof window !== 'undefined') {
+          if (
+            isAuthFailureResponse(
+              { status: putRes.status, ok: putRes.ok } as Response,
+              putBody && !putBody.success ? putBody.code : null
+            ) &&
+            typeof window !== 'undefined'
+          ) {
             window.dispatchEvent(new Event('lawoffice:recheck-session'));
           }
           if (!isMountedRef.current) return;
@@ -786,6 +845,7 @@ export function DocumentDetailView({
                   ...prev,
                   ...makeFreshVersionKeys(),
                   status: 'REJECTED',
+                  progressPct: undefined,
                   errorMessage: failure.message,
                   isConcurrencyConflict: false,
                 };
@@ -794,6 +854,7 @@ export function DocumentDetailView({
                 ...prev,
                 ...(failure.isConcurrencyConflict ? makeFreshVersionKeys() : {}),
                 status: failure.status,
+                progressPct: undefined,
                 errorMessage: failure.message,
                 isConcurrencyConflict: failure.isConcurrencyConflict,
               };
@@ -802,15 +863,16 @@ export function DocumentDetailView({
           }
 
           contentUploaded = true;
-          syncCandidate((prev) => (prev ? { ...prev, contentUploaded: true } : null));
-        } catch {
+          syncCandidate((prev) => (prev ? { ...prev, contentUploaded: true, progressPct: 100 } : null));
+        } catch (err) {
           if (!isMountedRef.current) return;
-          const errMsg = getAbortErrorMessage();
+          const errMsg = getAbortErrorMessage(err);
           syncCandidate((prev) =>
             prev
               ? {
                   ...prev,
                   status: 'INCOMPLETE',
+                  progressPct: undefined,
                   errorMessage: errMsg,
                   isConcurrencyConflict: false,
                 }
@@ -825,7 +887,6 @@ export function DocumentDetailView({
       await runVersionFinalize(attemptId, false, finKey);
     } finally {
       versionUploadingRef.current = false;
-      window.clearTimeout(timeoutId);
       if (isMountedRef.current) {
         uploadAbortRef.current = new AbortController();
         uploadAbortReasonRef.current = null;
@@ -841,10 +902,6 @@ export function DocumentDetailView({
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     uploadAbortReasonRef.current = null;
-    const timeoutId = window.setTimeout(() => {
-      uploadAbortReasonRef.current = 'timeout';
-      controller.abort();
-    }, 120_000);
     setIsUploadingVersion(true);
     try {
       await runVersionFinalize(
@@ -854,7 +911,6 @@ export function DocumentDetailView({
       );
     } finally {
       versionUploadingRef.current = false;
-      window.clearTimeout(timeoutId);
       if (isMountedRef.current) {
         uploadAbortRef.current = new AbortController();
         uploadAbortReasonRef.current = null;
@@ -1043,14 +1099,19 @@ export function DocumentDetailView({
   const metadataInputsDisabled = isSavingMetadata || isReadOnly || Boolean(frozenMetadataRequest);
 
   return (
-    <div className="space-y-6 min-w-0 max-w-full" data-testid="document-detail-view">
+    <div
+      ref={detailContainerRef}
+      className="space-y-6 min-w-0 max-w-full diwan-appear"
+      data-testid="document-detail-view"
+    >
       {/* Top Breadcrumb & Title Header */}
       <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-6 shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Link
             href="/documents"
             data-testid="back-to-documents-link"
-            className="inline-flex items-center justify-center px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] border border-[#E1E5DF] text-sm font-medium rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+            onClick={() => recordDocumentTransition('return', docState.id, null)}
+            className="inline-flex items-center justify-center px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] border border-[#E1E5DF] text-sm font-medium rounded-[9px] min-h-[44px] diwan-pressable focus:outline-none focus:ring-2 focus:ring-[#15594B]"
           >
             العودة إلى أرشيف المستندات
           </Link>
@@ -1169,7 +1230,7 @@ export function DocumentDetailView({
             <div className="space-y-1 min-w-0">
               <p className="font-bold">{currentScanLabel}</p>
               <p className="text-xs sm:text-sm leading-relaxed break-words [overflow-wrap:anywhere]">
-                تم اعتماد هذا المستند وفق سياسة المرحلة الأولى المؤجلة (<bdi dir="ltr">ADR 0003</bdi>) بعد التحقق من صيغة الملف وتوقيعه الرقمي وبصمته وحجمه، دون إجراء فحص فيروسات تلقائي.
+                تم التحقق من صيغة الملف وتوقيعه وبصمته وحجمه، دون إجراء فحص فيروسات تلقائي.
               </p>
             </div>
           </div>
@@ -1680,7 +1741,7 @@ export function DocumentDetailView({
               className="p-3 rounded-[9px] bg-emerald-50 border border-emerald-200 text-sm text-[#206452] flex flex-wrap items-center justify-between gap-2"
             >
             <div className="flex items-center gap-2 min-w-0">
-              <IconCheck className="w-4 h-4 shrink-0" />
+              <DiwanCheckmark animate className="w-4 h-4 shrink-0" dataTestId="version-upload-success-check" />
               <span className={MESSAGE_CLASS}>{versionSuccessMessage}</span>
             </div>
             <button
@@ -1777,7 +1838,36 @@ export function DocumentDetailView({
                       <IconWarning className="w-3.5 h-3.5" />
                     )}
                     <span>{candidateStatusMeta.label}</span>
+                    {candidate.status === 'UPLOADING' && typeof candidate.progressPct === 'number' && (
+                      <bdi dir="ltr" className="font-mono text-[11px]">
+                        {candidate.progressPct}%
+                      </bdi>
+                    )}
                   </span>
+                  {(candidate.status === 'UPLOADING' || candidate.status === 'VALIDATING') && (
+                    <div
+                      role="progressbar"
+                      aria-label={`تقدم رفع ${candidate.file.name}`}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={
+                        candidate.status === 'UPLOADING' && typeof candidate.progressPct === 'number'
+                          ? candidate.progressPct
+                          : undefined
+                      }
+                      data-testid="version-candidate-progress"
+                      className="h-1.5 w-full max-w-xs mt-1.5 rounded-full bg-[#DCE6E0] overflow-hidden"
+                    >
+                      {candidate.status === 'UPLOADING' && typeof candidate.progressPct === 'number' ? (
+                        <div
+                          className="h-full bg-[#15594B] rounded-full diwan-progress-fill"
+                          style={{ transform: `scaleX(${candidate.progressPct / 100})` }}
+                        />
+                      ) : (
+                        <div className="h-full w-1/2 bg-[#15594B]/80 rounded-full diwan-progress-indeterminate" />
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 

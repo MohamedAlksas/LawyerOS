@@ -17,6 +17,7 @@ import {
 interface MobileBottomNavProps {
   navRef: React.Ref<HTMLElement>;
   isDrawerOpen: boolean;
+  isQuickAddOpen?: boolean;
   onOpenDrawer: (opener: HTMLButtonElement) => void;
   onOpenQuickAdd?: (opener: HTMLButtonElement) => void;
   userRole?: UserRole;
@@ -25,6 +26,7 @@ interface MobileBottomNavProps {
 export function MobileBottomNav({
   navRef,
   isDrawerOpen,
+  isQuickAddOpen = false,
   onOpenDrawer,
   onOpenQuickAdd,
   userRole,
@@ -40,7 +42,7 @@ export function MobileBottomNav({
     pathname === '/settings/operations' || pathname.startsWith('/settings/operations/');
 
   const tabClass = (active: boolean) =>
-    `flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[10px] diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 ${
+    `flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[10px] diwan-mobile-press focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 ${
       active
         ? 'bg-[#E9F3ED] text-[#15594B] font-bold'
         : 'text-[#586E68] hover:text-[#162E2A] font-medium'
@@ -61,7 +63,7 @@ export function MobileBottomNav({
         aria-current={isHomeActive ? 'page' : undefined}
         className={tabClass(isHomeActive)}
       >
-        <IconDashboard className="w-[20px] h-[20px] shrink-0" />
+        <IconDashboard className={`w-[20px] h-[20px] shrink-0 diwan-nav-icon ${isHomeActive ? 'scale-[1.06]' : ''}`} />
         <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">
           الرئيسية
         </span>
@@ -76,7 +78,7 @@ export function MobileBottomNav({
             aria-current={isAgendaActive ? 'page' : undefined}
             className={tabClass(isAgendaActive)}
           >
-            <IconCalendar className="w-[20px] h-[20px] shrink-0" />
+            <IconCalendar className={`w-[20px] h-[20px] shrink-0 diwan-nav-icon ${isAgendaActive ? 'scale-[1.06]' : ''}`} />
             <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">
               الأجندة
             </span>
@@ -87,14 +89,17 @@ export function MobileBottomNav({
             data-testid="mobile-quick-add-button"
             aria-label="إضافة جديدة"
             aria-haspopup="dialog"
+            aria-expanded={isQuickAddOpen}
             onClick={(e) => onOpenQuickAdd?.(e.currentTarget)}
-            className="flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[10px] text-[#15594B] font-semibold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
+            className="flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[10px] text-[#15594B] font-semibold diwan-mobile-press focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
           >
             <span
               aria-hidden="true"
-              className="w-[38px] h-[34px] rounded-[11px] bg-[#15594B] hover:bg-[#0D473B] text-white inline-flex items-center justify-center shadow-xs"
+              className="w-[38px] h-[34px] rounded-[11px] bg-[#15594B] hover:bg-[#0D473B] text-white inline-flex items-center justify-center shadow-xs diwan-nav-icon"
             >
-              <IconPlus className="w-[20px] h-[20px]" />
+              <span className="diwan-quick-add-plus">
+                <IconPlus className="w-[20px] h-[20px]" />
+              </span>
             </span>
             <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">
               إضافة
@@ -108,7 +113,7 @@ export function MobileBottomNav({
             aria-current={isMattersActive ? 'page' : undefined}
             className={tabClass(isMattersActive)}
           >
-            <IconFolder className="w-[20px] h-[20px] shrink-0" />
+            <IconFolder className={`w-[20px] h-[20px] shrink-0 diwan-nav-icon ${isMattersActive ? 'scale-[1.06]' : ''}`} />
             <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">
               القضايا
             </span>
@@ -124,7 +129,7 @@ export function MobileBottomNav({
           aria-current={isOperationsActive ? 'page' : undefined}
           className={tabClass(isOperationsActive)}
         >
-          <IconSettings className="w-[20px] h-[20px] shrink-0" />
+          <IconSettings className={`w-[20px] h-[20px] shrink-0 diwan-nav-icon ${isOperationsActive ? 'scale-[1.06]' : ''}`} />
           <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">
             التشغيل
           </span>
@@ -138,9 +143,9 @@ export function MobileBottomNav({
         aria-controls="tablet-drawer"
         data-testid="mobile-nav-menu"
         onClick={(event) => onOpenDrawer(event.currentTarget)}
-        className="flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[10px] text-[#586E68] hover:text-[#162E2A] font-medium diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
+        className="flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[10px] text-[#586E68] hover:text-[#162E2A] font-medium diwan-mobile-press focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
       >
-        <IconMenu className="w-[20px] h-[20px] shrink-0" />
+        <IconMenu className="w-[20px] h-[20px] shrink-0 diwan-nav-icon" />
         <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">
           المزيد
         </span>

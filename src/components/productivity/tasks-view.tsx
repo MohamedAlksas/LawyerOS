@@ -34,6 +34,7 @@ import {
   AccessibleDialogDescription,
   AccessibleDialogTitle,
 } from '@/components/accessible-dialog';
+import { DiwanCheckmark } from '@/components/diwan-motion';
 import {
   TASK_PRIORITY_CLASSES,
   TASK_PRIORITY_LABELS,
@@ -292,6 +293,7 @@ export function TasksView({
 
   // Per-task mutation pending/retry state (in-memory only)
   const [mutatingTaskId, setMutatingTaskId] = useState<string | null>(null);
+  const [justCompletedTaskIds, setJustCompletedTaskIds] = useState<Set<string>>(() => new Set());
   const [uncertainCompleteTaskIds, setUncertainCompleteTaskIds] = useState<string[]>([]);
   const pendingTaskKeysRef = useRef<Map<string, string>>(new Map());
   const [cancelTarget, setCancelTarget] = useState<TaskItemDTO | null>(null);
@@ -950,6 +952,11 @@ export function TasksView({
 
       pendingTaskKeysRef.current.delete(opKeyId);
       setUncertainCompleteTaskIds((prev) => prev.filter((id) => id !== task.id));
+      setJustCompletedTaskIds((prev) => {
+        const next = new Set(prev);
+        next.add(task.id);
+        return next;
+      });
       setStatusNotice('تم تسجيل إتمام المهمة (دون تغيير حالة أي موعد قانوني مرتبط).');
       await refreshTasks({ filterMode: filterModeRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
@@ -1003,6 +1010,12 @@ export function TasksView({
       }
 
       pendingTaskKeysRef.current.delete(opKeyId);
+      setJustCompletedTaskIds((prev) => {
+        if (!prev.has(task.id)) return prev;
+        const next = new Set(prev);
+        next.delete(task.id);
+        return next;
+      });
       setStatusNotice('تمت إعادة فتح المهمة بنجاح.');
       await refreshTasks({ filterMode: filterModeRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
@@ -1191,9 +1204,12 @@ export function TasksView({
         <div
           role="status"
           data-testid="task-status-notice"
-          className="p-3 bg-emerald-50 border border-emerald-200 text-[#206452] rounded-[9px] text-sm font-medium flex items-center justify-between gap-2"
+          className="p-3 bg-emerald-50 border border-emerald-200 text-[#206452] rounded-[9px] text-sm font-medium flex items-center justify-between gap-2 diwan-appear"
         >
-          <span><span aria-hidden="true">✓</span> {statusNotice}</span>
+          <span className="inline-flex items-center gap-2">
+            <DiwanCheckmark animate className="w-4 h-4 text-[#206452]" dataTestId="task-status-check" />
+            <span>{statusNotice}</span>
+          </span>
           <button
             type="button"
             onClick={() => setStatusNotice(null)}
@@ -1417,9 +1433,16 @@ export function TasksView({
                     </span>
                     <span
                       data-testid={`task-status-badge-${task.id}`}
-                      className={`text-sm font-bold px-2.5 py-0.5 rounded border ${TASK_STATUS_CLASSES[task.status]}`}
+                      className={`inline-flex items-center gap-1 text-sm font-bold px-2.5 py-0.5 rounded border ${TASK_STATUS_CLASSES[task.status]}`}
                     >
-                      {TASK_STATUS_LABELS[task.status]}
+                      {task.status === 'DONE' && justCompletedTaskIds.has(task.id) && (
+                        <DiwanCheckmark
+                          animate
+                          className="w-3.5 h-3.5"
+                          dataTestId={`task-complete-check-${task.id}`}
+                        />
+                      )}
+                      <span>{TASK_STATUS_LABELS[task.status]}</span>
                     </span>
                     {task.isOverdue && (
                       <span className="text-sm font-bold px-2.5 py-0.5 rounded border bg-red-50 text-[#A4262C] border-red-300">

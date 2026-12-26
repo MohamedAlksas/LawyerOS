@@ -265,7 +265,7 @@ export function HearingList({
                   <Link
                     href={`/hearings/${hearing.id}`}
                     data-testid={`view-hearing-detail-${hearing.id}`}
-                    className="px-3.5 py-1.5 bg-white hover:bg-[#F7F8F5] text-[#15594B] text-xs font-semibold rounded-[9px] border border-[#E1E5DF] transition-colors min-h-[44px] flex items-center gap-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                    className="px-3.5 py-1.5 bg-white hover:bg-[#F7F8F5] text-[#15594B] text-xs font-semibold rounded-[9px] border border-[#E1E5DF] transition-colors diwan-pressable min-h-[44px] flex items-center gap-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     <span>عرض التفاصيل</span>
                   </Link>
@@ -275,7 +275,7 @@ export function HearingList({
                         <Link
                           href={`/hearings/${hearing.id}/result`}
                           data-testid={`record-result-button-${hearing.id}`}
-                          className="px-3.5 py-1.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
+                          className="px-3.5 py-1.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] transition-colors diwan-pressable min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                         >
                           <span>تسجيل النتيجة</span>
                         </Link>

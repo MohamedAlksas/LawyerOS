@@ -16,7 +16,7 @@ import { setDrawerShellInert } from './productivity/productivity-ui-types';
 import { CommandPalette } from './command-palette';
 import { isCommandPaletteShortcut } from '@/lib/command-palette';
 import { DiwanPreferencesProvider } from './diwan-preferences';
-import { DiwanPageTransition } from './diwan-motion';
+import { DiwanPageTransition, clearAllDialogExitGhosts } from './diwan-motion';
 import { QuickAddProvider } from './quick-add-context';
 
 interface AppShellProps {
@@ -192,6 +192,7 @@ export function AppShell({ children }: AppShellProps) {
     const conceal = () => {
       pending?.abort();
       pending = undefined;
+      clearAllDialogExitGhosts();
       // Conceal synchronously so a browser's history snapshot cannot paint private content on resume.
       if (privateViewRef.current) privateViewRef.current.hidden = true;
       setIsDrawerOpen(false);
@@ -455,6 +456,7 @@ export function AppShell({ children }: AppShellProps) {
         <MobileBottomNav
           navRef={mobileNavRef}
           isDrawerOpen={isDrawerOpen}
+          isQuickAddOpen={isQuickAddOpen}
           onOpenDrawer={(opener) => {
             drawerOpenerRef.current = opener;
             setIsDrawerOpen(true);

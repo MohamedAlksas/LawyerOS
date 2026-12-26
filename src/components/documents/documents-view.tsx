@@ -30,6 +30,11 @@ import {
   IconClock,
 } from '@/components/stitch-icons';
 import { bindSearchSession, readSearchHistory, writeSearchHistory } from '@/lib/search-session-store';
+import {
+  consumeDocumentTransition,
+  recordDocumentTransition,
+} from '@/lib/document-preview-transition';
+import { useDiwanPreferences } from '@/components/diwan-preferences';
 import { DocumentUploadForm } from './document-upload-form';
 import {
   DOCUMENT_TYPE_LABELS_AR,
@@ -132,6 +137,25 @@ export function DocumentsView({
     () => Boolean(canWriteDocuments && searchParams.get('upload') === '1')
   );
   const canLeavePage = useCanLeavePage();
+  const { isReducedMotion } = useDiwanPreferences();
+
+  useEffect(() => {
+    const pendingReturn = consumeDocumentTransition('return');
+    if (!pendingReturn || isReducedMotion) return;
+    const card = document.querySelector<HTMLElement>(
+      `[data-testid="document-card-${pendingReturn.docId}"]`
+    );
+    if (!card || typeof card.animate !== 'function') return;
+    card.scrollIntoView({ block: 'nearest' });
+    const anim = card.animate(
+      [
+        { boxShadow: '0 0 0 2px rgba(21, 89, 75, 0.45)', transform: 'scale(1.01)' },
+        { boxShadow: '0 0 0 0px rgba(21, 89, 75, 0)', transform: 'scale(1)' },
+      ],
+      { duration: 280, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }
+    );
+    return () => anim.cancel();
+  }, [isReducedMotion]);
 
   const [query, setQuery] = useState<string>(initialFilters.q ?? '');
   const [selectedType, setSelectedType] = useState<string>(initialFilters.documentType ?? '');
@@ -467,8 +491,7 @@ export function DocumentsView({
       >
         <IconWarning className="w-5 h-5 shrink-0 mt-0.5" />
         <p className="leading-relaxed">
-          تنبيه السياسة المعتمدة (<bdi dir="ltr">ADR 0003</bdi>): المستندات المرفوعة تُفحص من حيث الصيغة والحجم والتوقيع الرقمي دون فحص فيروسات تلقائي، وتظهر بحالة{' '}
-          <strong>«{UNSCANNED_POLICY_NOTICE_AR}»</strong>.
+          نتحقق من صيغة الملف وحجمه وتوقيعه فقط. <strong>«{UNSCANNED_POLICY_NOTICE_AR}»</strong>. افتح الملفات الموثوقة فقط.
         </p>
       </div>
 
@@ -704,6 +727,10 @@ export function DocumentsView({
                         <Link
                           href={`/documents/${doc.id}`}
                           data-testid={`document-link-${doc.id}`}
+                          onClick={(e) => {
+                            const card = e.currentTarget.closest(`[data-testid="document-card-${doc.id}"]`);
+                            recordDocumentTransition('open', doc.id, card);
+                          }}
                           className="hover:text-[#15594B] hover:underline focus:outline-none focus:ring-2 focus:ring-[#15594B] rounded-[9px]"
                         >
                           {doc.title}
@@ -740,7 +767,11 @@ export function DocumentsView({
                     <Link
                       href={`/documents/${doc.id}`}
                       data-testid={`document-open-detail-${doc.id}`}
-                      className="inline-flex items-center justify-center px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
+                      onClick={(e) => {
+                        const card = e.currentTarget.closest(`[data-testid="document-card-${doc.id}"]`);
+                        recordDocumentTransition('open', doc.id, card);
+                      }}
+                      className="inline-flex items-center justify-center px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-semibold rounded-[9px] min-h-[44px] diwan-pressable focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
                     >
                       معاينة والتفاصيل
                     </Link>

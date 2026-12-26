@@ -590,6 +590,11 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
 
     await page.goto(`/matters/${matter.id}/proceedings/${proceeding.id}`);
     await page.getByTestId(`record-result-button-${hearing.id}`).click();
+    const identity = page.getByTestId('result-proceeding-identity');
+    await expect(identity).toContainText(matter.title);
+    await expect(identity).toContainText('أول درجة');
+    await expect(identity).toContainText('305');
+    await expect(identity).toContainText('2027');
     await expect(page.getByTestId('hearing-unknown-time')).toBeVisible();
     await page.addStyleTag({ content: 'html { font-size: 200% !important; }' });
     const decision = page.getByTestId('hearing-decision-textarea');

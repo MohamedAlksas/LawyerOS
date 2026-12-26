@@ -4,7 +4,12 @@ import { toLocalizedErrorMessage } from '@/lib/localized-error';
 import { formatEgpPiastres } from '@/lib/egp-money';
 import { formatCairoDateArabic, formatCairoInstantArabic } from '@/lib/cairo-date';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
-import { useSlidingIndicator } from '@/components/diwan-motion';
+import {
+  DiwanDetailsDisclosure,
+  DiwanDisclosure,
+  useNewItemIds,
+  useSlidingIndicator,
+} from '@/components/diwan-motion';
 import { useAppShellViewLocked } from '@/components/app-shell';
 import { buildContextualReturnNoticeMessage } from '@/lib/contextual-return-notice';
 import {
@@ -184,8 +189,23 @@ export function MatterDetailClient({
   const canLeavePage = useCanLeavePage();
   const viewLocked = useAppShellViewLocked();
   const { consumePendingReturnFocus } = useQuickAddContext();
-  const { privacyMode, maskMoneyDisplay, pinnedMatterIds, togglePinMatter, recordRecentMatter, showToast } =
-    useDiwanPreferences();
+  const {
+    privacyMode,
+    maskMoneyDisplay,
+    pinnedMatterIds,
+    togglePinMatter,
+    recordRecentMatter,
+    showToast,
+    isReducedMotion,
+  } = useDiwanPreferences();
+  const [pinPopped, setPinPopped] = useState(false);
+  const pinPopTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (pinPopTimerRef.current !== null) window.clearTimeout(pinPopTimerRef.current);
+    };
+  }, []);
+  const newActivityIds = useNewItemIds((initialExtras?.activity ?? []).map((a) => a.id));
   const [matter, setMatter] = useState<MatterDTO>(initialMatter);
   // U8: router.refresh() supplies a newly confirmed aggregate. Replace the
   // optimistic local copy with it instead of keeping the first server render.
@@ -201,6 +221,7 @@ export function MatterDetailClient({
   );
   const tabUnderlineRef = useSlidingIndicator(activeTab);
   const [scheduleProceedingId, setScheduleProceedingId] = useState<string | null>(null);
+  const [managementOpen, setManagementOpen] = useState(false);
   const [showProceedingPicker, setShowProceedingPicker] = useState(false);
   const [showResultHearingPicker, setShowResultHearingPicker] = useState(false);
   const [shortcutAlertMessage, setShortcutAlertMessage] = useState<string | null>(null);
@@ -2080,6 +2101,12 @@ export function MatterDetailClient({
                   const wasPinned = pinnedMatterIds.has(matter.id);
                   togglePinMatter(matter.id);
                   showToast(wasPinned ? 'تم إلغاء تثبيت الملف' : 'تم تثبيت الملف للوصول السريع');
+                  setPinPopped(true);
+                  if (pinPopTimerRef.current !== null) window.clearTimeout(pinPopTimerRef.current);
+                  pinPopTimerRef.current = window.setTimeout(() => {
+                    pinPopTimerRef.current = null;
+                    setPinPopped(false);
+                  }, 220);
                 }}
                 className={`inline-flex items-center justify-center w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 ${
                   pinnedMatterIds.has(matter.id)
@@ -2087,7 +2114,10 @@ export function MatterDetailClient({
                     : 'text-[#8EA39B] hover:bg-[#F5F6F2] hover:text-[#15594B]'
                 }`}
               >
-                <IconStar className="w-5 h-5" filled={pinnedMatterIds.has(matter.id)} />
+                <IconStar
+                  className={`w-5 h-5 ${pinPopped && !isReducedMotion ? 'diwan-pin-pop' : ''}`}
+                  filled={pinnedMatterIds.has(matter.id)}
+                />
               </button>
               {isMatterArchived ? (
                 <span
@@ -2116,8 +2146,63 @@ export function MatterDetailClient({
                 الموكل: <strong className="text-[#162E2A]">{clients.map((c) => c.partyName).join('، ')}</strong>
               </p>
             )}
+            <div className="pt-1 [overflow-wrap:anywhere]">
+              {hasMissingPaperLocation ? (
+                <div
+                  role="alert"
+                  data-testid="missing-paper-location-warning"
+                  className="bg-amber-50 border border-amber-300 rounded-[9px] px-3 py-1.5 flex flex-wrap items-center justify-between gap-1 text-amber-900 shadow-xs"
+                >
+                  <div className="flex items-start sm:items-center gap-2.5">
+                    <div className="text-sm leading-relaxed">
+                      <span className="font-bold block text-sm mb-0.5">الملف نشط بدون مكان حفظ ورقي محدد</span>
+                    </div>
+                  </div>
+                  {canWriteClientData && (
+                    <Link
+                      href={`/matters/${matter.id}/edit`}
+                      className="px-3.5 py-1.5 bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold rounded-[9px] shrink-0 self-start sm:self-center transition-colors min-h-[44px] flex items-center justify-center"
+                    >
+                      تحديد مكان الحفظ
+                    </Link>
+                  )}
+                </div>
+              ) : matter.paperLocationName ? (
+                <div
+                  data-testid="paper-location-card"
+                  className="bg-white rounded-[9px] border border-[#E1E5DF] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-sm text-[#182E2A]"
+                >
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="font-semibold text-[#586B65]">مكان الحفظ الورقي بالمكتب:</span>
+                    <span className="font-bold text-[#15594B]">{matter.paperLocationName}</span>
+                  </div>
+                  {!isMatterArchived && canWriteClientData && (
+                    <Link
+                      href={`/matters/${matter.id}/edit`}
+                      className="text-[#15594B] hover:underline font-medium min-h-[44px] inline-flex items-center"
+                    >
+                      تغيير
+                    </Link>
+                  )}
+                </div>
+              ) : null}
+            </div>
           </div>
-
+        </div>
+        {!isMatterArchived && (
+          <button type="button" className="diwan-tool-toggle w-full lg:hidden" aria-expanded={managementOpen}
+            aria-controls="matter-management" data-testid="matter-management-toggle"
+            onClick={() => setManagementOpen((open) => !open)}>
+            إدارة الملف والطباعة
+            <span aria-hidden="true">{managementOpen ? '−' : '+'}</span>
+          </button>
+        )}
+        <DiwanDisclosure
+          open={isMatterArchived || managementOpen}
+          id="matter-management"
+          alwaysVisibleQuery="(min-width: 1024px)"
+          alwaysVisibleClass="lg:block"
+        >
           <div className="flex flex-wrap items-center gap-2">
             {!isMatterArchived ? (
               <>
@@ -2170,11 +2255,11 @@ export function MatterDetailClient({
               </button>
             ) : null}
           </div>
-        </div>
+        </DiwanDisclosure>
 
         {/* Quick Contextual Actions Strip */}
         {!isMatterArchived && (
-          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[#E9EDE7]">
+          <div className="grid grid-cols-2 min-[480px]:flex min-[480px]:flex-wrap gap-2 pt-3 border-t border-[#E9EDE7] [&>a]:justify-center [&>button]:justify-center [&>a]:text-sm [&>button]:text-sm">
             <button
               type="button"
               onClick={() => switchMatterTab('hearings')}
@@ -2439,49 +2524,6 @@ export function MatterDetailClient({
         </div>
       )}
 
-      {/* 2. Paper Location Banner / Missing Location Warning */}
-      {hasMissingPaperLocation ? (
-        <div
-          role="alert"
-          data-testid="missing-paper-location-warning"
-          className="bg-amber-50 border border-amber-300 rounded-[9px] p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-amber-900 shadow-xs"
-        >
-          <div className="flex items-start sm:items-center gap-2.5">
-            <div className="text-xs leading-relaxed">
-              <span className="font-bold block text-sm mb-0.5">الملف نشط بدون مكان حفظ ورقي محدد</span>
-              <span>
-                لم يتم تحديد دولاب أو رف الحفظ الورقي لهذا الملف بعد. يرجى تحديد مكان الحفظ لتجنب ضياع أو تأخر الأوراق والمستندات.
-              </span>
-            </div>
-          </div>
-          {canWriteClientData && (
-            <Link
-              href={`/matters/${matter.id}/edit`}
-              className="px-3.5 py-1.5 bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold rounded-[9px] shrink-0 self-start sm:self-center transition-colors min-h-[44px] flex items-center justify-center"
-            >
-              تحديد مكان الحفظ
-            </Link>
-          )}
-        </div>
-      ) : matter.paperLocationName ? (
-        <div
-          data-testid="paper-location-card"
-          className="bg-white rounded-[9px] border border-[#E1E5DF] px-4 py-3 flex items-center justify-between text-xs text-[#182E2A]"
-        >
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-[#586B65]">مكان الحفظ الورقي بالمكتب:</span>
-            <span className="font-bold text-[#15594B]">{matter.paperLocationName}</span>
-          </div>
-          {!isMatterArchived && canWriteClientData && (
-            <Link
-              href={`/matters/${matter.id}/edit`}
-              className="text-[#15594B] hover:underline font-medium min-h-[44px] inline-flex items-center"
-            >
-              تغيير
-            </Link>
-          )}
-        </div>
-      ) : null}
 
       {(matter.paperFileCode || matter.verificationStatus) && (
         <div
@@ -4017,7 +4059,12 @@ export function MatterDetailClient({
             ) : (
               <div className="divide-y divide-[#E8EDE8]">
                 {initialExtras.activity.map((act) => (
-                  <div key={act.id} className="flex items-start gap-2.5 py-3">
+                  <div
+                    key={act.id}
+                    className={`flex items-start gap-2.5 py-3 ${
+                      newActivityIds.has(act.id) ? 'diwan-list-insert' : ''
+                    }`}
+                  >
                     <span className="w-2 h-2 rounded-full bg-[#3EA585] shrink-0 mt-2" aria-hidden="true" />
                     <div className="min-w-0 flex-1">
                       <div className="text-[0.92rem] font-medium text-[#162E2A]">{act.label}</div>
@@ -4058,9 +4105,8 @@ export function MatterDetailClient({
               <p className="text-xs text-[#586B65] italic">لا توجد ملاحظات داخلية مدونة.</p>
             )}
             {Boolean(matter.noteRevisions?.length) && (
-              <details className="mt-3 text-xs">
-                <summary className="cursor-pointer font-semibold">سجل تعديل الملاحظات</summary>
-                <ol className="mt-2 space-y-2">
+              <DiwanDetailsDisclosure summary="سجل تعديل الملاحظات" className="mt-3 text-xs">
+                <ol className="space-y-2">
                   {matter.noteRevisions?.map((revision) => (
                     <li key={revision.version} className="rounded border border-[#E8F2ED] p-2">
                       <time dateTime={revision.createdAt}>{formatCairoDateOnly(revision.createdAt)}</time>
@@ -4068,7 +4114,7 @@ export function MatterDetailClient({
                     </li>
                   ))}
                 </ol>
-              </details>
+              </DiwanDetailsDisclosure>
             )}
           </div>
           </div>

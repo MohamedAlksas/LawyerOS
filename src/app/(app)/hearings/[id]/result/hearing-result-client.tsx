@@ -1,5 +1,6 @@
 'use client';
 
+import { PROCEEDING_INSTANCE_LABELS, type ProceedingInstance } from '@/components/matters/matter-ui-types';
 import React, { useState, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
@@ -19,6 +20,8 @@ import {
 } from '@/components/hearings/hearing-ui-types';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
+import { DiwanCheckmark, DiwanDetailsDisclosure } from '@/components/diwan-motion';
+import { IconRefresh } from '@/components/stitch-icons';
 
 interface FollowUpTaskItem {
   id: string;
@@ -42,6 +45,10 @@ interface HearingResultClientProps {
   matterId: string;
   matterFileCode: string;
   proceedingId: string;
+  proceedingInstance: ProceedingInstance;
+  proceedingNumber: string | null;
+  proceedingYear: string | null;
+  matterTitle: string;
   canReadDocuments?: boolean;
   availableDocuments?: LinkableDocumentSummary[];
   documentsLoadError?: string;
@@ -97,6 +104,10 @@ export function HearingResultClient({
   matterId,
   matterFileCode,
   proceedingId,
+  proceedingInstance,
+  proceedingNumber,
+  proceedingYear,
+  matterTitle,
   canReadDocuments = false,
   availableDocuments = [],
   documentsLoadError,
@@ -590,7 +601,13 @@ export function HearingResultClient({
             <h1 className="text-lg sm:text-xl font-bold text-[#182E2A] flex items-center gap-2">
               <span>تسجيل قرار ونتيجة الجلسة</span>
             </h1>
-            <p className="text-xs text-[#586B65]">
+            <div className="text-base font-bold text-[#15594B] [overflow-wrap:anywhere]" data-testid="result-proceeding-identity">
+              <p>{matterTitle}</p>
+              <p>{PROCEEDING_INSTANCE_LABELS[proceedingInstance]} · {proceedingNumber
+                ? <>رقم <bdi dir="ltr">{proceedingNumber}</bdi>{proceedingYear ? <> لسنة <bdi dir="ltr">{proceedingYear}</bdi></> : ' · السنة غير محددة'}</>
+                : 'رقم القيد غير مستكمل'}</p>
+            </div>
+            <p className="text-sm text-[#586B65]">
               جلسة يوم <span className="font-semibold text-[#182E2A]">{formatHearingDateDisplay(hearingDate)}</span>
               {' • '}
               {hearingTime ? (
@@ -737,9 +754,10 @@ export function HearingResultClient({
           role="status"
           aria-live="polite"
           data-testid="save-success-banner"
-          className="p-4 bg-emerald-50 border border-emerald-300 rounded-[9px] text-xs text-emerald-900 space-y-2"
+          className="p-4 bg-emerald-50 border border-emerald-300 rounded-[9px] text-xs text-emerald-900 space-y-2 diwan-appear"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
+            <DiwanCheckmark animate className="w-5 h-5 text-emerald-700" dataTestId="hearing-result-success-check" />
             <span>تم حفظ النتيجة بنجاح!</span>
           </div>
           <p className="font-semibold text-emerald-800">{savedDecision}</p>
@@ -828,9 +846,10 @@ export function HearingResultClient({
         <div
           role="status"
           aria-live="polite"
-          className="p-3 bg-emerald-50 border border-emerald-300 rounded-[9px] text-xs text-emerald-900 font-bold"
+          className="p-3 bg-emerald-50 border border-emerald-300 rounded-[9px] text-xs text-emerald-900 font-bold flex items-center gap-2 diwan-appear"
         >
-          تم حفظ التصحيح بنجاح!
+          <DiwanCheckmark animate className="w-4 h-4 text-emerald-700" dataTestId="hearing-correction-success-check" />
+          <span>تم حفظ التصحيح بنجاح!</span>
         </div>
       )}
 
@@ -904,16 +923,18 @@ export function HearingResultClient({
           )}
 
           {history.some((result) => result.revision < (latestResult?.revision ?? 0)) && (
-            <details className="rounded-[9px] border border-[#E1E5DF] p-3 text-xs">
-              <summary className="cursor-pointer font-bold">مراجعات النتيجة السابقة</summary>
+            <DiwanDetailsDisclosure
+              summary="مراجعات النتيجة السابقة"
+              className="rounded-[9px] border border-[#E1E5DF] p-2 text-xs"
+            >
               {history.filter((result) => result.revision < (latestResult?.revision ?? 0)).map((result) => (
-                <div key={result.revision} className="border-t border-[#E8F2ED] py-2">
+                <div key={result.revision} className="border-t border-[#E8F2ED] py-2 first:border-t-0">
                   <p className="font-semibold">مراجعة {result.revision}</p>
                   <p className="whitespace-pre-wrap">{result.decisionText}</p>
                   {result.correctionReason && <p>{result.correctionReason}</p>}
                 </div>
               ))}
-            </details>
+            </DiwanDetailsDisclosure>
           )}
           {latestResult?.correctionReason && (
             <div className="p-3 bg-amber-50 border border-amber-200 rounded-[9px] text-xs text-amber-900">
@@ -1046,9 +1067,14 @@ export function HearingResultClient({
                   onClick={handleSaveCorrection}
                   disabled={correctionSubmitting}
                   data-testid="save-correction-btn"
-                  className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                  className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] min-h-[44px] inline-flex items-center gap-2 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
-                  {correctionSubmitting ? 'جارٍ حفظ التصحيح...' : correctionFrozen ? 'إعادة محاولة حفظ التصحيح' : 'حفظ التصحيح'}
+                  {correctionSubmitting && (
+                    <IconRefresh className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
+                  )}
+                  <span>
+                    {correctionSubmitting ? 'جارٍ حفظ التصحيح...' : correctionFrozen ? 'إعادة محاولة حفظ التصحيح' : 'حفظ التصحيح'}
+                  </span>
                 </button>
               </div>
             </div>
@@ -1397,6 +1423,7 @@ export function HearingResultClient({
             >
               {isSubmitting ? (
                 <>
+                  <IconRefresh className="w-4 h-4 animate-spin motion-reduce:animate-none" />
                   <span>جارٍ الحفظ الذري...</span>
                 </>
               ) : (

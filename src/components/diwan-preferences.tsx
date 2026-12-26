@@ -9,6 +9,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { clearAllDialogExitGhosts } from './diwan-motion';
 
 export interface RecentMatterItem {
   id: string;
@@ -21,6 +22,7 @@ interface ActorScopedPrefsState {
   actorKey: string;
   privacyMode: boolean;
   reducedMotionPref: boolean;
+  largeText: boolean;
   pinnedMatterIds: Set<string>;
   recentMatters: RecentMatterItem[];
 }
@@ -31,6 +33,8 @@ interface DiwanPreferencesContextValue {
   setPrivacyMode: (next: boolean) => void;
   maskMoneyDisplay: (text: string) => string;
   reducedMotionPref: boolean;
+  largeText: boolean;
+  toggleLargeText: () => void;
   toggleReducedMotion: () => void;
   setReducedMotionPref: (next: boolean) => void;
   prefersReducedMotion: boolean;
@@ -52,6 +56,7 @@ function createEmptyState(actorKey: string): ActorScopedPrefsState {
     actorKey,
     privacyMode: false,
     reducedMotionPref: false,
+    largeText: false,
     pinnedMatterIds: new Set<string>(),
     recentMatters: [],
   };
@@ -63,6 +68,8 @@ const defaultContext: DiwanPreferencesContextValue = {
   setPrivacyMode: () => undefined,
   maskMoneyDisplay: (text) => text,
   reducedMotionPref: false,
+  largeText: false,
+  toggleLargeText: () => undefined,
   toggleReducedMotion: () => undefined,
   setReducedMotionPref: () => undefined,
   prefersReducedMotion: false,
@@ -117,6 +124,7 @@ export function DiwanPreferencesProvider({ actorKey, children }: DiwanPreference
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleSessionEnded = () => {
+      clearAllDialogExitGhosts();
       setState(createEmptyState(normalizedKey));
       setToastOpen(false);
       setToastMessage(null);
@@ -126,6 +134,19 @@ export function DiwanPreferencesProvider({ actorKey, children }: DiwanPreference
   }, [normalizedKey]);
 
   const isReducedMotion = effectiveState.reducedMotionPref || prefersReducedMotion;
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.toggleAttribute('data-diwan-large-text', effectiveState.largeText);
+    return () => root.removeAttribute('data-diwan-large-text');
+  }, [effectiveState.largeText]);
+
+  const toggleLargeText = useCallback(() => {
+    setState((prev) => {
+      const base = prev.actorKey === normalizedKey ? prev : createEmptyState(normalizedKey);
+      return { ...base, largeText: !base.largeText };
+    });
+  }, [normalizedKey]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -143,6 +164,28 @@ export function DiwanPreferencesProvider({ actorKey, children }: DiwanPreference
       shell?.removeAttribute('data-diwan-reduced-motion');
     };
   }, [effectiveState.reducedMotionPref]);
+
+  // Immediately cancel any in-flight WAAPI/CSS/SVG animations after CSS suppression is applied.
+  useEffect(() => {
+    if (!isReducedMotion || typeof document === 'undefined') {
+      return;
+    }
+    try {
+      clearAllDialogExitGhosts();
+      if (typeof document.getAnimations === 'function') {
+        for (const anim of document.getAnimations()) {
+          anim.cancel();
+        }
+      }
+    } catch {
+      // Ignore if environment does not implement animation queries
+    }
+  }, [isReducedMotion]);
+
+  useEffect(() => {
+    if (!effectiveState.privacyMode) return;
+    clearAllDialogExitGhosts();
+  }, [effectiveState.privacyMode]);
 
   useEffect(() => {
     return () => {
@@ -257,6 +300,8 @@ export function DiwanPreferencesProvider({ actorKey, children }: DiwanPreference
       setPrivacyMode,
       maskMoneyDisplay,
       reducedMotionPref: effectiveState.reducedMotionPref,
+      largeText: effectiveState.largeText,
+      toggleLargeText,
       toggleReducedMotion,
       setReducedMotionPref,
       prefersReducedMotion,
@@ -271,6 +316,8 @@ export function DiwanPreferencesProvider({ actorKey, children }: DiwanPreference
     [
       effectiveState.privacyMode,
       effectiveState.reducedMotionPref,
+      effectiveState.largeText,
+      toggleLargeText,
       effectiveState.pinnedMatterIds,
       effectiveState.recentMatters,
       togglePrivacyMode,

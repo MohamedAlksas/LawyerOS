@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AccessibleDialog, AccessibleDialogDescription, AccessibleDialogTitle } from './accessible-dialog';
+import { useAnimatedPresence, useSlidingIndicator } from './diwan-motion';
 import { useCanLeavePage } from './navigation-guard';
 import { unifiedSearchAction } from '@/modules/matters/matter-actions';
 import type { UnifiedSearchResultItem } from '@/modules/matters/matter-types';
@@ -59,15 +60,36 @@ export function CommandPalette({
   enabled,
   triggerRef,
 }: CommandPaletteProps) {
-  if (!enabled || !isOpen) return null;
+  const effectiveOpen = enabled && isOpen;
+  const { shouldRender } = useAnimatedPresence(effectiveOpen, 180);
+  const [sessionKey, setSessionKey] = useState(0);
+  const [prevEffectiveOpen, setPrevEffectiveOpen] = useState(effectiveOpen);
 
-  return <CommandPaletteDialog onClose={onClose} triggerRef={triggerRef} />;
+  if (prevEffectiveOpen !== effectiveOpen) {
+    setPrevEffectiveOpen(effectiveOpen);
+    if (effectiveOpen) {
+      setSessionKey((prev) => prev + 1);
+    }
+  }
+
+  if (!enabled || !shouldRender) return null;
+
+  return (
+    <CommandPaletteDialog
+      key={sessionKey}
+      isOpen={effectiveOpen}
+      onClose={onClose}
+      triggerRef={triggerRef}
+    />
+  );
 }
 
 function CommandPaletteDialog({
+  isOpen,
   onClose,
   triggerRef,
 }: {
+  isOpen: boolean;
   onClose: () => void;
   triggerRef?: React.RefObject<HTMLButtonElement | null>;
 }) {
@@ -83,6 +105,7 @@ function CommandPaletteDialog({
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const isComposingRef = useRef(false);
 
   const handleClose = useCallback(() => {
     clearTimeout(debounceRef.current);
@@ -161,6 +184,7 @@ function CommandPaletteDialog({
   const boundedActiveIndex =
     options.length === 0 ? -1 : Math.min(Math.max(activeIndex, 0), options.length - 1);
   const activeOption = boundedActiveIndex >= 0 ? options[boundedActiveIndex] : undefined;
+  const highlightIndicatorRef = useSlidingIndicator(activeOption?.id ?? null, { duration: 160 });
 
   useEffect(() => {
     if (!activeOption) return;
@@ -179,6 +203,9 @@ function CommandPaletteDialog({
   );
 
   const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isComposingRef.current || event.nativeEvent.isComposing) {
+      return;
+    }
     if (options.length === 0) {
       if (event.key === 'Enter' && query.trim().length > 0 && canLeavePage()) {
         event.preventDefault();
@@ -216,14 +243,14 @@ function CommandPaletteDialog({
 
   return (
     <AccessibleDialog
-      isOpen={true}
+      isOpen={isOpen}
       onClose={handleClose}
       dataTestId="command-palette-dialog"
       ariaLabel="البحث السريع والانتقال بين الشاشات"
       initialFocusRef={inputRef}
       returnFocusRef={triggerRef}
       shouldRestoreFocusRef={shouldRestoreFocusRef}
-      contentClassName="bg-white rounded-[19px] border border-[#DFE6DF] shadow-[0_24px_80px_rgba(7,30,37,0.22)] max-w-2xl overflow-hidden text-right p-0 diwan-dialog-in"
+      contentClassName="bg-white rounded-[19px] border border-[#DFE6DF] shadow-[0_24px_80px_rgba(7,30,37,0.22)] max-w-2xl overflow-hidden text-right p-0"
     >
       <AccessibleDialogTitle className="sr-only">
         البحث السريع والانتقال بين الشاشات
@@ -247,6 +274,12 @@ function CommandPaletteDialog({
           data-testid="command-palette-input"
           value={query}
           onChange={(e) => handleQueryChange(e.target.value)}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            isComposingRef.current = false;
+          }}
           onKeyDown={handleInputKeyDown}
           placeholder="ابحث باسم موكل، رقم قضية، مستند، أو اكتب اسم شاشة..."
           className="w-full min-h-[44px] bg-transparent text-base text-[#182E2A] placeholder:text-[#586B65] focus:outline-none"
@@ -314,12 +347,19 @@ function CommandPaletteDialog({
                     if (idx >= 0) setActiveIndex(idx);
                   }}
                   onClick={() => selectOption(opt)}
-                  className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3 py-2.5 rounded-[9px] text-right lo-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
+                  className={`relative isolate w-full min-h-[44px] flex items-center justify-between gap-3 px-3 py-2.5 rounded-[9px] text-right lo-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
                     isSelected
-                      ? 'bg-[#E8F2ED] text-[#15594B] border border-[#15594B]/30'
+                      ? 'text-[#15594B] border border-[#15594B]/30'
                       : 'text-[#182E2A] hover:bg-[#F7F8F5] border border-transparent'
                   }`}
                 >
+                  {isSelected && (
+                    <span
+                      ref={highlightIndicatorRef}
+                      aria-hidden="true"
+                      className="absolute inset-0 -z-10 rounded-[8px] bg-[#E8F2ED] pointer-events-none"
+                    />
+                  )}
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-semibold text-sm truncate">
@@ -378,12 +418,19 @@ function CommandPaletteDialog({
                     if (idx >= 0) setActiveIndex(idx);
                   }}
                   onClick={() => selectOption(opt)}
-                  className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3 py-2 rounded-[9px] text-right lo-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
+                  className={`relative isolate w-full min-h-[44px] flex items-center justify-between gap-3 px-3 py-2 rounded-[9px] text-right lo-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
                     isSelected
-                      ? 'bg-[#E8F2ED] text-[#15594B] border border-[#15594B]/30'
+                      ? 'text-[#15594B] border border-[#15594B]/30'
                       : 'text-[#182E2A] hover:bg-[#F7F8F5] border border-transparent'
                   }`}
                 >
+                  {isSelected && (
+                    <span
+                      ref={highlightIndicatorRef}
+                      aria-hidden="true"
+                      className="absolute inset-0 -z-10 rounded-[8px] bg-[#E8F2ED] pointer-events-none"
+                    />
+                  )}
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold text-sm">{opt.label}</div>
                     <div className="text-xs text-[#586B65] truncate">{opt.subtitle}</div>
