@@ -14,7 +14,7 @@ import {
   type DiwanNavIconKey,
 } from '@/lib/diwan-navigation';
 import { useDiwanPreferences } from './diwan-preferences';
-import { DiwanSwitchVisual, useAnimatedPresence } from './diwan-motion';
+import { DialogExitCapture, DiwanSwitchVisual, useDialogExitGhost } from './diwan-motion';
 import { ConfirmModal } from './confirm-modal';
 import { DiwanMark } from './diwan-artwork';
 import {
@@ -75,29 +75,41 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   } = useDiwanPreferences();
 
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
-  const { shouldRender: shouldRenderDrawer, isClosing: isDrawerClosing } =
-    useAnimatedPresence(isOpen, 160);
+  const { spawnGhost } = useDialogExitGhost({
+    isOpen,
+    mountedRoot,
+    backdropClassName: 'fixed inset-0 z-50 min-[1031px]:hidden bg-[#09201D]/50 backdrop-blur-xs print:hidden',
+    enterClass: 'diwan-slide-next',
+    exitClass: 'diwan-drawer-exit',
+    durationMs: 160,
+  });
   const viewLocked = useAppShellViewLocked();
   const isOwner = userRole === 'OWNER';
   const destinations = getDrawerDestinations(userRole);
   const prevPathnameRef = useRef(pathname);
+  const isOpenRef = useRef(isOpen);
   const shouldRestoreFocusRef = useRef(true);
   const prevOpenForFocusRef = useRef(isOpen);
+
+  useIsomorphicLayoutEffect(() => {
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
 
   useEffect(() => {
     const wasOpen = prevOpenForFocusRef.current;
     prevOpenForFocusRef.current = isOpen;
-    if (!wasOpen && isOpen && shouldRenderDrawer) {
+    if (!wasOpen && isOpen) {
       const frameId = requestAnimationFrame(() => {
         closeButtonRef.current?.focus();
       });
       return () => cancelAnimationFrame(frameId);
     }
-  }, [isOpen, shouldRenderDrawer]);
+  }, [isOpen]);
 
   const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
   if (prevIsOpen !== isOpen) {
@@ -110,7 +122,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
 
   useIsomorphicLayoutEffect(() => {
     setMountedRoot(document.getElementById('app-shell-modal-root') ?? document.body);
-  }, [shouldRenderDrawer]);
+  }, [isOpen]);
 
   const handleClose = useCallback(() => {
     if (isLoggingOut) return;
@@ -132,12 +144,12 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   useEffect(() => {
     if (prevPathnameRef.current !== pathname) {
       prevPathnameRef.current = pathname;
-      if (isOpen) {
+      if (isOpenRef.current) {
         shouldRestoreFocusRef.current = false;
         handleCloseRef.current();
       }
     }
-  }, [pathname, isOpen]);
+  }, [pathname]);
 
   useEffect(() => {
     if (isOpen) {
@@ -179,30 +191,21 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
           }
         }}
       >
-        {mountedRoot && shouldRenderDrawer && (
-          <Dialog.Portal container={mountedRoot} forceMount>
-            {!isDrawerClosing && (
-              <Dialog.Overlay
-                data-testid="drawer-backdrop"
-                aria-hidden="true"
-                onClick={() => {
-                  if (!viewLocked && !isLoggingOut && !showLogoutConfirm) {
-                    handleClose();
-                  }
-                }}
-                className="fixed inset-0 z-50 min-[1031px]:hidden bg-[#09201D]/50 backdrop-blur-xs print:hidden diwan-backdrop-in"
-              />
-            )}
-            {isDrawerClosing && (
-              <div
-                aria-hidden="true"
-                style={{ pointerEvents: 'none' }}
-                className="fixed inset-0 z-50 min-[1031px]:hidden bg-[#09201D]/50 backdrop-blur-xs print:hidden diwan-backdrop-exit pointer-events-none"
-              />
-            )}
+        {mountedRoot && (
+          <Dialog.Portal container={mountedRoot}>
+            <Dialog.Overlay
+              data-testid="drawer-backdrop"
+              aria-hidden="true"
+              onClick={() => {
+                if (!viewLocked && !isLoggingOut && !showLogoutConfirm) {
+                  handleClose();
+                }
+              }}
+              className="fixed inset-0 z-50 min-[1031px]:hidden bg-[#09201D]/50 backdrop-blur-xs print:hidden diwan-backdrop-in"
+            />
 
             <Dialog.Content
-              forceMount
+              ref={contentRef}
               id="tablet-drawer"
               data-testid="tablet-drawer"
               aria-modal="true"
@@ -246,10 +249,9 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
               onInteractOutside={(e) => {
                 if (viewLocked || isLoggingOut || showLogoutConfirm) e.preventDefault();
               }}
-              className={`fixed inset-y-0 start-0 z-[51] min-[1031px]:hidden w-full max-w-xs sm:w-80 bg-[#102F2B] text-[#DCE9E4] h-full shadow-2xl flex flex-col justify-between p-4 overflow-y-auto focus:outline-none print:hidden ${
-                isDrawerClosing ? 'diwan-drawer-exit pointer-events-none' : 'diwan-slide-next'
-              }`}
+              className="fixed inset-y-0 start-0 z-[51] min-[1031px]:hidden w-full max-w-xs sm:w-80 bg-[#102F2B] text-[#DCE9E4] h-full shadow-2xl flex flex-col justify-between p-4 overflow-y-auto focus:outline-none print:hidden diwan-slide-next"
             >
+              <DialogExitCapture contentRef={contentRef} onExit={spawnGhost} />
               <div>
                 <div className="flex items-center justify-between pb-4 border-b border-white/15 mb-4">
                   <div className="flex items-center gap-2.5">

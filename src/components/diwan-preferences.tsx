@@ -165,12 +165,15 @@ export function DiwanPreferencesProvider({ actorKey, children }: DiwanPreference
 
   // Immediately cancel any in-flight WAAPI/CSS/SVG animations after CSS suppression is applied.
   useEffect(() => {
-    if (!isReducedMotion || typeof document === 'undefined' || typeof document.getAnimations !== 'function') {
+    if (!isReducedMotion || typeof document === 'undefined') {
       return;
     }
     try {
-      for (const anim of document.getAnimations()) {
-        anim.cancel();
+      document.querySelectorAll('[data-diwan-exit-ghost="true"]').forEach((el) => el.remove());
+      if (typeof document.getAnimations === 'function') {
+        for (const anim of document.getAnimations()) {
+          anim.cancel();
+        }
       }
     } catch {
       // Ignore if environment does not implement animation queries

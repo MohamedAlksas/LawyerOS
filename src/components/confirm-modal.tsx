@@ -3,7 +3,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useAppShellViewLocked } from '@/components/app-shell';
-import { useAnimatedPresence } from '@/components/diwan-motion';
+import { DialogExitCapture, useDialogExitGhost } from '@/components/diwan-motion';
 import {
   isFocusableElement,
   registerModalLayer,
@@ -36,16 +36,24 @@ export function ConfirmModal({
   onCancel,
 }: ConfirmModalProps) {
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   const prevOpenForFocusRef = useRef(isOpen);
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
   const viewLocked = useAppShellViewLocked();
-  const { shouldRender, isClosing } = useAnimatedPresence(isOpen, 155);
+  const { spawnGhost } = useDialogExitGhost({
+    isOpen,
+    mountedRoot,
+    backdropClassName: 'fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden',
+    enterClass: 'diwan-dialog-in',
+    exitClass: 'diwan-dialog-exit',
+    durationMs: 155,
+  });
 
   useEffect(() => {
     const wasOpen = prevOpenForFocusRef.current;
     prevOpenForFocusRef.current = isOpen;
-    if (!wasOpen && isOpen && shouldRender) {
+    if (!wasOpen && isOpen) {
       const frameId = requestAnimationFrame(() => {
         if (isFocusableElement(cancelButtonRef.current)) {
           cancelButtonRef.current?.focus();
@@ -53,11 +61,11 @@ export function ConfirmModal({
       });
       return () => cancelAnimationFrame(frameId);
     }
-  }, [isOpen, shouldRender]);
+  }, [isOpen]);
 
   useIsomorphicLayoutEffect(() => {
     setMountedRoot(document.getElementById('app-shell-modal-root') ?? document.body);
-  }, [shouldRender]);
+  }, [isOpen]);
 
   useIsomorphicLayoutEffect(() => {
     if (!isOpen) return;
@@ -66,8 +74,6 @@ export function ConfirmModal({
     registerModalLayer(layerId, null);
     return () => unregisterModalLayer(layerId);
   }, [isOpen]);
-
-  if (!shouldRender || !mountedRoot) return null;
 
   return (
     <Dialog.Root
@@ -79,49 +85,40 @@ export function ConfirmModal({
         }
       }}
     >
-      <Dialog.Portal container={mountedRoot} forceMount>
-        {!isClosing && (
+      {mountedRoot && (
+        <Dialog.Portal container={mountedRoot}>
           <Dialog.Overlay className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden diwan-backdrop-in" />
-        )}
-        {isClosing && (
-          <div
-            aria-hidden="true"
-            style={{ pointerEvents: 'none' }}
-            className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden diwan-backdrop-exit pointer-events-none"
-          />
-        )}
-        <Dialog.Content
-          forceMount
-          role="alertdialog"
-          data-testid="confirm-modal"
-          aria-modal="true"
-          dir="rtl"
-          lang="ar-EG"
-          onOpenAutoFocus={(e) => {
-            e.preventDefault();
-            cancelButtonRef.current?.focus();
-          }}
-          onCloseAutoFocus={(e) => {
-            const fallback = previouslyFocusedRef.current;
-            if (isFocusableElement(fallback)) {
+          <Dialog.Content
+            ref={contentRef}
+            role="alertdialog"
+            data-testid="confirm-modal"
+            aria-modal="true"
+            dir="rtl"
+            lang="ar-EG"
+            onOpenAutoFocus={(e) => {
               e.preventDefault();
-              fallback.focus();
-            }
-          }}
-          onEscapeKeyDown={(e) => {
-            if (viewLocked || isSubmitting) e.preventDefault();
-          }}
-          onPointerDownOutside={(e) => {
-            e.preventDefault();
-          }}
-          onInteractOutside={(e) => {
-            e.preventDefault();
-          }}
-          className={`fixed left-1/2 top-1/2 z-[61] -translate-x-1/2 -translate-y-1/2 bg-white rounded-[15px] border border-[#E1E5DF] shadow-xl w-[calc(100%-2rem)] max-w-md p-6 space-y-4 text-right max-h-[90vh] overflow-y-auto print:hidden focus:outline-none ${
-            isClosing ? 'diwan-dialog-exit pointer-events-none' : 'diwan-dialog-in'
-          }`}
-        >
-          <Dialog.Title className="text-base font-bold text-[#182E2A]">
+              cancelButtonRef.current?.focus();
+            }}
+            onCloseAutoFocus={(e) => {
+              const fallback = previouslyFocusedRef.current;
+              if (isFocusableElement(fallback)) {
+                e.preventDefault();
+                fallback.focus();
+              }
+            }}
+            onEscapeKeyDown={(e) => {
+              if (viewLocked || isSubmitting) e.preventDefault();
+            }}
+            onPointerDownOutside={(e) => {
+              e.preventDefault();
+            }}
+            onInteractOutside={(e) => {
+              e.preventDefault();
+            }}
+            className="fixed left-1/2 top-1/2 z-[61] -translate-x-1/2 -translate-y-1/2 bg-white rounded-[15px] border border-[#E1E5DF] shadow-xl w-[calc(100%-2rem)] max-w-md p-6 space-y-4 text-right max-h-[90vh] overflow-y-auto print:hidden focus:outline-none diwan-dialog-in"
+          >
+            <DialogExitCapture contentRef={contentRef} onExit={spawnGhost} />
+            <Dialog.Title className="text-base font-bold text-[#182E2A]">
             {title}
           </Dialog.Title>
           <Dialog.Description className="text-sm text-[#586B65] leading-relaxed">
@@ -151,9 +148,10 @@ export function ConfirmModal({
             >
               {confirmLabel}
             </button>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      )}
     </Dialog.Root>
   );
 }

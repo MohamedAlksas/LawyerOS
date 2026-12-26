@@ -638,3 +638,218 @@ export function useCopyConfirmation(durationMs = 1800) {
 
   return { copiedKey, copyText };
 }
+
+const EXIT_GHOST_STRIP_ATTRS = [
+  'id',
+  'data-testid',
+  'role',
+  'aria-modal',
+  'aria-labelledby',
+  'aria-describedby',
+  'name',
+  'tabindex',
+] as const;
+
+const FORM_CONTROL_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON']);
+
+/**
+ * Sanitizes a cloned dialog/drawer DOM tree so it can serve purely as a
+ * non-interactive visual exit animation ghost without duplicate IDs, test IDs,
+ * ARIA landmarks, focus targets, or stale form control values.
+ */
+export function sanitizeExitGhostTree(source: HTMLElement, clone: HTMLElement): void {
+  const sourceControls = source.querySelectorAll<HTMLElement>('input, textarea, select');
+  const cloneControls = clone.querySelectorAll<HTMLElement>('input, textarea, select');
+  const pairCount = Math.min(sourceControls.length, cloneControls.length);
+  for (let i = 0; i < pairCount; i += 1) {
+    const srcEl = sourceControls[i];
+    const dstEl = cloneControls[i];
+    if (!srcEl || !dstEl) continue;
+    const tag = srcEl.tagName?.toUpperCase();
+    if (tag === 'INPUT') {
+      const srcInput = srcEl as HTMLInputElement;
+      const dstInput = dstEl as HTMLInputElement;
+      dstInput.value = srcInput.value;
+      dstInput.checked = srcInput.checked;
+    } else if (tag === 'TEXTAREA') {
+      (dstEl as HTMLTextAreaElement).value = (srcEl as HTMLTextAreaElement).value;
+    } else if (tag === 'SELECT') {
+      (dstEl as HTMLSelectElement).value = (srcEl as HTMLSelectElement).value;
+    }
+  }
+
+  const sanitizeNode = (el: HTMLElement) => {
+    for (const attr of EXIT_GHOST_STRIP_ATTRS) {
+      el.removeAttribute(attr);
+    }
+    const tag = el.tagName?.toUpperCase();
+    if (tag && FORM_CONTROL_TAGS.has(tag)) {
+      (el as HTMLButtonElement | HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement).disabled = true;
+      el.setAttribute('disabled', '');
+    }
+    el.style.pointerEvents = 'none';
+  };
+
+  sanitizeNode(clone);
+  const descendants = clone.querySelectorAll<HTMLElement>('*');
+  for (let i = 0; i < descendants.length; i += 1) {
+    const node = descendants[i];
+    if (node) sanitizeNode(node);
+  }
+
+  clone.setAttribute('aria-hidden', 'true');
+  clone.setAttribute('data-diwan-exit-ghost', 'true');
+  clone.setAttribute('inert', '');
+  (clone as HTMLElement & { inert?: boolean }).inert = true;
+  clone.style.pointerEvents = 'none';
+}
+
+interface UseDialogExitGhostOptions {
+  isOpen: boolean;
+  mountedRoot: HTMLElement | null;
+  backdropClassName: string;
+  enterClass: string;
+  exitClass: string;
+  durationMs?: number;
+}
+
+/**
+ * Spawns a sanitized, non-interactive visual exit clone when a Radix dialog/drawer
+ * unmounts synchronously on close. This eliminates lingering DismissableLayer,
+ * hideOthers, RemoveScroll, and duplicate data-testid nodes during exit animations.
+ */
+export function useDialogExitGhost({
+  isOpen,
+  mountedRoot,
+  backdropClassName,
+  enterClass,
+  exitClass,
+  durationMs = DIWAN_EXIT_DURATION_MS,
+}: UseDialogExitGhostOptions) {
+  const { isReducedMotion } = useDiwanPreferences();
+  const ghostRef = useRef<HTMLDivElement | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const isReducedMotionRef = useRef(isReducedMotion);
+  const mountedRootRef = useRef(mountedRoot);
+  const isUnmountedRef = useRef(false);
+  const optionsRef = useRef({ backdropClassName, enterClass, exitClass, durationMs });
+
+  useIsomorphicLayoutEffect(() => {
+    isReducedMotionRef.current = isReducedMotion;
+  }, [isReducedMotion]);
+
+  useIsomorphicLayoutEffect(() => {
+    mountedRootRef.current = mountedRoot;
+  }, [mountedRoot]);
+
+  useIsomorphicLayoutEffect(() => {
+    optionsRef.current = { backdropClassName, enterClass, exitClass, durationMs };
+  }, [backdropClassName, enterClass, exitClass, durationMs]);
+
+  const clearGhost = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (ghostRef.current) {
+      ghostRef.current.remove();
+      ghostRef.current = null;
+    }
+  }, []);
+
+  useIsomorphicLayoutEffect(() => {
+    if (isOpen || isReducedMotion) {
+      clearGhost();
+    }
+  }, [isOpen, isReducedMotion, clearGhost]);
+
+  useIsomorphicLayoutEffect(() => {
+    isUnmountedRef.current = false;
+    return () => {
+      isUnmountedRef.current = true;
+      clearGhost();
+    };
+  }, [clearGhost]);
+
+  const spawnGhost = useCallback(
+    (sourceEl: HTMLElement) => {
+      if (isUnmountedRef.current || isReducedMotionRef.current || typeof document === 'undefined') {
+        return;
+      }
+      const root = mountedRootRef.current;
+      if (!root) return;
+
+      const {
+        backdropClassName: currentBackdropClass,
+        enterClass: currentEnterClass,
+        exitClass: currentExitClass,
+        durationMs: currentDurationMs,
+      } = optionsRef.current;
+
+      clearGhost();
+
+      const wrapper = document.createElement('div');
+      wrapper.setAttribute('aria-hidden', 'true');
+      wrapper.setAttribute('data-diwan-exit-ghost', 'true');
+      wrapper.setAttribute('inert', '');
+      (wrapper as HTMLElement & { inert?: boolean }).inert = true;
+      wrapper.style.pointerEvents = 'none';
+
+      const backdrop = document.createElement('div');
+      backdrop.setAttribute('aria-hidden', 'true');
+      backdrop.style.pointerEvents = 'none';
+      backdrop.className = `${currentBackdropClass} diwan-backdrop-exit pointer-events-none`.trim();
+      wrapper.appendChild(backdrop);
+
+      const clone = sourceEl.cloneNode(true) as HTMLElement;
+      if (currentEnterClass) {
+        clone.classList.remove(currentEnterClass);
+      }
+      if (currentExitClass) {
+        clone.classList.add(currentExitClass);
+      }
+      clone.classList.add('pointer-events-none');
+      sanitizeExitGhostTree(sourceEl, clone);
+      wrapper.appendChild(clone);
+
+      root.appendChild(wrapper);
+      ghostRef.current = wrapper;
+
+      timerRef.current = window.setTimeout(() => {
+        clearGhost();
+      }, currentDurationMs);
+    },
+    [clearGhost]
+  );
+
+  return { clearGhost, spawnGhost };
+}
+
+/**
+ * Mounted inside Radix Dialog.Content to capture its live DOM node on mount
+ * and trigger the sanitized visual exit ghost when Dialog.Content unmounts.
+ */
+export function DialogExitCapture({
+  contentRef,
+  onExit,
+}: {
+  contentRef: React.RefObject<HTMLDivElement | null>;
+  onExit: (node: HTMLElement) => void;
+}) {
+  const onExitRef = useRef(onExit);
+
+  useIsomorphicLayoutEffect(() => {
+    onExitRef.current = onExit;
+  }, [onExit]);
+
+  useIsomorphicLayoutEffect(() => {
+    const node = contentRef.current;
+    return () => {
+      if (node) {
+        onExitRef.current(node);
+      }
+    };
+  }, [contentRef]);
+
+  return null;
+}

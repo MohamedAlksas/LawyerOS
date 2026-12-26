@@ -61,7 +61,7 @@ export function CommandPalette({
   triggerRef,
 }: CommandPaletteProps) {
   const effectiveOpen = enabled && isOpen;
-  const { shouldRender } = useAnimatedPresence(effectiveOpen, 155);
+  const { shouldRender } = useAnimatedPresence(effectiveOpen, 180);
   const [sessionKey, setSessionKey] = useState(0);
   const [prevEffectiveOpen, setPrevEffectiveOpen] = useState(effectiveOpen);
 

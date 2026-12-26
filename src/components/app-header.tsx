@@ -9,7 +9,7 @@ import { GuardedLink as Link } from './navigation-guard';
 import { HeaderNotificationsMenu } from './reminders/header-notifications-menu';
 import { DiwanMark } from './diwan-artwork';
 import { useDiwanPreferences } from './diwan-preferences';
-import { useAnimatedPresence } from './diwan-motion';
+import { DialogExitCapture, useDialogExitGhost } from './diwan-motion';
 import { useQuickAddMatterContext } from './quick-add-context';
 import {
   IconCalendar,
@@ -73,8 +73,15 @@ export function AppHeader({
   };
 
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
-  const { shouldRender: shouldRenderQuickAdd, isClosing: isQuickAddClosing } =
-    useAnimatedPresence(quickAddOpen, 155);
+  const quickAddContentRef = useRef<HTMLDivElement>(null);
+  const { spawnGhost } = useDialogExitGhost({
+    isOpen: quickAddOpen,
+    mountedRoot,
+    backdropClassName: 'fixed inset-0 z-50 bg-[#09201D]/45 backdrop-blur-xs print:hidden',
+    enterClass: 'diwan-dialog-in',
+    exitClass: 'diwan-dialog-exit',
+    durationMs: 155,
+  });
   const quickAddTriggerRef = useRef<HTMLButtonElement | null>(null);
   const quickAddCloseRef = useRef<HTMLButtonElement>(null);
   const shouldRestoreFocusRef = useRef(true);
@@ -83,13 +90,13 @@ export function AppHeader({
   useEffect(() => {
     const wasOpen = prevQuickAddOpenRef.current;
     prevQuickAddOpenRef.current = quickAddOpen;
-    if (!wasOpen && quickAddOpen && shouldRenderQuickAdd) {
+    if (!wasOpen && quickAddOpen) {
       const frameId = requestAnimationFrame(() => {
         quickAddCloseRef.current?.focus();
       });
       return () => cancelAnimationFrame(frameId);
     }
-  }, [quickAddOpen, shouldRenderQuickAdd]);
+  }, [quickAddOpen]);
   const pathname = usePathname();
   const viewLocked = useAppShellViewLocked();
   const isOwner = user?.role === 'OWNER';
@@ -229,7 +236,7 @@ export function AppHeader({
 
   useIsomorphicLayoutEffect(() => {
     setMountedRoot(document.getElementById('app-shell-modal-root') ?? document.body);
-  }, [shouldRenderQuickAdd]);
+  }, [quickAddOpen]);
 
   useIsomorphicLayoutEffect(() => {
     if (!quickAddOpen) return;
@@ -349,20 +356,11 @@ export function AppHeader({
                 }
               }}
             >
-              {mountedRoot && shouldRenderQuickAdd && (
-                <Dialog.Portal container={mountedRoot} forceMount>
-                  {!isQuickAddClosing && (
-                    <Dialog.Overlay className="fixed inset-0 z-50 bg-[#09201D]/45 backdrop-blur-xs print:hidden diwan-backdrop-in" />
-                  )}
-                  {isQuickAddClosing && (
-                    <div
-                      aria-hidden="true"
-                      style={{ pointerEvents: 'none' }}
-                      className="fixed inset-0 z-50 bg-[#09201D]/45 backdrop-blur-xs print:hidden diwan-backdrop-exit pointer-events-none"
-                    />
-                  )}
+              {mountedRoot && (
+                <Dialog.Portal container={mountedRoot}>
+                  <Dialog.Overlay className="fixed inset-0 z-50 bg-[#09201D]/45 backdrop-blur-xs print:hidden diwan-backdrop-in" />
                   <Dialog.Content
-                    forceMount
+                    ref={quickAddContentRef}
                     id="quick-add-sheet"
                     data-testid="quick-add-sheet"
                     aria-modal="true"
@@ -392,10 +390,9 @@ export function AppHeader({
                     onEscapeKeyDown={(e) => {
                       if (viewLocked) e.preventDefault();
                     }}
-                    className={`fixed inset-x-0 bottom-0 min-[740px]:inset-auto min-[740px]:left-1/2 min-[740px]:top-1/2 min-[740px]:-translate-x-1/2 min-[740px]:-translate-y-1/2 z-[51] w-full min-[740px]:w-[min(540px,96vw)] bg-white rounded-t-[21px] min-[740px]:rounded-[19px] shadow-[0_24px_80px_rgba(7,30,37,0.22)] max-h-[90dvh] overflow-y-auto text-right focus:outline-none print:hidden ${
-                      isQuickAddClosing ? 'diwan-dialog-exit pointer-events-none' : 'diwan-dialog-in'
-                    }`}
+                    className="fixed inset-x-0 bottom-0 min-[740px]:inset-auto min-[740px]:left-1/2 min-[740px]:top-1/2 min-[740px]:-translate-x-1/2 min-[740px]:-translate-y-1/2 z-[51] w-full min-[740px]:w-[min(540px,96vw)] bg-white rounded-t-[21px] min-[740px]:rounded-[19px] shadow-[0_24px_80px_rgba(7,30,37,0.22)] max-h-[90dvh] overflow-y-auto text-right focus:outline-none print:hidden diwan-dialog-in"
                   >
+                    <DialogExitCapture contentRef={quickAddContentRef} onExit={spawnGhost} />
                     <div className="sticky top-0 z-10 bg-white border-b border-[#DFE6DF] px-4 min-[740px]:px-[22px] py-3 flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <Dialog.Title className="text-[1.05rem] font-bold text-[#162E2A]">

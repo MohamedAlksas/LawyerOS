@@ -3,7 +3,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useAppShellViewLocked } from '@/components/app-shell';
-import { useAnimatedPresence } from '@/components/diwan-motion';
+import { DialogExitCapture, useDialogExitGhost } from '@/components/diwan-motion';
 import {
   isFocusableElement,
   registerModalLayer,
@@ -62,12 +62,22 @@ export function AccessibleDialog({
   const prevOpenForFocusRef = useRef(isOpen);
   const viewLocked = useAppShellViewLocked();
   const prevViewLockedRef = useRef(viewLocked);
-  const { shouldRender, isClosing } = useAnimatedPresence(isOpen, 155);
+  const resolvedOverlayClass =
+    overlayClassName ?? 'fixed inset-0 z-50 bg-black/50 backdrop-blur-xs print:hidden diwan-backdrop-in';
+  const ghostBackdropClass = resolvedOverlayClass.replace(/\bdiwan-backdrop-in\b/g, '').trim();
+  const { spawnGhost } = useDialogExitGhost({
+    isOpen,
+    mountedRoot,
+    backdropClassName: ghostBackdropClass,
+    enterClass: 'diwan-dialog-in',
+    exitClass: 'diwan-dialog-exit',
+    durationMs: 155,
+  });
 
   useEffect(() => {
     const wasOpen = prevOpenForFocusRef.current;
     prevOpenForFocusRef.current = isOpen;
-    if (!wasOpen && isOpen && shouldRender) {
+    if (!wasOpen && isOpen) {
       const frameId = requestAnimationFrame(() => {
         const target = initialFocusRef?.current ?? contentRef.current;
         if (isFocusableElement(target)) {
@@ -78,7 +88,7 @@ export function AccessibleDialog({
       });
       return () => cancelAnimationFrame(frameId);
     }
-  }, [isOpen, shouldRender, initialFocusRef]);
+  }, [isOpen, initialFocusRef]);
 
   useEffect(() => {
     const wasLocked = prevViewLockedRef.current;
@@ -98,7 +108,7 @@ export function AccessibleDialog({
 
   useIsomorphicLayoutEffect(() => {
     setMountedRoot(document.getElementById('app-shell-modal-root') ?? document.body);
-  }, [shouldRender]);
+  }, [isOpen]);
 
   useIsomorphicLayoutEffect(() => {
     if (!isOpen) return;
@@ -121,8 +131,6 @@ export function AccessibleDialog({
     return () => cancelAnimationFrame(frameId);
   }, [isOpen, hasPending, isSubmitting]);
 
-  if (!shouldRender || !mountedRoot) return null;
-
   return (
     <Dialog.Root
       open={isOpen}
@@ -133,84 +141,70 @@ export function AccessibleDialog({
         }
       }}
     >
-      <Dialog.Portal container={mountedRoot} forceMount>
-        {!isClosing && (
-          <Dialog.Overlay
-            className={
-              overlayClassName ??
-              'fixed inset-0 z-50 bg-black/50 backdrop-blur-xs print:hidden diwan-backdrop-in'
-            }
-          />
-        )}
-        {isClosing && (
-          <div
-            aria-hidden="true"
-            style={{ pointerEvents: 'none' }}
-            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs print:hidden diwan-backdrop-exit pointer-events-none"
-          />
-        )}
-        <Dialog.Content
-          forceMount
-          ref={contentRef}
-          id={id}
-          data-testid={dataTestId}
-          data-printable-modal={printable ? 'true' : undefined}
-          aria-modal="true"
-          dir="rtl"
-          lang="ar-EG"
-          {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
-          {...(ariaLabelledBy !== undefined ? { 'aria-labelledby': ariaLabelledBy } : {})}
-          {...(ariaDescribedBy !== undefined ? { 'aria-describedby': ariaDescribedBy } : {})}
-          onOpenAutoFocus={(e) => {
-            const target = initialFocusRef?.current ?? null;
-            if (isFocusableElement(target)) {
-              e.preventDefault();
-              target.focus();
-            }
-          }}
-          onCloseAutoFocus={(e) => {
-            if (shouldRestoreFocusRef?.current === false) {
-              e.preventDefault();
-              return;
-            }
-            const preferred = returnFocusRef?.current ?? null;
-            const fallback = previouslyFocusedRef.current;
-            const target = isFocusableElement(preferred)
-              ? preferred
-              : isFocusableElement(fallback)
-                ? fallback
-                : null;
-            if (target) {
-              e.preventDefault();
-              target.focus();
-            }
-          }}
-          onEscapeKeyDown={(e) => {
-            if (viewLocked || (isSubmitting && !allowEscapeWhileSubmitting)) {
-              e.preventDefault();
-            }
-          }}
-          onPointerDownOutside={(e) => {
-            if (viewLocked || !allowBackdropDismiss || isSubmitting) {
-              e.preventDefault();
-            }
-          }}
-          onInteractOutside={(e) => {
-            if (viewLocked || !allowBackdropDismiss || isSubmitting) {
-              e.preventDefault();
-            }
-          }}
-          className={`fixed left-1/2 top-1/2 z-[51] -translate-x-1/2 -translate-y-1/2 w-[calc(100%-2rem)] max-h-[90vh] overflow-y-auto focus:outline-none ${
-            isClosing ? 'diwan-dialog-exit pointer-events-none' : 'diwan-dialog-in'
-          } ${
-            printable
-              ? 'print:static print:inset-auto print:translate-x-0 print:translate-y-0 print:w-full print:max-w-none print:max-h-none print:overflow-visible print:shadow-none print:border-0 '
-              : 'print:hidden '
-          }${contentClassName ?? 'bg-white rounded-[15px] border border-[#E1E5DF] shadow-xl max-w-lg p-6 space-y-4 text-right'}`}
-        >
-          {children}
-        </Dialog.Content>
-      </Dialog.Portal>
+      {mountedRoot && (
+        <Dialog.Portal container={mountedRoot}>
+          <Dialog.Overlay className={resolvedOverlayClass} />
+          <Dialog.Content
+            ref={contentRef}
+            id={id}
+            data-testid={dataTestId}
+            data-printable-modal={printable ? 'true' : undefined}
+            aria-modal="true"
+            dir="rtl"
+            lang="ar-EG"
+            {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
+            {...(ariaLabelledBy !== undefined ? { 'aria-labelledby': ariaLabelledBy } : {})}
+            {...(ariaDescribedBy !== undefined ? { 'aria-describedby': ariaDescribedBy } : {})}
+            onOpenAutoFocus={(e) => {
+              const target = initialFocusRef?.current ?? null;
+              if (isFocusableElement(target)) {
+                e.preventDefault();
+                target.focus();
+              }
+            }}
+            onCloseAutoFocus={(e) => {
+              if (shouldRestoreFocusRef?.current === false) {
+                e.preventDefault();
+                return;
+              }
+              const preferred = returnFocusRef?.current ?? null;
+              const fallback = previouslyFocusedRef.current;
+              const target = isFocusableElement(preferred)
+                ? preferred
+                : isFocusableElement(fallback)
+                  ? fallback
+                  : null;
+              if (target) {
+                e.preventDefault();
+                target.focus();
+              }
+            }}
+            onEscapeKeyDown={(e) => {
+              if (viewLocked || (isSubmitting && !allowEscapeWhileSubmitting)) {
+                e.preventDefault();
+              }
+            }}
+            onPointerDownOutside={(e) => {
+              if (viewLocked || !allowBackdropDismiss || isSubmitting) {
+                e.preventDefault();
+              }
+            }}
+            onInteractOutside={(e) => {
+              if (viewLocked || !allowBackdropDismiss || isSubmitting) {
+                e.preventDefault();
+              }
+            }}
+            className={`fixed left-1/2 top-1/2 z-[51] -translate-x-1/2 -translate-y-1/2 w-[calc(100%-2rem)] max-h-[90vh] overflow-y-auto focus:outline-none diwan-dialog-in ${
+              printable
+                ? 'print:static print:inset-auto print:translate-x-0 print:translate-y-0 print:w-full print:max-w-none print:max-h-none print:overflow-visible print:shadow-none print:border-0 '
+                : 'print:hidden '
+            }${contentClassName ?? 'bg-white rounded-[15px] border border-[#E1E5DF] shadow-xl max-w-lg p-6 space-y-4 text-right'}`}
+          >
+            <DialogExitCapture contentRef={contentRef} onExit={spawnGhost} />
+            {children}
+          </Dialog.Content>
+        </Dialog.Portal>
+      )}
     </Dialog.Root>
   );
 }

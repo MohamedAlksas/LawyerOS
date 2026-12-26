@@ -23,6 +23,7 @@ import {
   DiwanDisclosure,
   DiwanPageTransition,
   DiwanSwitchVisual,
+  sanitizeExitGhostTree,
 } from '@/components/diwan-motion';
 import { DiwanPreferencesProvider } from '@/components/diwan-preferences';
 
@@ -214,5 +215,113 @@ describe('Diwan motion primitives SSR safety', () => {
     expect(html).toContain('diwan-arrive');
     expect(html).toContain('page-wrap');
     expect(html).toContain('محتوى الصفحة');
+  });
+
+  it('sanitizeExitGhostTree strips interactive/ARIA/test attributes, syncs control values, and disables controls', () => {
+    type FakeEl = {
+      tagName: string;
+      attrs: Map<string, string>;
+      style: { pointerEvents: string };
+      disabled?: boolean;
+      inert?: boolean;
+      value?: string;
+      checked?: boolean;
+      removeAttribute: (name: string) => void;
+      setAttribute: (name: string, value: string) => void;
+      querySelectorAll: (selector: string) => FakeEl[];
+    };
+
+    const makeFakeEl = (
+      tagName: string,
+      attrs: Record<string, string>,
+      extras?: { value?: string; checked?: boolean; children?: FakeEl[] },
+    ): FakeEl => {
+      const attrMap = new Map(Object.entries(attrs));
+      const children = extras?.children ?? [];
+      return {
+        tagName,
+        attrs: attrMap,
+        style: { pointerEvents: '' },
+        value: extras?.value,
+        checked: extras?.checked,
+        removeAttribute: (name) => {
+          attrMap.delete(name);
+        },
+        setAttribute: (name, value) => {
+          attrMap.set(name, value);
+        },
+        querySelectorAll: (selector) => {
+          if (selector === '*') return children;
+          if (selector === 'input, textarea, select') {
+            return children.filter((c) => ['INPUT', 'TEXTAREA', 'SELECT'].includes(c.tagName));
+          }
+          return [];
+        },
+      };
+    };
+
+    const srcInput = makeFakeEl('INPUT', { id: 'f-title', name: 'title' }, { value: 'جلسة محدثة', checked: false });
+    const srcCheckbox = makeFakeEl('INPUT', { id: 'f-check', 'data-testid': 'chk' }, { value: 'on', checked: true });
+    const srcTextarea = makeFakeEl('TEXTAREA', { id: 'f-note' }, { value: 'ملاحظة مهمة' });
+    const srcSelect = makeFakeEl('SELECT', { id: 'f-proc', name: 'proc' }, { value: 'proc-2' });
+    const srcButton = makeFakeEl('BUTTON', { id: 'f-btn', 'data-testid': 'btn', tabindex: '0' });
+    const srcRoot = makeFakeEl(
+      'DIV',
+      {
+        id: 'dialog-root',
+        'data-testid': 'tablet-drawer',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-labelledby': 'title-id',
+        'aria-describedby': 'desc-id',
+        tabindex: '-1',
+      },
+      { children: [srcInput, srcCheckbox, srcTextarea, srcSelect, srcButton] },
+    );
+
+    const dstInput = makeFakeEl('INPUT', { id: 'f-title', name: 'title', tabindex: '0' }, { value: '', checked: false });
+    const dstCheckbox = makeFakeEl('INPUT', { id: 'f-check', 'data-testid': 'chk' }, { value: '', checked: false });
+    const dstTextarea = makeFakeEl('TEXTAREA', { id: 'f-note' }, { value: '' });
+    const dstSelect = makeFakeEl('SELECT', { id: 'f-proc', name: 'proc' }, { value: '' });
+    const dstButton = makeFakeEl('BUTTON', { id: 'f-btn', 'data-testid': 'btn', tabindex: '0' });
+    const dstRoot = makeFakeEl(
+      'DIV',
+      {
+        id: 'dialog-root',
+        'data-testid': 'tablet-drawer',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-labelledby': 'title-id',
+        'aria-describedby': 'desc-id',
+        tabindex: '-1',
+      },
+      { children: [dstInput, dstCheckbox, dstTextarea, dstSelect, dstButton] },
+    );
+
+    sanitizeExitGhostTree(srcRoot as unknown as HTMLElement, dstRoot as unknown as HTMLElement);
+
+    for (const attr of ['id', 'data-testid', 'role', 'aria-modal', 'aria-labelledby', 'aria-describedby', 'name', 'tabindex']) {
+      expect(dstRoot.attrs.has(attr)).toBe(false);
+    }
+    expect(dstRoot.attrs.get('aria-hidden')).toBe('true');
+    expect(dstRoot.attrs.get('data-diwan-exit-ghost')).toBe('true');
+    expect(dstRoot.attrs.get('inert')).toBe('');
+    expect(dstRoot.inert).toBe(true);
+    expect(dstRoot.style.pointerEvents).toBe('none');
+
+    expect(dstInput.value).toBe('جلسة محدثة');
+    expect(dstCheckbox.checked).toBe(true);
+    expect(dstTextarea.value).toBe('ملاحظة مهمة');
+    expect(dstSelect.value).toBe('proc-2');
+
+    for (const control of [dstInput, dstCheckbox, dstTextarea, dstSelect, dstButton]) {
+      expect(control.disabled).toBe(true);
+      expect(control.attrs.has('disabled')).toBe(true);
+      expect(control.attrs.has('id')).toBe(false);
+      expect(control.attrs.has('data-testid')).toBe(false);
+      expect(control.attrs.has('tabindex')).toBe(false);
+      expect(control.attrs.has('name')).toBe(false);
+      expect(control.style.pointerEvents).toBe('none');
+    }
   });
 });
