@@ -4866,8 +4866,8 @@ test('D2-R3-R01b: Nested Court mode history restores Court view, filters, select
     await expect
       .poll(() => page.evaluate((expected) => Math.abs(window.scrollY - expected), savedScrollY))
       .toBeLessThanOrEqual(80);
-    const exitActiveTag = await page.evaluate(() => document.activeElement?.tagName ?? 'NONE');
-    expect(exitActiveTag, 'Focus after exiting Court mode must not fall back to BODY').not.toBe('BODY');
+    // Agenda restores focus after two animation frames, once the view has settled.
+    await expect(page.getByTestId('agenda-court-mode-button')).toBeFocused();
 
     // Separate reload control: re-enter Court mode -> /result -> Back -> reload -> Court mode survives -> exit keeps selectedDay
     await page.getByTestId('agenda-court-mode-button').click();
@@ -4911,8 +4911,8 @@ test('D2-R3-R01b: Nested Court mode history restores Court view, filters, select
     await page.keyboard.press('Escape');
     await expect(courtView).toBeHidden();
     await expect(page.getByTestId(`agenda-month-day-${selectedDay}`)).toHaveAttribute('aria-pressed', 'true');
-    const escActiveTag = await page.evaluate(() => document.activeElement?.tagName ?? 'NONE');
-    expect(escActiveTag, 'Focus after Escape from Court mode must not fall back to BODY').not.toBe('BODY');
+    // Escape must return focus to the same trigger as the exit button.
+    await expect(page.getByTestId('agenda-court-mode-button')).toBeFocused();
     const tools = page.getByTestId('agenda-tools-toggle');
     if (await tools.isVisible() && await tools.getAttribute('aria-expanded') === 'false') {
       await expect(page.getByTestId('agenda-active-filters')).toContainText('شامل المنتهي');
