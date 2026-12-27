@@ -41,6 +41,7 @@
     "worker": "tsx src/worker/index.ts"
   },
   "dependencies": {
+    "@better-auth/passkey": "1.7.20",
     "@better-auth/prisma-adapter": "1.7.20",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",

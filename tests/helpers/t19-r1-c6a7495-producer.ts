@@ -7,6 +7,10 @@ export const LEGACY_C6A7495_COMMIT = 'c6a7495b24daa9fc3313b0e49abcfca275d15239';
 export const LEGACY_C6A7495_MIGRATION_COUNT = 52;
 export const LEGACY_C6A7495_LATEST_MIGRATION = '20261221010000_t19_restore_drill_evidence';
 export const EXCLUDED_LATER_MIGRATION = '20261222000000_t19_restore_stage_metrics';
+export const EXCLUDED_LATER_MIGRATIONS: readonly string[] = Object.freeze([
+  EXCLUDED_LATER_MIGRATION,
+  '20261227000000_add_passkey',
+]);
 
 export const LEGACY_C6A7495_PINS = Object.freeze({
   'ops/scripts/run-backup.mjs': '6aca867c6aef18afb10a29692adb754e37116bdd',
@@ -186,7 +190,7 @@ export function verifyLegacyC6a7495Provenance(opts?: {
     verifiedObjectIds[canonicalPath] = actualBlob;
   }
 
-  const excluded = new Set([EXCLUDED_LATER_MIGRATION]);
+  const excluded = new Set(EXCLUDED_LATER_MIGRATIONS);
   const actualTree = computeGitTreeSha1(migrationsSourceDir, excluded);
   const expectedTree = LEGACY_C6A7495_PINS['prisma/migrations'];
   if (actualTree !== expectedTree) {
@@ -254,7 +258,7 @@ export function materializeLegacyC6a7495Producer(opts?: {
   fs.copyFileSync(path.join(fixtureDir, 'backup-lib.mjs'), backupLibPath);
   fs.copyFileSync(path.join(fixtureDir, 'schema.prisma'), schemaPath);
 
-  copyDirRecursiveNoSymlink(migrationsSourceDir, migrationsDir, new Set([EXCLUDED_LATER_MIGRATION]));
+  copyDirRecursiveNoSymlink(migrationsSourceDir, migrationsDir, new Set(EXCLUDED_LATER_MIGRATIONS));
 
   // Re-verify the materialized tree matches the pinned c6a7495 Git object ID byte-for-byte.
   const materializedTree = computeGitTreeSha1(migrationsDir);
