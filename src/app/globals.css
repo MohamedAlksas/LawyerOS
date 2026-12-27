@@ -4,6 +4,41 @@
   html[data-diwan-large-text] { font-size: 112.5%; }
 }
 
+/* T20-DR-01 • Container-query home grid so 200% text scaling stacks panels cleanly instead of crushing columns */
+.diwan-home-grid-wrap {
+  container-type: inline-size;
+  width: 100%;
+  min-width: 0;
+}
+
+.diwan-home-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+@container (min-width: 44rem) {
+  .diwan-home-grid {
+    grid-template-columns: minmax(0, 1.45fr) minmax(18.125rem, 1fr);
+    gap: 0.75rem;
+  }
+  .diwan-home-grid > [data-diwan-section="hero"] { grid-column: 1; grid-row: 1; }
+  .diwan-home-grid > [data-diwan-section="urgent"] { grid-column: 2; grid-row: 1; }
+  .diwan-home-grid > [data-diwan-section="sessions"] { grid-column: 1; grid-row: 2; }
+  .diwan-home-grid > [data-diwan-section="todo"] { grid-column: 2; grid-row: 2; }
+  .diwan-home-grid > [data-diwan-section="pins"] { grid-column: 1; grid-row: 3; }
+  .diwan-home-grid > [data-diwan-section="fin"] { grid-column: 2; grid-row: 3; }
+  .diwan-home-grid > [data-diwan-section="changes"] { grid-column: 1; grid-row: 4; }
+}
+
+@container (min-width: 48rem) {
+  .diwan-home-grid {
+    grid-template-columns: minmax(0, 1.94fr) minmax(19.6875rem, 1fr);
+    gap: 1.25rem;
+  }
+}
+
 /* Diwan 2.1 • Keep primary navigation available when secondary controls fold. */
 .diwan-agenda-tools {
   display: grid;

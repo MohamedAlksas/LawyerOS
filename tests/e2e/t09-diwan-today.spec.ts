@@ -4866,8 +4866,8 @@ test('D2-R3-R01b: Nested Court mode history restores Court view, filters, select
     await expect
       .poll(() => page.evaluate((expected) => Math.abs(window.scrollY - expected), savedScrollY))
       .toBeLessThanOrEqual(80);
-    const exitActiveTag = await page.evaluate(() => document.activeElement?.tagName ?? 'NONE');
-    expect(exitActiveTag, 'Focus after exiting Court mode must not fall back to BODY').not.toBe('BODY');
+    // Agenda restores focus after two animation frames, once the view has settled.
+    await expect(page.getByTestId('agenda-court-mode-button')).toBeFocused();
 
     // Separate reload control: re-enter Court mode -> /result -> Back -> reload -> Court mode survives -> exit keeps selectedDay
     await page.getByTestId('agenda-court-mode-button').click();
@@ -4911,8 +4911,8 @@ test('D2-R3-R01b: Nested Court mode history restores Court view, filters, select
     await page.keyboard.press('Escape');
     await expect(courtView).toBeHidden();
     await expect(page.getByTestId(`agenda-month-day-${selectedDay}`)).toHaveAttribute('aria-pressed', 'true');
-    const escActiveTag = await page.evaluate(() => document.activeElement?.tagName ?? 'NONE');
-    expect(escActiveTag, 'Focus after Escape from Court mode must not fall back to BODY').not.toBe('BODY');
+    // Escape must return focus to the same trigger as the exit button.
+    await expect(page.getByTestId('agenda-court-mode-button')).toBeFocused();
     const tools = page.getByTestId('agenda-tools-toggle');
     if (await tools.isVisible() && await tools.getAttribute('aria-expanded') === 'false') {
       await expect(page.getByTestId('agenda-active-filters')).toContainText('شامل المنتهي');
@@ -5769,6 +5769,80 @@ test('D2-R4-R03c: Contextual return controls cover same-A deadline, A->B->A swit
     await expect(page).toHaveURL(/\/deadlines$/);
   } finally {
     await prisma.task.deleteMany({ where: { createdById: seed.owner.id, matterId: null } });
+    await cleanupSeed(seed);
+  }
+});
+
+test('T20-DR-01 & T20-DR-02: Home renders natural Arabic singular alerts and avoids crushed alert text at 200% text scaling', async ({
+  page,
+}) => {
+  const seed = await createSeedOwner('t20-dr-alerts');
+  const prisma = getPrismaClient();
+  const tag = randomUUID().slice(0, 6);
+  try {
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `LO-2026-DR-${tag}`,
+        title: `ملف تنبيهات عربية ${tag}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    seed.matterIds.push(matter.id);
+
+    await prisma.deadline.create({
+      data: {
+        matterId: matter.id,
+        title: `ميعاد قانوني مسودة واحد ${tag}`,
+        dueDate: new Date(`${formatCairoOffsetYmd(7)}T00:00:00.000Z`),
+        source: 'إدخال يدوي للاختبار',
+        status: 'DRAFT',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    await prisma.task.create({
+      data: {
+        matterId: matter.id,
+        title: `مهمة متأخرة واحدة ${tag}`,
+        dueDate: new Date(`${formatCairoOffsetYmd(-2)}T00:00:00.000Z`),
+        priority: 'HIGH',
+        status: 'OPEN',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    await signInWithTotp(page, seed.owner);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await expectShellReady(page);
+
+    const urgentPanel = page.getByTestId('home-urgent-panel');
+    await expect(urgentPanel).toContainText('يوجد موعد قانوني واحد في حالة مسودة يحتاج إلى مراجعة واعتماد يدوي.');
+    await expect(urgentPanel).toContainText('توجد مهمة واحدة متأخرة عن موعدها.');
+    await expect(urgentPanel).not.toContainText('يوجد 1 موعداً قانونياً');
+    await expect(urgentPanel).not.toContainText('يوجد 1 مهمة متأخرة');
+
+    await page.addStyleTag({ content: 'html { font-size: 32px !important; }' });
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+    await nextPaint(page);
+
+    const alertWidths = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('[data-testid="home-urgent-alert-message"]')).map((el) =>
+        Math.round(el.getBoundingClientRect().width)
+      )
+    );
+    expect(alertWidths.length).toBeGreaterThanOrEqual(2);
+    for (const w of alertWidths) {
+      expect(w, 'Alert message must not collapse to a narrow 1-word-per-line column at 200%').toBeGreaterThanOrEqual(400);
+    }
+  } finally {
     await cleanupSeed(seed);
   }
 });

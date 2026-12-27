@@ -18,3 +18,4 @@ ops/docker/*.sh text eol=lf
 *.pdf binary
 tests/fixtures/t19-r1-c6a7495/** text eol=lf
 prisma/migrations/**/*.sql text eol=lf
+prisma/migrations/migration_lock.toml text eol=lf

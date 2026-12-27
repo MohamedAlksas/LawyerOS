@@ -258,9 +258,9 @@ export function AppHeader({
     <header
       role="banner"
       data-testid="app-header"
-      className="relative z-20 bg-white text-[#162E2A] border-b border-[#DFE6DF] max-[739px]:bg-[#102F2B] max-[739px]:text-white max-[739px]:border-white/10 px-4 min-[1031px]:px-[clamp(20px,2.55vw,46px)] max-[739px]:px-3 max-[360px]:px-2 py-2.5 flex flex-wrap items-center justify-between gap-2 min-[740px]:flex-nowrap min-[740px]:gap-4 min-h-[65px] max-[739px]:min-h-[62px] min-[1031px]:min-h-[75px] w-full max-w-full min-w-0 overflow-visible"
+      className="relative z-20 bg-white text-[#162E2A] border-b border-[#DFE6DF] max-[739px]:bg-[#102F2B] max-[739px]:text-white max-[739px]:border-white/10 px-4 min-[1031px]:px-[clamp(20px,2.55vw,46px)] max-[739px]:px-3 max-[360px]:px-2 py-2.5 flex flex-wrap items-center justify-between gap-2 min-[740px]:gap-3 min-h-[65px] max-[739px]:min-h-[62px] min-[1031px]:min-h-[75px] w-full max-w-full min-w-0 overflow-visible"
     >
-      <div className="flex flex-wrap min-[740px]:flex-nowrap items-center gap-1.5 min-[740px]:gap-3 min-w-0 max-w-full flex-1">
+      <div className="flex flex-wrap min-[740px]:flex-nowrap items-center gap-1.5 min-[740px]:gap-3 min-w-0 min-[740px]:min-w-[min(100%,18rem)] max-w-full flex-1">
         <button
           ref={drawerTriggerRef}
           type="button"
@@ -296,11 +296,11 @@ export function AppHeader({
             aria-haspopup="dialog"
             aria-expanded={isCommandPaletteOpen}
             onClick={onOpenCommandPalette}
-            className="inline-flex items-center justify-start gap-2.5 min-h-[44px] min-w-[44px] max-w-full min-[740px]:flex-1 min-[1031px]:flex-none min-[1031px]:w-[min(48%,445px)] min-[740px]:px-3.5 py-1.5 rounded-[10px] bg-[#F5F6F2] border border-[#E6EAE5] text-[#586E68] hover:bg-[#EAF1EB] hover:text-[#15594B] max-[739px]:ms-auto max-[739px]:w-[44px] max-[739px]:px-0 max-[739px]:justify-center max-[739px]:bg-transparent max-[739px]:border-0 max-[739px]:text-white max-[739px]:hover:bg-white/10 text-[0.88rem] font-normal diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus-visible:ring-2 focus-visible:ring-[#15594B] max-[739px]:focus-visible:outline-[#FFDB91]"
+            className="inline-flex items-center justify-start gap-2.5 min-h-[44px] min-w-[44px] max-w-full min-[740px]:flex-1 min-[1031px]:max-w-[28rem] min-[740px]:px-3.5 py-1.5 rounded-[10px] bg-[#F5F6F2] border border-[#E6EAE5] text-[#586E68] hover:bg-[#EAF1EB] hover:text-[#15594B] max-[739px]:ms-auto max-[739px]:w-[44px] max-[739px]:px-0 max-[739px]:justify-center max-[739px]:bg-transparent max-[739px]:border-0 max-[739px]:text-white max-[739px]:hover:bg-white/10 text-[0.88rem] font-normal diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus-visible:ring-2 focus-visible:ring-[#15594B] max-[739px]:focus-visible:outline-[#FFDB91]"
           >
             <IconSearch className="w-[19px] h-[19px] max-[739px]:w-[21px] max-[739px]:h-[21px] shrink-0" />
             <span className="hidden min-[740px]:flex flex-1 items-center justify-between gap-2 min-w-0">
-              <span className="truncate">ابحث باسم الموكل أو رقم القضية...</span>
+              <span data-testid="command-palette-prompt" className="truncate">ابحث باسم الموكل أو رقم القضية...</span>
               <kbd
                 dir="ltr"
                 className="hidden min-[1031px]:inline-block px-1.5 py-0.5 text-[0.76rem] font-medium rounded-[5px] bg-white border border-[#DFE6DF] text-[#586E68] shrink-0"

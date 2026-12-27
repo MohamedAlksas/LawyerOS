@@ -217,7 +217,7 @@ describe('diwan-today-helpers', () => {
               kind: 'DRAFT_DEADLINES',
               severity: 'warning',
               count: 2,
-              message: 'يوجد 2 موعداً قانونياً في حالة مسودة.',
+              message: 'يوجد موعدان قانونيان في حالة مسودة يحتاجان إلى مراجعة واعتماد يدوي.',
               href: '/deadlines',
             },
           ],
