@@ -3,7 +3,7 @@ import path from 'node:path';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '@prisma/client';
 import { Pool } from 'pg';
-import { getCairoTodayDateString } from '@/lib/cairo-date';
+import { formatUtcDateToIsoDate, getCairoTodayDateString } from '@/lib/cairo-date';
 import type { Actor } from '@/modules/identity/types';
 import {
   getOfficeSettings,
@@ -54,11 +54,13 @@ import {
   type T20PilotMode,
 } from './env-guard';
 import {
+  assertValidCairoReferenceDate,
   buildT20DatasetPlan,
   T20_DATASET_VERSION,
   T20_EXPECTED_FINANCE_M1,
   T20_EXPECTED_FINANCE_M2,
   T20_PILOT_OWNER_EMAIL,
+  type T20DatasetScope,
 } from './dataset-spec';
 import {
   buildSynthetic20PagePdfPure,
@@ -71,10 +73,34 @@ import {
   writeLocalFixtureBundle,
 } from './synthetic-files';
 
+export class T20SeedDateConflictError extends Error {
+  readonly code = 'UNSAFE_DATE_REUSE';
+  constructor(message: string) {
+    super(`[T20-SEED:UNSAFE_DATE_REUSE] ${message}`);
+    this.name = 'T20SeedDateConflictError';
+  }
+}
+
+export class T20SeedDateMismatchError extends Error {
+  readonly code = 'DATE_VERIFICATION_MISMATCH';
+  constructor(message: string) {
+    super(`[T20-SEED:DATE_VERIFICATION_MISMATCH] ${message}`);
+    this.name = 'T20SeedDateMismatchError';
+  }
+}
+
+export interface VerifiedPersistedDates {
+  allMatched: boolean;
+  hearings: Record<string, { expectedDate: string; actualDate: string | null; expectedTime: string | null; actualTime: string | null; status: string }>;
+  tasks: Record<string, { expectedDate: string; actualDate: string | null; expectedStatus: string; actualStatus: string }>;
+  deadlines: Record<string, { expectedDate: string; actualDate: string | null; expectedStatus: string; actualStatus: string }>;
+}
+
 export interface SeedT20Options {
   expectedMode: T20PilotMode;
   actor: Actor;
   referenceDateCairo?: string;
+  datasetScope?: T20DatasetScope;
   prismaOverride?: PrismaClient;
   documentsStorageRoot?: string;
   fixturesOutputDir?: string;
@@ -86,6 +112,7 @@ export interface SeedT20Options {
 
 export interface SeedT20Manifest {
   datasetVersion: string;
+  datasetScope: T20DatasetScope;
   mode: T20PilotMode;
   referenceDateCairo: string;
   seededAtIso: string;
@@ -144,6 +171,7 @@ export interface SeedT20Manifest {
     remainingAdvancePiastres: string;
     matchesExpectedOracle: boolean;
   };
+  verifiedDates: VerifiedPersistedDates;
   localFixtures?: Record<string, { fileName: string; path: string; bytes: number }>;
 }
 
@@ -165,8 +193,11 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
     repoRoot: options.repoRoot,
   });
 
-  const referenceDateCairo = options.referenceDateCairo ?? getCairoTodayDateString();
-  const plan = buildT20DatasetPlan(referenceDateCairo);
+  const datasetScope: T20DatasetScope = options.datasetScope ?? 'SINGLE_DATE';
+  const referenceDateCairo = assertValidCairoReferenceDate(
+    options.referenceDateCairo ?? getCairoTodayDateString()
+  );
+  const plan = buildT20DatasetPlan(referenceDateCairo, { datasetScope });
   const actor = options.actor;
 
   const ownsPrisma = !options.prismaOverride;
@@ -420,13 +451,23 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
       }
     }
 
-    // 6. Hearings (preserving unknown hearingTime === null!)
+    // 6. Hearings (preserving unknown hearingTime === null & refusing mismatched dates!)
     const hearingIds: Record<string, string> = {};
     for (const h of plan.hearings) {
       const procId = proceedingIds[h.proceedingKey];
       const existingList = await listHearingsForProceeding(actor, procId);
       const existingH = existingList.find((item) => item.purpose === h.purpose);
       if (existingH) {
+        if (existingH.hearingDate !== h.hearingDate) {
+          throw new T20SeedDateConflictError(
+            `Existing hearing ${h.key} ("${h.purpose}") is persisted on ${existingH.hearingDate}, not requested ${h.hearingDate}. Refusing to reuse or overwrite existing records. Use a fresh isolated date-specific database (preferred) or pass --dataset-scope=date.`
+          );
+        }
+        if ((existingH.hearingTime ?? null) !== h.hearingTime) {
+          throw new T20SeedDateMismatchError(
+            `Existing hearing ${h.key} has hearingTime=${existingH.hearingTime ?? 'null'}, expected ${h.hearingTime ?? 'null'}.`
+          );
+        }
         hearingIds[h.key] = existingH.id;
         reusedCount += 1;
       } else {
@@ -461,7 +502,7 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
       }
     }
 
-    // 7. Tasks (urgent, normal, overdue, completed, follow-up)
+    // 7. Tasks (urgent, normal, overdue, completed, follow-up — refusing mismatched dates!)
     const taskIds: Record<string, string> = {};
     for (const t of plan.tasks) {
       const existingTask = await prisma.task.findFirst({
@@ -469,9 +510,15 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
           matterId: matterIds[t.matterKey],
           title: t.title,
         },
-        select: { id: true },
+        select: { id: true, dueDate: true, status: true },
       });
       if (existingTask) {
+        const persistedDueDate = formatUtcDateToIsoDate(existingTask.dueDate);
+        if (persistedDueDate !== t.dueDate) {
+          throw new T20SeedDateConflictError(
+            `Existing task ${t.key} ("${t.title}") has dueDate=${persistedDueDate ?? 'null'}, not requested ${t.dueDate}. Refusing to reuse or move existing task. Use a fresh isolated database or pass --dataset-scope=date.`
+          );
+        }
         taskIds[t.key] = existingTask.id;
         reusedCount += 1;
       } else {
@@ -499,7 +546,7 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
       }
     }
 
-    // 8. Legal Deadlines (DL1 stays DRAFT; DL2 manually confirmed via confirmDeadline)
+    // 8. Legal Deadlines (DL1 stays DRAFT; DL2 manually confirmed — refusing mismatched dates!)
     const deadlineIds: Record<string, string> = {};
     for (const dl of plan.deadlines) {
       const existingDl = await prisma.deadline.findFirst({
@@ -507,9 +554,15 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
           matterId: matterIds[dl.matterKey],
           title: dl.actionDescription,
         },
-        select: { id: true },
+        select: { id: true, dueDate: true, status: true },
       });
       if (existingDl) {
+        const persistedDueDate = formatUtcDateToIsoDate(existingDl.dueDate);
+        if (persistedDueDate !== dl.dueDate) {
+          throw new T20SeedDateConflictError(
+            `Existing deadline ${dl.key} ("${dl.actionDescription}") has dueDate=${persistedDueDate ?? 'null'}, not requested ${dl.dueDate}. Refusing to reuse or move existing deadline. Use a fresh isolated database or pass --dataset-scope=date.`
+          );
+        }
         deadlineIds[dl.key] = existingDl.id;
         reusedCount += 1;
       } else {
@@ -717,7 +770,7 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
     const p1PartyId = partyIds['P1'];
 
     // M1 Fee Agreement (10,000.00 EGP = 1,000,000 piastres)
-    const m1AgreementDesc = 'اتفاق أتعاب تجريبي — ملف مطالبة التوريدات M1 (T20)';
+    const m1AgreementDesc = plan.financeReferences.m1AgreementDesc;
     let m1Agreement = await prisma.feeAgreement.findFirst({
       where: { matterId: matterIds['M1'], description: m1AgreementDesc },
       include: { charges: true },
@@ -761,7 +814,7 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
     }
 
     // M1 Partial Fee Payment (4,000.00 EGP = 400,000 piastres)
-    const m1PayRef = 'T20-M1-FEE-PAY-01';
+    const m1PayRef = plan.financeReferences.m1PayRef;
     let m1PayTx = await prisma.moneyTransaction.findFirst({
       where: { reference: m1PayRef, kind: 'FEE_PAYMENT' },
       select: { id: true },
@@ -796,7 +849,7 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
     }
 
     // M1 Reimbursable Office Expense (750.00 EGP = 75,000 piastres)
-    const m1ExpRef = 'T20-M1-EXP-REIMB-01';
+    const m1ExpRef = plan.financeReferences.m1ExpRef;
     let m1ExpTx = await prisma.moneyTransaction.findFirst({
       where: { reference: m1ExpRef, kind: 'REIMBURSABLE_EXPENSE' },
       select: { id: true },
@@ -828,7 +881,7 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
     }
 
     // M1 Client Advance Received (2,000.00 EGP = 200,000 piastres)
-    const m1AdvRef = 'T20-M1-ADV-REC-01';
+    const m1AdvRef = plan.financeReferences.m1AdvRef;
     let m1AdvTx = await prisma.moneyTransaction.findFirst({
       where: { reference: m1AdvRef, kind: 'ADVANCE_RECEIPT' },
       select: { id: true },
@@ -857,7 +910,7 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
     }
 
     // M1 Spend from Client Advance (500.00 EGP = 50,000 piastres)
-    const m1AdvSpendRef = 'T20-M1-ADV-SPEND-01';
+    const m1AdvSpendRef = plan.financeReferences.m1AdvSpendRef;
     let m1AdvSpendTx = await prisma.moneyTransaction.findFirst({
       where: { reference: m1AdvSpendRef, kind: 'ADVANCE_SPEND' },
       select: { id: true },
@@ -887,7 +940,7 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
     }
 
     // M2 Fee Agreement (5,000.00 EGP) + Fee Payment (1,000.00 EGP) earmarked for reversal drill
-    const m2AgreementDesc = 'اتفاق أتعاب تجريبي — ملف فسخ الإيجار M2 (مخصص لتمرين العكس)';
+    const m2AgreementDesc = plan.financeReferences.m2AgreementDesc;
     let m2Agreement = await prisma.feeAgreement.findFirst({
       where: { matterId: matterIds['M2'], description: m2AgreementDesc },
       include: { charges: true },
@@ -930,7 +983,7 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
       throw new Error('Expected approved M2 fee agreement to have a posted fee charge.');
     }
 
-    const m2PayRef = 'T20-M2-FEE-REV-DRILL';
+    const m2PayRef = plan.financeReferences.m2PayRef;
     let m2PayTx = await prisma.moneyTransaction.findFirst({
       where: { reference: m2PayRef, kind: 'FEE_PAYMENT' },
       select: { id: true },
@@ -985,8 +1038,83 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
       where: { documentId: { in: Object.values(documentIds) } },
     });
 
+    // Read back actual persisted dates for ALL hearings, tasks, and deadlines and compare with plan.
+    const verifiedDates: VerifiedPersistedDates = {
+      allMatched: true,
+      hearings: {},
+      tasks: {},
+      deadlines: {},
+    };
+    const dateMismatches: string[] = [];
+
+    for (const h of plan.hearings) {
+      const row = await prisma.hearing.findUniqueOrThrow({
+        where: { id: hearingIds[h.key] },
+        select: { hearingDate: true, hearingTime: true, status: true },
+      });
+      const actualDate = formatUtcDateToIsoDate(row.hearingDate);
+      const actualTime = row.hearingTime ?? null;
+      verifiedDates.hearings[h.key] = {
+        expectedDate: h.hearingDate,
+        actualDate,
+        expectedTime: h.hearingTime,
+        actualTime,
+        status: row.status,
+      };
+      if (actualDate !== h.hearingDate || actualTime !== h.hearingTime) {
+        verifiedDates.allMatched = false;
+        dateMismatches.push(
+          `Hearing ${h.key}: expected (${h.hearingDate}, ${h.hearingTime ?? 'null'}) got (${actualDate ?? 'null'}, ${actualTime ?? 'null'})`
+        );
+      }
+    }
+
+    for (const t of plan.tasks) {
+      const row = await prisma.task.findUniqueOrThrow({
+        where: { id: taskIds[t.key] },
+        select: { dueDate: true, status: true },
+      });
+      const actualDate = formatUtcDateToIsoDate(row.dueDate);
+      verifiedDates.tasks[t.key] = {
+        expectedDate: t.dueDate,
+        actualDate,
+        expectedStatus: t.initialStatus,
+        actualStatus: row.status,
+      };
+      if (actualDate !== t.dueDate) {
+        verifiedDates.allMatched = false;
+        dateMismatches.push(`Task ${t.key}: expected ${t.dueDate} got ${actualDate ?? 'null'}`);
+      }
+    }
+
+    for (const dl of plan.deadlines) {
+      const row = await prisma.deadline.findUniqueOrThrow({
+        where: { id: deadlineIds[dl.key] },
+        select: { dueDate: true, status: true },
+      });
+      const actualDate = formatUtcDateToIsoDate(row.dueDate);
+      const expectedStatus = dl.confirmInSetup ? 'CONFIRMED' : 'DRAFT';
+      verifiedDates.deadlines[dl.key] = {
+        expectedDate: dl.dueDate,
+        actualDate,
+        expectedStatus,
+        actualStatus: row.status,
+      };
+      if (actualDate !== dl.dueDate) {
+        verifiedDates.allMatched = false;
+        dateMismatches.push(`Deadline ${dl.key}: expected ${dl.dueDate} got ${actualDate ?? 'null'}`);
+      }
+    }
+
+    if (dateMismatches.length > 0) {
+      throw new T20SeedDateMismatchError(
+        `Persisted date readback failed: ${dateMismatches.join('; ')}`
+      );
+    }
+
     const manifest: SeedT20Manifest = {
       datasetVersion: T20_DATASET_VERSION,
+      datasetScope,
       mode: options.expectedMode,
       referenceDateCairo,
       seededAtIso: new Date().toISOString(),
@@ -1045,6 +1173,7 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
         remainingAdvancePiastres: observedAdvance.toString(),
         matchesExpectedOracle,
       },
+      verifiedDates,
       localFixtures,
     };
 
@@ -1078,6 +1207,16 @@ async function runCli() {
     fixturesIdx >= 0 ? args[fixturesIdx + 1] : 'D:\\LawOffice-T20-Runtime\\fixtures';
   const refDateIdx = args.indexOf('--reference-date');
   const refDate = refDateIdx >= 0 ? args[refDateIdx + 1] : undefined;
+  const scopeIdx = args.indexOf('--dataset-scope');
+  const scopeRaw = scopeIdx >= 0 ? args[scopeIdx + 1]?.trim().toLowerCase() : 'single';
+  let datasetScope: T20DatasetScope = 'SINGLE_DATE';
+  if (scopeRaw === 'date' || scopeRaw === 'date-isolated' || scopeRaw === 'date_isolated') {
+    datasetScope = 'DATE_ISOLATED';
+  } else if (scopeRaw && scopeRaw !== 'single' && scopeRaw !== 'single_date') {
+    throw new Error(
+      `Invalid --dataset-scope value "${scopeRaw}". Expected "single" or "date".`
+    );
+  }
   const useChromium = args.includes('--chromium-pdfs');
 
   if (envFile) {
@@ -1117,6 +1256,7 @@ async function runCli() {
       expectedMode,
       actor,
       referenceDateCairo: refDate,
+      datasetScope,
       prismaOverride: prisma,
       documentsStorageRoot: process.env.DOCUMENTS_STORAGE_ROOT,
       fixturesOutputDir: fixturesDir,
@@ -1131,12 +1271,14 @@ async function runCli() {
         {
           ok: true,
           datasetVersion: manifest.datasetVersion,
+          datasetScope: manifest.datasetScope,
           mode: manifest.mode,
           referenceDateCairo: manifest.referenceDateCairo,
           databaseName: manifest.databaseName,
           databasePort: manifest.databasePort,
           counts: manifest.counts,
           observedFinanceM1: manifest.observedFinanceM1,
+          verifiedDatesAllMatched: manifest.verifiedDates.allMatched,
           manifestPath,
         },
         null,

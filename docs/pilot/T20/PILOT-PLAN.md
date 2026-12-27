@@ -43,7 +43,7 @@ Validate that the project owner's father (an Egyptian solo lawyer accustomed to 
 2. Owner confirms lawyer availability and target pilot start date.
 3. Owner approves exact test devices (desktop, tablet, and/or mobile) and printer.
 4. Owner confirms access method for two-device scenarios (loopback-only stays single-machine until owner approves a private network/HTTPS path).
-5. Owner completes authenticator (TOTP) enrollment for `pilot.t20@diwan.test` using the private local access file.
+5. Owner completes authenticator (TOTP) enrollment for `pilot.t20@diwan.test` using the private local access file and prepares date-correct synthetic fixtures for the chosen start date (`ENVIRONMENT-RUNBOOK.md` Section 6 — fresh isolated instance preferred).
 6. Printed Arabic materials are ready on the lawyer's desk.
 
 ## 7. Exit Criteria (For Later Phase B Assessment — Not Achieved in Phase A)

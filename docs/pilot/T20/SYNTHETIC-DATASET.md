@@ -4,7 +4,7 @@
 - **Source Specification:** [`scripts/pilot/t20/dataset-spec.ts`](../../../scripts/pilot/t20/dataset-spec.ts)
 - **Seeder:** [`scripts/pilot/t20/seed-pilot.ts`](../../../scripts/pilot/t20/seed-pilot.ts)
 - **Synthetic Data Guarantee:** 100% fictional names, organizations, phone numbers (`01000000001`–`01000000010`), reserved email domain (`@diwan.test`), zero real national IDs, zero real client documents.
-- **Date Anchoring:** All hearing, task, and deadline dates are anchored relative to the `Africa/Cairo` calendar date (`referenceDateCairo`) supplied at seeding time. Rerunning the seeder on the same date reuses existing records without duplicates. Rerunning after the calendar date changes never rewrites previously created or observed records.
+- **Date Anchoring:** All hearing, task, and deadline dates are anchored relative to the strictly validated `Africa/Cairo` calendar date (`referenceDateCairo`, `YYYY-MM-DD`). Invalid calendar dates are rejected fail-closed before any database write. Rerunning the seeder on the **same date** reuses existing records (`createdInThisRun: 0`) and verifies every persisted date/time against the manifest (`verifiedDates.allMatched: true`). Attempting a **different date** in default `--dataset-scope single` mode against an existing dataset fails closed with `UNSAFE_DATE_REUSE`. To prepare a later pilot start date, prefer a fresh date-specific database/instance, or pass `--reference-date YYYY-MM-DD --dataset-scope date` so new records and financial references are isolated (`[YYYY-MM-DD]`, `T20-YYYYMMDD-*`) without moving, rewriting, or double-counting earlier dates or lawyer-created records.
 
 ## 1. Office Settings & Reference Data
 

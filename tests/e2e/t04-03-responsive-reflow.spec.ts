@@ -168,3 +168,69 @@ test('tablet drawer open at 768px closes on resize to 1440px and removes inert f
   await expect(drawer).toBeHidden();
   expect(await shellContent.evaluate((el) => el.hasAttribute('inert'))).toBe(false);
 });
+
+test('T20-DR-01: search prompt stays unclipped, urgent panel stacks cleanly, and header controls do not overlap at 200% text scaling @matrix', async ({
+  t04Page: page,
+}) => {
+  for (const vp of [
+    { width: 1440, height: 900, minUrgentWidth: 600 },
+    { width: 768, height: 1024, minUrgentWidth: 600 },
+  ]) {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await page.goto(T04_ROUTES.home);
+    await expectShellReady(page);
+    await page.addStyleTag({ content: 'html { font-size: 32px !important; }' });
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+    await nextPaint(page);
+
+    await expectNoPageOverflow(page);
+
+    const metrics = await page.evaluate(() => {
+      const prompt = document.querySelector('[data-testid="command-palette-prompt"]');
+      const urgent = document.querySelector('[data-testid="home-urgent-panel"]');
+      const header = document.querySelector('[data-testid="app-header"]');
+      const controls = Array.from(header?.querySelectorAll('button, a') ?? []).filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      let overlapCount = 0;
+      for (let i = 0; i < controls.length; i++) {
+        const a = controls[i].getBoundingClientRect();
+        for (let j = i + 1; j < controls.length; j++) {
+          const b = controls[j].getBoundingClientRect();
+          const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+          const iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+          if (ix > 2 && iy > 2) overlapCount += 1;
+        }
+      }
+      return {
+        promptExists: Boolean(prompt),
+        promptScrollW: prompt?.scrollWidth ?? 0,
+        promptClientW: prompt?.clientWidth ?? 0,
+        urgentW: urgent ? Math.round(urgent.getBoundingClientRect().width) : 0,
+        overlapCount,
+      };
+    });
+
+    expect(metrics.promptExists, `Search prompt missing at ${vp.width}px 200%`).toBe(true);
+    expect(
+      metrics.promptScrollW,
+      `Search prompt clipped at ${vp.width}px 200% (${metrics.promptClientW}/${metrics.promptScrollW})`
+    ).toBeLessThanOrEqual(metrics.promptClientW + 1);
+    expect(metrics.urgentW, `Urgent panel crushed at ${vp.width}px 200%`).toBeGreaterThanOrEqual(vp.minUrgentWidth);
+    expect(metrics.overlapCount, `Header controls overlapped at ${vp.width}px 200%`).toBe(0);
+
+    if (vp.width === 1440) {
+      const trigger = page.getByTestId('command-palette-trigger');
+      await trigger.focus();
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('command-palette-dialog')).toBeVisible();
+      await expect(page.getByTestId('command-palette-input')).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('command-palette-dialog')).toBeHidden();
+      await expect(trigger).toBeFocused();
+    }
+  }
+});

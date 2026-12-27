@@ -1037,8 +1037,9 @@ export function DiwanHomeView({
         </div>
       )}
 
-      <div className="grid grid-cols-1 min-[740px]:grid-cols-[minmax(0,1.45fr)_minmax(290px,1fr)] min-[1031px]:grid-cols-[minmax(0,1.94fr)_minmax(315px,1fr)] gap-[14px] min-[740px]:gap-3 min-[1031px]:gap-5 items-stretch print:hidden">
-          <section data-diwan-section="hero" className="diwan-hero flex items-center min-w-0 min-[740px]:col-start-1 min-[740px]:row-start-1" aria-label="الجلسة القادمة">
+      <div className="diwan-home-grid-wrap print:hidden">
+        <div className="diwan-home-grid">
+          <section data-diwan-section="hero" className="diwan-hero flex items-center min-w-0" aria-label="الجلسة القادمة">
             <CourtElevationArt className="diwan-hero-arch absolute bottom-[-10px] end-0 w-[46%] max-[1030px]:w-[52%] max-[739px]:w-[62%] h-auto text-[#E4C789] opacity-[0.44] max-[1030px]:opacity-[0.23] -z-10" />
             <div className="relative z-10 w-full p-[23px_27px] max-[1030px]:p-5 max-[739px]:p-[19px] max-[360px]:p-[15px]">
               {featuredHearing ? (
@@ -1190,7 +1191,7 @@ export function DiwanHomeView({
           <section
             data-diwan-section="urgent"
             data-testid="home-urgent-panel"
-            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-2 min-[740px]:row-start-1"
+            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0"
           >
             <div className="min-h-[56px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
               <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A] flex items-center gap-2.5">
@@ -1217,11 +1218,11 @@ export function DiwanHomeView({
                     href="/agenda"
                     className="flex items-center gap-3 py-3 min-h-[70px] hover:bg-[#F5F9F6] -mx-2 px-2 rounded-[8px]"
                   >
-                    <span className="w-10 h-10 rounded-[12px] bg-[#FCECE8] text-[#A83828] inline-grid place-items-center shrink-0">
-                      <IconWarning className="w-5 h-5" />
+                    <span className="w-[40px] h-[40px] rounded-[12px] bg-[#FCECE8] text-[#A83828] inline-grid place-items-center shrink-0">
+                      <IconWarning className="w-[20px] h-[20px]" />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="font-semibold text-[0.9rem] text-[#162E2A] leading-snug">
+                      <div data-testid="home-urgent-alert-message" className="font-semibold text-[0.9rem] text-[#162E2A] leading-snug [overflow-wrap:anywhere]">
                         تعارض جلسات أمام أكثر من محكمة
                       </div>
                       <div className="text-[0.81rem] text-[#586E68] truncate"><bdi dir="rtl">{c.message}</bdi></div>
@@ -1251,11 +1252,11 @@ export function DiwanHomeView({
                       href={item.href ?? '/today'}
                       className="flex items-center gap-3 py-3 min-h-[70px] hover:bg-[#F5F9F6] -mx-2 px-2 rounded-[8px]"
                     >
-                      <span className={`w-10 h-10 rounded-[12px] inline-grid place-items-center shrink-0 ${tone}`}>
+                      <span className={`w-[40px] h-[40px] rounded-[12px] inline-grid place-items-center shrink-0 ${tone}`}>
                         {icon}
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="font-semibold text-[0.9rem] text-[#162E2A] leading-snug">
+                        <div data-testid="home-urgent-alert-message" className="font-semibold text-[0.9rem] text-[#162E2A] leading-snug [overflow-wrap:anywhere]">
                           <bdi dir="rtl">{item.message}</bdi>
                         </div>
                         <div className="text-[0.81rem] text-[#586E68]">
@@ -1279,7 +1280,7 @@ export function DiwanHomeView({
             </div>
           </section>
 
-          <section data-diwan-section="sessions" className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-1 min-[740px]:row-start-2 diwan-secondary-arrive">
+          <section data-diwan-section="sessions" className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 diwan-secondary-arrive">
             <div className="min-h-[56px] flex items-center justify-between gap-2 flex-wrap border-b border-[#E9EDE7]">
               <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A] flex items-center gap-2.5">
                 <span>{featuredHearing ? 'باقي جلسات اليوم' : 'جلسات اليوم'}</span>
@@ -1370,7 +1371,7 @@ export function DiwanHomeView({
           <section
             data-diwan-section="todo"
             data-testid="home-tasks-panel"
-            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-3 min-w-0 min-[740px]:col-start-2 min-[740px]:row-start-2 diwan-secondary-arrive"
+            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-3 min-w-0 diwan-secondary-arrive"
           >
             <div className="min-h-[56px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
               <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A]">
@@ -1486,7 +1487,7 @@ export function DiwanHomeView({
             </div>
           </section>
 
-          <section data-diwan-section="pins" className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-1 min-[740px]:row-start-3 diwan-secondary-arrive">
+          <section data-diwan-section="pins" className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 diwan-secondary-arrive">
             <div className="min-h-[56px] flex items-center justify-between gap-2 flex-wrap border-b border-[#E9EDE7]">
               <div className="flex items-center gap-3 flex-wrap">
                 <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A]">
@@ -1704,7 +1705,7 @@ export function DiwanHomeView({
           <section
             data-diwan-section="fin"
             data-testid="home-finance-summary"
-            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-2 min-[740px]:row-start-3 diwan-secondary-arrive"
+            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 diwan-secondary-arrive"
           >
             <div className="min-h-[56px] flex items-center justify-between gap-2 flex-wrap border-b border-[#E9EDE7]">
               <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A] flex items-center gap-2">
@@ -1752,7 +1753,7 @@ export function DiwanHomeView({
             </p>
           </section>
 
-          <section data-diwan-section="changes" className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-1 min-[740px]:row-start-4 diwan-secondary-arrive">
+          <section data-diwan-section="changes" className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 diwan-secondary-arrive">
             <div className="min-h-[56px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
               <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A]">
                 آخر النشاطات
@@ -1803,6 +1804,7 @@ export function DiwanHomeView({
               </div>
             )}
           </section>
+        </div>
       </div>
 
       <div

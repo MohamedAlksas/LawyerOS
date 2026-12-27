@@ -374,7 +374,9 @@ async function renderHtmlPreviewPng(html: string, pngPath: string, landscape: bo
 }
 
 async function main() {
-  const outDir = 'D:\\LawOffice-T20-Evidence\\pdfs';
+  const args = process.argv.slice(2);
+  const outIdx = args.indexOf('--out-dir');
+  const outDir = outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1] : 'D:\\LawOffice-T20-R1-Evidence\\pdfs';
   const previewDir = path.join(outDir, 'previews');
   fs.mkdirSync(previewDir, { recursive: true });
 

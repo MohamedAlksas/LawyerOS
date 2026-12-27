@@ -40,19 +40,22 @@ The canonical submission report is located at [`docs/reviews/T20-submission.md`]
 
 ## Helper Tooling & Tests
 
-- `scripts/pilot/t20/env-guard.ts` — fail-closed target validation rejecting unexpected DBs, non-loopback hosts, and all protected preview boundaries.
+- `scripts/pilot/t20/env-guard.ts` — fail-closed target validation rejecting unexpected DBs, `TEST_DATABASE_URL` / ambient `PG*` conflicts, non-loopback hosts, and all protected preview & persistent pilot boundaries (incl. `validateDedicatedTestDatabaseTarget` / `createSafeDedicatedT20Database`).
+- `scripts/pilot/t20/pilot-lifecycle.ts` — verified start/stop/restart/status helper recording separate wrapper vs. listener PIDs, start times, readiness checks, and no-side-effect refusal guards.
+- `scripts/pilot/t20/dry-run-evaluator.ts` — strict evaluators for R1-01, R1-02, and mandatory check-inventory completeness.
 - `scripts/pilot/t20/synthetic-files.ts` — deterministic synthetic 20-page PDF, camera JPEG, long mixed-language PDF, version candidate PDF, and rejected `.exe` test payload.
-- `scripts/pilot/t20/dataset-spec.ts` — single source of truth for the synthetic dataset and independent expected financial balances.
-- `scripts/pilot/t20/seed-pilot.ts` — idempotent, non-destructive seeder invoking real LawOffice OS module interfaces.
+- `scripts/pilot/t20/dataset-spec.ts` — single source of truth for the synthetic dataset, strict Gregorian date validation, `SINGLE_DATE`/`DATE_ISOLATED` scoping, and independent expected financial balances.
+- `scripts/pilot/t20/seed-pilot.ts` — idempotent, non-destructive seeder invoking real LawOffice OS module interfaces with `UNSAFE_DATE_REUSE` protection and post-seed persisted date readback.
 - `scripts/pilot/t20/setup-pilot-account.ts` — real Better Auth + TOTP owner provisioning writing credentials only to private local storage outside Git.
-- `scripts/pilot/t20/generate-printable-pdfs.ts` — renders polished Arabic RTL printable PDFs via existing Playwright Chromium `renderHtmlToPdfBuffer`.
+- `scripts/pilot/t20/generate-printable-pdfs.ts` — renders polished Arabic RTL printable PDFs via existing Playwright Chromium `renderHtmlToPdfBuffer` (supports `--out-dir`).
 - `scripts/pilot/t20/run-technical-dry-run.ts` — technical dry-run verifier operating strictly against a disposable verification database.
-- `tests/unit/t20-pilot-tooling.test.ts` — unit tests for env guards, dataset invariants, financial oracle, and synthetic PDF/JPEG/EXE fixtures.
-- `tests/integration/t20-pilot-seed.test.ts` — real PostgreSQL integration test proving exact balances, unknown times, 20-page download, idempotency, and non-destructive preservation.
+- `tests/unit/t20-pilot-tooling.test.ts`, `tests/unit/t20-pilot-lifecycle.test.ts`, `tests/unit/arabic-alerts.test.ts` — unit tests for guards, lifecycle refusals, evaluators, date rollovers, and natural Arabic alert counts.
+- `tests/integration/t20-pilot-seed.test.ts` — real PostgreSQL integration test proving exact balances, unknown times, 20-page download, Day A/repeat A/conflict refusal/Day B/repeat B, and singular alert copy.
 
 ## Printable PDF Artifacts (Outside Git)
 
-Generated under `D:\LawOffice-T20-Evidence\pdfs\`:
+Round 0 historical copies: `D:\LawOffice-T20-Evidence\pdfs\`.
+Round 1 regenerated copies: `D:\LawOffice-T20-R1-Evidence\pdfs\`:
 - `T20-Training-Sessions-AR.pdf`
 - `T20-Observation-Log-AR.pdf`
 - `T20-Daily-Reconciliation-AR.pdf`

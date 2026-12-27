@@ -621,4 +621,145 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
     await page.getByTestId('record-result-retry-btn').press('Enter');
     await expect(page.getByTestId('save-success-banner')).toBeVisible();
   });
+
+  test('R1-02: pre-send failure produces zero DB effects and committed-but-response-lost retries safely with identical key hash @t08', async ({
+    page,
+  }) => {
+    const { createHash } = await import('node:crypto');
+    const hashKey = (k: string) => createHash('sha256').update(k, 'utf8').digest('hex');
+    const prisma = getPrismaClient();
+    await signInWithTotp(page, owner);
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `LO-2027-${runId}-R102`,
+        title: `قضية اختبار الفشل قبل الإرسال وفقد الاستجابة ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+        parties: {
+          create: { partyId: testPartyId, role: 'CLIENT', isPrimaryContact: true, createdById: owner.id, updatedById: owner.id },
+        },
+      },
+    });
+    createdMatterIds.push(matter.id);
+
+    const proceeding = await prisma.proceeding.create({
+      data: {
+        matterId: matter.id,
+        courtId: testCourtId,
+        instance: 'FIRST_INSTANCE',
+        numberText: '908',
+        yearLabel: '2027',
+        registerType: 'تجاري كلي',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+
+    const hearing = await prisma.hearing.create({
+      data: {
+        proceedingId: proceeding.id,
+        hearingDate: new Date(`${formatCairoOffsetYmd(0)}T00:00:00.000Z`),
+        hearingTime: '10:00',
+        status: 'SCHEDULED',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+
+    await page.goto(`/hearings/${hearing.id}/result`);
+
+    // 1. Pre-send failure: abort BEFORE reaching server -> zero committed effects
+    const routePattern = `**/api/scheduling/hearings/${hearing.id}/result`;
+    await page.route(routePattern, async (route) => {
+      await route.abort('failed');
+    }, { times: 1 });
+    await page.getByTestId('hearing-decision-textarea').fill('اختبار فشل قبل الإرسال');
+    await page.getByTestId('save-hearing-result-btn').click();
+    await expect(page.getByTestId('uncertainty-error-banner')).toBeVisible();
+    await expect(page.getByTestId('save-success-banner')).toHaveCount(0);
+    expect(await prisma.hearingResult.count({ where: { hearingId: hearing.id } })).toBe(0);
+    expect(await prisma.hearing.count({ where: { proceedingId: proceeding.id } })).toBe(1);
+    expect(await prisma.task.count({ where: { matterId: matter.id } })).toBe(0);
+    expect(
+      await prisma.auditEvent.count({
+        where: { entityType: 'Hearing', entityId: hearing.id, action: 'RECORD_HEARING_RESULT' },
+      })
+    ).toBe(0);
+    await page.unroute(routePattern);
+
+    // Recover cleanly for the real commit-then-abort test
+    await page.getByTestId('record-result-start-new-btn').click();
+    await expect(page.getByTestId('hearing-decision-textarea')).toBeEnabled();
+
+    // 2. Real server commit BEFORE response is withheld, then safe UI retry
+    await page.getByTestId('hearing-decision-textarea').fill('تأجيل للاطلاع والمذكرات (R1-02)');
+    await page.getByRole('radio', { name: /يوجد موعد قادم/ }).locator('..').click();
+    await page.getByTestId('next-hearing-date-input').fill(formatCairoOffsetYmd(9));
+    await page.getByTestId('add-task-button').click();
+    await page.getByTestId('task-title-0').fill('مهمة متابعة R1-02');
+
+    const keyHashes: string[] = [];
+    const payloadsWithoutKey: string[] = [];
+    let committedResultId = '';
+    let retriedResultId = '';
+
+    await page.route(routePattern, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      const body = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>;
+      keyHashes.push(hashKey(String(body.idempotencyKey ?? '')));
+      const copy: Record<string, unknown> = {};
+      for (const k of Object.keys(body).sort()) {
+        if (k !== 'idempotencyKey') copy[k] = body[k];
+      }
+      payloadsWithoutKey.push(JSON.stringify(copy));
+
+      if (keyHashes.length === 1) {
+        const res = await route.fetch();
+        expect(res.ok()).toBe(true);
+        committedResultId = ((await res.json()) as { data: { resultId: string } }).data.resultId;
+        // Verify committed in PostgreSQL BEFORE withholding response
+        expect(await prisma.hearingResult.count({ where: { hearingId: hearing.id } })).toBe(1);
+        expect(await prisma.hearing.count({ where: { proceedingId: proceeding.id } })).toBe(2);
+        expect(await prisma.task.count({ where: { matterId: matter.id } })).toBe(1);
+        expect(
+          await prisma.auditEvent.count({
+            where: { entityType: 'Hearing', entityId: hearing.id, action: 'RECORD_HEARING_RESULT' },
+          })
+        ).toBe(1);
+        await route.abort('failed');
+      } else {
+        const res = await route.fetch();
+        expect(res.ok()).toBe(true);
+        retriedResultId = ((await res.json()) as { data: { resultId: string } }).data.resultId;
+        await route.fulfill({ response: res });
+      }
+    });
+
+    await page.getByTestId('save-hearing-result-btn').click();
+    await expect(page.getByTestId('uncertainty-error-banner')).toBeVisible();
+    await expect(page.getByTestId('save-success-banner')).toHaveCount(0);
+
+    await page.getByTestId('record-result-retry-btn').click();
+    await expect(page.getByTestId('save-success-banner')).toBeVisible();
+    await page.unroute(routePattern);
+
+    expect(keyHashes).toHaveLength(2);
+    expect(keyHashes[1]).toBe(keyHashes[0]);
+    expect(payloadsWithoutKey[1]).toBe(payloadsWithoutKey[0]);
+    expect(retriedResultId).toBe(committedResultId);
+
+    // Zero duplicate business effects after retry
+    expect(await prisma.hearingResult.count({ where: { hearingId: hearing.id } })).toBe(1);
+    expect(await prisma.hearing.count({ where: { proceedingId: proceeding.id } })).toBe(2);
+    expect(await prisma.task.count({ where: { matterId: matter.id } })).toBe(1);
+    expect(
+      await prisma.auditEvent.count({
+        where: { entityType: 'Hearing', entityId: hearing.id, action: 'RECORD_HEARING_RESULT' },
+      })
+    ).toBe(1);
+  });
 });

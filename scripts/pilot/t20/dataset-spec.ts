@@ -1,24 +1,36 @@
+import { addCairoDays, validateStrictCalendarDate } from '@/lib/cairo-date';
+
 export const T20_DATASET_VERSION = 't20-phase-a-v1';
 export const T20_PILOT_OWNER_EMAIL = 'pilot.t20@diwan.test';
 export const T20_PILOT_OWNER_NAME = 'المحامي التجريبي — تجربة T20';
 export const T20_OFFICE_NAME = 'مكتب التجربة القانوني — بيانات تجريبية (T20)';
 
+export type T20DatasetScope = 'SINGLE_DATE' | 'DATE_ISOLATED';
+
+export class T20InvalidReferenceDateError extends Error {
+  readonly code = 'INVALID_REFERENCE_DATE';
+  constructor(value: string) {
+    super(
+      `[T20-DATE:INVALID_REFERENCE_DATE] Invalid Africa/Cairo reference date "${value}". Expected a real Gregorian YYYY-MM-DD calendar date.`
+    );
+    this.name = 'T20InvalidReferenceDateError';
+  }
+}
+
+export function assertValidCairoReferenceDate(isoDate: string): string {
+  const trimmed = typeof isoDate === 'string' ? isoDate.trim() : '';
+  if (!validateStrictCalendarDate(trimmed)) {
+    throw new T20InvalidReferenceDateError(String(isoDate));
+  }
+  return trimmed;
+}
+
 /**
- * Adds whole calendar days to a YYYY-MM-DD date string without timezone shifts.
+ * Adds whole calendar days to a strictly validated YYYY-MM-DD date string without timezone shifts.
  */
 export function addCalendarDays(isoDate: string, days: number): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
-  if (!match) {
-    throw new Error(`Invalid ISO calendar date: "${isoDate}"`);
-  }
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const dt = new Date(Date.UTC(year, month - 1, day + days));
-  const y = dt.getUTCFullYear();
-  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(dt.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  const valid = assertValidCairoReferenceDate(isoDate);
+  return addCairoDays(valid, days);
 }
 
 export interface T20ExpectedFinance {
@@ -80,7 +92,17 @@ export const T20_EXPECTED_FINANCE_M2: T20ExpectedFinance = Object.freeze({
 
 export interface T20DatasetPlan {
   datasetVersion: string;
+  datasetScope: T20DatasetScope;
   referenceDateCairo: string;
+  financeReferences: {
+    m1AgreementDesc: string;
+    m1PayRef: string;
+    m1ExpRef: string;
+    m1AdvRef: string;
+    m1AdvSpendRef: string;
+    m2AgreementDesc: string;
+    m2PayRef: string;
+  };
   officeName: string;
   courts: Array<{ key: 'C1' | 'C2' | 'C3'; name: string; code: string; circuitTypes: string[] }>;
   practiceAreas: Array<{ key: 'PA1' | 'PA2' | 'PA3' | 'PA4'; name: string; code: string }>;
@@ -176,10 +198,35 @@ export interface T20DatasetPlan {
   }>;
 }
 
-export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan {
+export interface BuildT20DatasetPlanOptions {
+  datasetScope?: T20DatasetScope;
+}
+
+export function buildT20DatasetPlan(
+  rawReferenceDateCairo: string,
+  options: BuildT20DatasetPlanOptions = {}
+): T20DatasetPlan {
+  const referenceDateCairo = assertValidCairoReferenceDate(rawReferenceDateCairo);
+  const datasetScope: T20DatasetScope = options.datasetScope ?? 'SINGLE_DATE';
+  const dateCompact = referenceDateCairo.replace(/-/g, '');
+  const isDateIsolated = datasetScope === 'DATE_ISOLATED';
+  const emailSuffix = isDateIsolated ? `.${dateCompact}` : '';
+  const textTag = isDateIsolated ? ` [${referenceDateCairo}]` : '';
+  const refPrefix = isDateIsolated ? `T20-${dateCompact}` : 'T20';
+
   return {
     datasetVersion: T20_DATASET_VERSION,
+    datasetScope,
     referenceDateCairo,
+    financeReferences: {
+      m1AgreementDesc: `اتفاق أتعاب تجريبي — ملف مطالبة التوريدات M1 (T20)${textTag}`,
+      m1PayRef: `${refPrefix}-M1-FEE-PAY-01`,
+      m1ExpRef: `${refPrefix}-M1-EXP-REIMB-01`,
+      m1AdvRef: `${refPrefix}-M1-ADV-REC-01`,
+      m1AdvSpendRef: `${refPrefix}-M1-ADV-SPEND-01`,
+      m2AgreementDesc: `اتفاق أتعاب تجريبي — ملف فسخ الإيجار M2 (مخصص لتمرين العكس)${textTag}`,
+      m2PayRef: `${refPrefix}-M2-FEE-REV-DRILL`,
+    },
     officeName: T20_OFFICE_NAME,
     courts: [
       {
@@ -219,7 +266,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         key: 'P1',
         kind: 'PERSON',
         name: 'أحمد محمود عبد الرحمن الشربيني',
-        email: 'p1.sherbiny@diwan.test',
+        email: `p1.sherbiny${emailSuffix}@diwan.test`,
         primaryPhone: '01000000001',
         notes: 'طرف تجريبي — موكل في ملفين مستقلين (M1 و M2) للتأكد من عدم الخلط بين الملفات.',
       },
@@ -227,7 +274,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         key: 'P2',
         kind: 'PERSON',
         name: 'أحمد محمود عبد الرحمن الشرقاوي',
-        email: 'p2.sharkawy@diwan.test',
+        email: `p2.sharkawy${emailSuffix}@diwan.test`,
         primaryPhone: '01000000002',
         notes: 'طرف تجريبي — اسم مشابه لـ P1 لاختبار دقة الاختيار — خصم في ملف M2.',
       },
@@ -235,7 +282,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         key: 'P3',
         kind: 'ORGANIZATION',
         name: 'شركة النيل للتوريدات التجريبية ش.م.م',
-        email: 'p3.nile.supplies@diwan.test',
+        email: `p3.nile.supplies${emailSuffix}@diwan.test`,
         primaryPhone: '01000000003',
         notes: 'كيان تجريبي — خصم في ملف M1.',
       },
@@ -243,7 +290,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         key: 'P4',
         kind: 'PERSON',
         name: 'سارة حسن مصطفى العطار',
-        email: 'p4.sara.attar@diwan.test',
+        email: `p4.sara.attar${emailSuffix}@diwan.test`,
         primaryPhone: '01000000004',
         notes: 'طرف تجريبي — الموكل الأول في ملف M3 (تعدد الموكلين).',
       },
@@ -251,7 +298,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         key: 'P5',
         kind: 'PERSON',
         name: 'خالد حسن مصطفى العطار',
-        email: 'p5.khaled.attar@diwan.test',
+        email: `p5.khaled.attar${emailSuffix}@diwan.test`,
         primaryPhone: '01000000005',
         notes: 'طرف تجريبي — الموكل الثاني في ملف M3 (تعدد الموكلين).',
       },
@@ -259,7 +306,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         key: 'P6',
         kind: 'ORGANIZATION',
         name: 'شركة الرواد للنقل والتخزين التجريبية',
-        email: 'p6.rowad.logistics@diwan.test',
+        email: `p6.rowad.logistics${emailSuffix}@diwan.test`,
         primaryPhone: '01000000006',
         notes: 'كيان تجريبي — خصم في ملف M3.',
       },
@@ -267,7 +314,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         key: 'P7',
         kind: 'PERSON',
         name: 'محمود فؤاد إبراهيم النجار',
-        email: 'p7.mahmoud.naggar@diwan.test',
+        email: `p7.mahmoud.naggar${emailSuffix}@diwan.test`,
         primaryPhone: '01000000007',
         notes: 'طرف تجريبي — موكل في ملف M4.',
       },
@@ -275,7 +322,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         key: 'P8',
         kind: 'ORGANIZATION',
         name: 'مجموعة الأمل للتطوير العقاري التجريبية',
-        email: 'p8.amal.dev@diwan.test',
+        email: `p8.amal.dev${emailSuffix}@diwan.test`,
         primaryPhone: '01000000008',
         notes: 'كيان تجريبي — خصم في ملف M4.',
       },
@@ -283,7 +330,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         key: 'P9',
         kind: 'PERSON',
         name: 'منى عبد العزيز سالم الجندي',
-        email: 'p9.mona.gendi@diwan.test',
+        email: `p9.mona.gendi${emailSuffix}@diwan.test`,
         primaryPhone: '01000000009',
         notes: 'طرف تجريبي — موكلة في ملف M5.',
       },
@@ -291,7 +338,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         key: 'P10',
         kind: 'PERSON',
         name: 'عادل عبد الحميد منصور',
-        email: 'p10.adel.mansour@diwan.test',
+        email: `p10.adel.mansour${emailSuffix}@diwan.test`,
         primaryPhone: '01000000010',
         notes: 'طرف تجريبي — خصم في ملف M5.',
       },
@@ -299,11 +346,11 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
     matters: [
       {
         key: 'M1',
-        title: 'مطالبة بقيمة توريدات — عقد رقم SUP-2026-410 (بيانات تجريبية)',
+        title: `مطالبة بقيمة توريدات — عقد رقم SUP-2026-410 (بيانات تجريبية)${textTag}`,
         kind: 'LITIGATION',
         practiceAreaKey: 'PA1',
         storageLocationKey: 'SL1',
-        paperFileCode: 'T20-PAPER-01',
+        paperFileCode: isDateIsolated ? `T20-${dateCompact}-PAPER-01` : 'T20-PAPER-01',
         openingDate: addCalendarDays(referenceDateCairo, -45),
         summary: 'ملف تجريبي يضم درجتي تقاضٍ (أول درجة واستئناف) ونموذج الحسابات الكامل للموكل P1.',
         parties: [
@@ -313,11 +360,11 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
       },
       {
         key: 'M2',
-        title: 'فسخ عقد إيجار محل تجاري — شارع التجربة رقم 14 (بيانات تجريبية)',
+        title: `فسخ عقد إيجار محل تجاري — شارع التجربة رقم 14 (بيانات تجريبية)${textTag}`,
         kind: 'LITIGATION',
         practiceAreaKey: 'PA2',
         storageLocationKey: 'SL2',
-        paperFileCode: 'T20-PAPER-02',
+        paperFileCode: isDateIsolated ? `T20-${dateCompact}-PAPER-02` : 'T20-PAPER-02',
         openingDate: addCalendarDays(referenceDateCairo, -30),
         summary: 'ملف ثانٍ لنفس الموكل P1 مع خصم ذي اسم مشابه (P2) وتمرين عكس القيد المالي وتصحيح القرار.',
         parties: [
@@ -328,11 +375,11 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
       {
         key: 'M3',
         title:
-          'دعوى تعويض عن تلف بضاعة وشحنة منقولة بموجب بوليصة رقم BL-2026-8891-EG مع المطالبة بالتعويض المادي والأدبي وفوائد التأخير القانونية — ملف تجريبي طويل العنوان (بيانات تجريبية)',
+          `دعوى تعويض عن تلف بضاعة وشحنة منقولة بموجب بوليصة رقم BL-2026-8891-EG مع المطالبة بالتعويض المادي والأدبي وفوائد التأخير القانونية — ملف تجريبي طويل العنوان (بيانات تجريبية)${textTag}`,
         kind: 'LITIGATION',
         practiceAreaKey: 'PA3',
         storageLocationKey: 'SL3',
-        paperFileCode: 'T20-PAPER-03',
+        paperFileCode: isDateIsolated ? `T20-${dateCompact}-PAPER-03` : 'T20-PAPER-03',
         openingDate: addCalendarDays(referenceDateCairo, -20),
         summary: 'ملف تجريبي بعنوان عربي طويل ومعرف مختلط (BL-2026-8891-EG) وموكلين اثنين (P4 و P5).',
         parties: [
@@ -343,11 +390,11 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
       },
       {
         key: 'M4',
-        title: 'تسليم وحدة سكنية — عمارة 7B مشروع التجربة (بيانات تجريبية)',
+        title: `تسليم وحدة سكنية — عمارة 7B مشروع التجربة (بيانات تجريبية)${textTag}`,
         kind: 'LITIGATION',
         practiceAreaKey: 'PA2',
         storageLocationKey: 'SL4',
-        paperFileCode: 'T20-PAPER-04',
+        paperFileCode: isDateIsolated ? `T20-${dateCompact}-PAPER-04` : 'T20-PAPER-04',
         openingDate: addCalendarDays(referenceDateCairo, -15),
         summary: 'ملف تجريبي يحتوي على جلسة خلال 7 أيام ومهمة مكتملة.',
         parties: [
@@ -357,11 +404,11 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
       },
       {
         key: 'M5',
-        title: 'دعوى صحة توقيع — عقد بيع ابتدائي REF-2026-05 (بيانات تجريبية)',
+        title: `دعوى صحة توقيع — عقد بيع ابتدائي REF-2026-05 (بيانات تجريبية)${textTag}`,
         kind: 'LITIGATION',
         practiceAreaKey: 'PA4',
         storageLocationKey: 'SL5',
-        paperFileCode: 'T20-PAPER-05',
+        paperFileCode: isDateIsolated ? `T20-${dateCompact}-PAPER-05` : 'T20-PAPER-05',
         openingDate: addCalendarDays(referenceDateCairo, -10),
         summary: 'ملف تجريبي يحتوي على جلسة الشهر القادم بدون ساعة محددة.',
         parties: [
@@ -451,7 +498,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         hearingDate: referenceDateCairo,
         hearingTime: '10:00',
         courtHall: 'قاعة 4 — الدور الثاني',
-        purpose: 'جلسة اليوم (وقت معروف) — لتسجيل نتيجة وتأجيل تجريبي (T20)',
+        purpose: `جلسة اليوم (وقت معروف) — لتسجيل نتيجة وتأجيل تجريبي (T20)${textTag}`,
         rollNumber: '12',
         scenarioTag: 'today-known-time-result-drill',
       },
@@ -461,7 +508,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         hearingDate: referenceDateCairo,
         hearingTime: null,
         courtHall: 'قاعة 2 — مبنى الاستئناف',
-        purpose: 'جلسة استئناف اليوم (الساعة غير محددة) — للتمييز بين أول درجة والاستئناف',
+        purpose: `جلسة استئناف اليوم (الساعة غير محددة) — للتمييز بين أول درجة والاستئناف${textTag}`,
         rollNumber: '07',
         scenarioTag: 'today-unknown-time-appeal',
       },
@@ -471,7 +518,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         hearingDate: referenceDateCairo,
         hearingTime: '11:30',
         courtHall: 'قاعة 7 — الدور الأرضي',
-        purpose: 'جلسة اليوم في الملف الثاني لنفس الموكل P1 — محكمة جنوب الجيزة',
+        purpose: `جلسة اليوم في الملف الثاني لنفس الموكل P1 — محكمة جنوب الجيزة${textTag}`,
         rollNumber: '24',
         scenarioTag: 'today-same-client-second-matter',
       },
@@ -481,7 +528,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         hearingDate: addCalendarDays(referenceDateCairo, 1),
         hearingTime: '09:30',
         courtHall: 'قاعة 9 — الدور الثالث',
-        purpose: 'جلسة الغد (مرتبطة بمهمة تحضير تجريبية)',
+        purpose: `جلسة الغد (مرتبطة بمهمة تحضير تجريبية)${textTag}`,
         rollNumber: '19',
         scenarioTag: 'tomorrow-linked-task',
       },
@@ -491,7 +538,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         hearingDate: addCalendarDays(referenceDateCairo, 4),
         hearingTime: '10:30',
         courtHall: 'قاعة 3 — الدور الأول',
-        purpose: 'جلسة خلال 7 أيام — تقديم أصل عقد التخصيص التجريبي',
+        purpose: `جلسة خلال 7 أيام — تقديم أصل عقد التخصيص التجريبي${textTag}`,
         rollNumber: '31',
         scenarioTag: 'within-7-days',
       },
@@ -501,7 +548,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         hearingDate: addCalendarDays(referenceDateCairo, 21),
         hearingTime: null,
         courtHall: 'قاعة 1 — الدور الأرضي',
-        purpose: 'جلسة الشهر القادم (الساعة غير محددة)',
+        purpose: `جلسة الشهر القادم (الساعة غير محددة)${textTag}`,
         rollNumber: '04',
         scenarioTag: 'next-month-unknown-time',
       },
@@ -511,7 +558,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         hearingDate: addCalendarDays(referenceDateCairo, -3),
         hearingTime: '09:00',
         courtHall: 'قاعة 7 — الدور الأرضي',
-        purpose: 'جلسة سابقة بنتيجة مسجلة — مخصصة لتمرين تصحيح النتيجة مع ذكر السبب',
+        purpose: `جلسة سابقة بنتيجة مسجلة — مخصصة لتمرين تصحيح النتيجة مع ذكر السبب${textTag}`,
         rollNumber: '15',
         scenarioTag: 'correction-with-reason-drill',
         preRecordedResult: {
@@ -527,7 +574,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         matterKey: 'M1',
         proceedingKey: 'PR1A',
         hearingKey: 'H1',
-        title: 'مراجعة فواتير التوريدات SUP-2026-410 قبل جلسة اليوم (مهمة عاجلة تجريبية)',
+        title: `مراجعة فواتير التوريدات SUP-2026-410 قبل جلسة اليوم (مهمة عاجلة تجريبية)${textTag}`,
         details: 'مهمة متابعة عاجلة مرتبطة بجلسة اليوم H1 في أول درجة.',
         dueDate: referenceDateCairo,
         priority: 'URGENT',
@@ -538,7 +585,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         matterKey: 'M3',
         proceedingKey: 'PR3A',
         hearingKey: 'H4',
-        title: 'تجهيز حافظة مستندات بوليصة BL-2026-8891-EG لجلسة الغد (تجريبي)',
+        title: `تجهيز حافظة مستندات بوليصة BL-2026-8891-EG لجلسة الغد (تجريبي)${textTag}`,
         details: 'مهمة عادية مرتبطة بجلسة الغد H4.',
         dueDate: addCalendarDays(referenceDateCairo, 1),
         priority: 'NORMAL',
@@ -549,7 +596,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         matterKey: 'M2',
         proceedingKey: 'PR2A',
         hearingKey: null,
-        title: 'الاتصال بالموكل لاستلام أصل الإنذار — مهمة متأخرة تجريبية',
+        title: `الاتصال بالموكل لاستلام أصل الإنذار — مهمة متأخرة تجريبية${textTag}`,
         details: 'مهمة متأخرة عمداً للتدريب على متابعة العمل المتأخر.',
         dueDate: addCalendarDays(referenceDateCairo, -2),
         priority: 'HIGH',
@@ -560,7 +607,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         matterKey: 'M4',
         proceedingKey: 'PR4A',
         hearingKey: null,
-        title: 'فحص مطابقة عنوان الوحدة 7B مع الحافظة الورقية T20-PAPER-04 (مكتملة تجريبية)',
+        title: `فحص مطابقة عنوان الوحدة 7B مع الحافظة الورقية T20-PAPER-04 (مكتملة تجريبية)${textTag}`,
         details: 'مهمة مكتملة مسبقاً عبر أمر completeTask.',
         dueDate: addCalendarDays(referenceDateCairo, -1),
         priority: 'LOW',
@@ -571,7 +618,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         matterKey: 'M1',
         proceedingKey: 'PR1A',
         hearingKey: 'H1',
-        title: 'إعداد مذكرة رد تعقيبية بعد الجلسة (مهمة متابعة تجريبية)',
+        title: `إعداد مذكرة رد تعقيبية بعد الجلسة (مهمة متابعة تجريبية)${textTag}`,
         details: 'مهمة متابعة مرتبطة بجلسة اليوم H1.',
         dueDate: addCalendarDays(referenceDateCairo, 2),
         priority: 'NORMAL',
@@ -583,7 +630,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         key: 'DL1',
         matterKey: 'M1',
         proceedingKey: 'PR1A',
-        actionDescription: 'ميعاد قانوني مسودة — إيداع مذكرة دفاع تكميلية (يحتاج مراجعة يدوية)',
+        actionDescription: `ميعاد قانوني مسودة — إيداع مذكرة دفاع تكميلية (يحتاج مراجعة يدوية)${textTag}`,
         dueDate: addCalendarDays(referenceDateCairo, 10),
         source: 'إدخال تجريبي يدوي — قرار محكمة مفترض (لا يُعتمد تلقائياً)',
         calculationNotes: 'مسودة تجريبية للتأكد من بقاء الموعد غير مؤكد قبل مراجعة المحامي.',
@@ -593,7 +640,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         key: 'DL2',
         matterKey: 'M3',
         proceedingKey: 'PR3A',
-        actionDescription: 'ميعاد قانوني تجريبي مؤكد يدوياً — تقديم تقرير الخبير التوضيحي',
+        actionDescription: `ميعاد قانوني تجريبي مؤكد يدوياً — تقديم تقرير الخبير التوضيحي${textTag}`,
         dueDate: addCalendarDays(referenceDateCairo, 14),
         source: 'إدخال تجريبي يدوي مع تأكيد صريح في التجهيز (T20 Fixture Setup)',
         calculationNotes: 'تم تأكيده يدوياً بواسطة الحساب التجريبي كمثال على سجل المراجعة البشرية.',
@@ -605,7 +652,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         key: 'D1',
         matterKey: 'M1',
         proceedingKey: 'PR1A',
-        title: 'حافظة مستندات التوريدات — 20 صفحة فعلية (بيانات تجريبية)',
+        title: `حافظة مستندات التوريدات — 20 صفحة فعلية (بيانات تجريبية)${textTag}`,
         type: 'EVIDENCE',
         fileName: 'T20-حافظة-مستندات-20-صفحة-تجريبي.pdf',
         mimeType: 'application/pdf',
@@ -618,7 +665,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         key: 'D2',
         matterKey: 'M1',
         proceedingKey: 'PR1A',
-        title: 'صورة موبايل لإيصال توريد تجريبي SUP-2026-410',
+        title: `صورة موبايل لإيصال توريد تجريبي SUP-2026-410${textTag}`,
         type: 'EVIDENCE',
         fileName: 'T20-صورة-موبايل-تجريبية-SUP-2026-410.jpg',
         mimeType: 'image/jpeg',
@@ -632,7 +679,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         matterKey: 'M3',
         proceedingKey: 'PR3A',
         title:
-          'مستند تجريبي طويل الاسم جداً يتضمن بوليصة الشحن المختلطة BL-2026-8891-EG وتفاصيل المطالبة بالتعويض التجريبي',
+          `مستند تجريبي طويل الاسم جداً يتضمن بوليصة الشحن المختلطة BL-2026-8891-EG وتفاصيل المطالبة بالتعويض التجريبي${textTag}`,
         type: 'CORRESPONDENCE',
         fileName: 'T20-مستند-طويل-الاسم-مع-مرجع-BL-2026-8891-EG-بيانات-تجريبية.pdf',
         mimeType: 'application/pdf',
@@ -645,7 +692,7 @@ export function buildT20DatasetPlan(referenceDateCairo: string): T20DatasetPlan 
         key: 'D4',
         matterKey: 'M2',
         proceedingKey: 'PR2A',
-        title: 'مسودة عقد الإيجار التجريبي — سجل إصدارات متعددة',
+        title: `مسودة عقد الإيجار التجريبي — سجل إصدارات متعددة${textTag}`,
         type: 'MEMORANDUM',
         fileName: 'T20-عقد-إيجار-تجريبي-v1.pdf',
         mimeType: 'application/pdf',

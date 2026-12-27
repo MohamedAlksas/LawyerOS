@@ -30,6 +30,11 @@ import {
   validateOptionalCalendarTime,
 } from '@/lib/cairo-date';
 import {
+  formatDraftDeadlinesAlert,
+  formatOverdueConfirmedDeadlinesAlert,
+  formatOverdueTasksAlert,
+} from '@/lib/arabic-alerts';
+import {
   AgendaDeadlineItemDTO,
   AgendaDTO,
   AgendaHearingItemDTO,
@@ -1961,37 +1966,37 @@ export async function getTodayOverview(
       severity: 'warning',
     });
   }
-  if (draftDeadlinesCount > 0) {
-    const message = `يوجد ${draftDeadlinesCount} موعداً قانونياً في حالة مسودة تحتاج مراجعة واعتماداً يدوياً.`;
-    notes.push(message);
+  const draftDeadlinesMessage = formatDraftDeadlinesAlert(draftDeadlinesCount);
+  if (draftDeadlinesMessage) {
+    notes.push(draftDeadlinesMessage);
     alertItems.push({
       key: 'draft-deadlines',
       kind: 'DRAFT_DEADLINES',
-      message,
+      message: draftDeadlinesMessage,
       count: draftDeadlinesCount,
       href: '#today-deadlines-review-section',
       severity: 'warning',
     });
   }
-  if (overdueDeadlinesCount > 0) {
-    const message = `يوجد ${overdueDeadlinesCount} موعداً قانونياً مؤكداً متأخراً عن تاريخ اليوم.`;
-    notes.push(message);
+  const overdueDeadlinesMessage = formatOverdueConfirmedDeadlinesAlert(overdueDeadlinesCount);
+  if (overdueDeadlinesMessage) {
+    notes.push(overdueDeadlinesMessage);
     alertItems.push({
       key: 'overdue-deadlines',
       kind: 'OVERDUE_DEADLINES',
-      message,
+      message: overdueDeadlinesMessage,
       count: overdueDeadlinesCount,
       href: '#today-deadlines-upcoming-section',
       severity: 'danger',
     });
   }
-  if (overdueTasksCount > 0) {
-    const message = `يوجد ${overdueTasksCount} مهمة متأخرة عن تاريخ استحقاقها.`;
-    notes.push(message);
+  const overdueTasksMessage = formatOverdueTasksAlert(overdueTasksCount);
+  if (overdueTasksMessage) {
+    notes.push(overdueTasksMessage);
     alertItems.push({
       key: 'overdue-tasks',
       kind: 'OVERDUE_TASKS',
-      message,
+      message: overdueTasksMessage,
       count: overdueTasksCount,
       href: '#today-overdue-tasks-section',
       severity: 'warning',

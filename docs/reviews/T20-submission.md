@@ -163,3 +163,52 @@ Canonical docs inspected: `PRODUCT.md`, `GLOSSARY.md`, `DESIGN.md`, `docs/PRD.md
 ## Unresolved Decisions
 
 See [`docs/pilot/T20/OWNER-HANDOFF.md`](../pilot/T20/OWNER-HANDOFF.md) Section 3 (lawyer availability, pilot start date, approved devices, two-device private HTTPS access method, printing availability, and production-only T19 gates before any `T21`).
+
+---
+
+## Round 1 Corrections & Authorized Arabic UI Fixes (PR #42)
+
+- **Baseline PR #42 reviewed head:** `14e963b256e455c0508334613098e971b1c4cd20`
+- **Base (`origin/main`):** `5bf4946226cd9920a7ab93edbeec503e5d2b826f`
+- **Isolated Round 1 clone:** `D:\Lawyer-T20-R1-Work` (external runtime `D:\LawOffice-T20-R1-Runtime`, external evidence `D:\LawOffice-T20-R1-Evidence`, disposable PG container `lawoffice-t20-r1-test-pg` on `127.0.0.1:55441`, disposable app port `3210`).
+- **Existing persistent pilot worktree (`D:\Lawyer-T20-Pilot`):** Left completely untouched at `14e963b256e455c0508334613098e971b1c4cd20` (NOT upgraded, reseeded, migrated, restarted, or tested against).
+- **Owner-authorized exception (Round 1 only):** Single Gemini session, `0` subagents / `0` native child agents invoked, governance files unchanged.
+- **Explicit Round 1 product edit authorization:** `T20-DR-01` and `T20-DR-02` only (zero new dependencies, API endpoints, schema changes, or unrelated refactoring).
+- **AC-18 / Phase B / T21 status:** `AC-18 PENDING — ACTUAL LAWYER OBSERVATION REQUIRED`, Phase B `NOT RUN`, `T21 NOT STARTED`.
+
+### Six Findings Summary
+
+| ID | Root Cause (Baseline `14e963b`) | Round 1 Fix & Key Changed Paths | Direct Regression Evidence |
+|---|---|---|---|
+| `R1-01` (P1) | Dry run attempted unsupported `PATCH` (404) and still recorded `PASS`. | Removed false-PASS fallback; added strict `evaluateConcurrentConflictOutcome` and real 2-context Matter `M4` edit conflict + recovery via Server Action UI (`scripts/pilot/t20/dry-run-evaluator.ts`, `scripts/pilot/t20/run-technical-dry-run.ts`, `tests/e2e/t06-matters-failure-ux.spec.ts`, `tests/unit/t20-pilot-tooling.test.ts`). | `FAIL-DE-TWO-DEVICE-CONFLICT`: `v3 -> v4 (A persisted) -> stale B rejected with Arabic conflict banner (audit 1->1, no overwrite) -> explicit reload & save v5 (audit 2)`. Playwright `t06` `R1-01` `1/1` passed. |
+| `R1-02` (P1) | Offline check only toggled browser flag without testing pre-send abort or commit-then-lost-response retry. | Added `evaluatePreSendFailureOutcome` / `evaluateUncertainCommitAndRetryOutcome` and tested real `H1` hearing result pre-send abort (0 DB changes) + commit-then-abort + UI retry with SHA-256 key/payload hash verification (raw key never logged) (`scripts/pilot/t20/dry-run-evaluator.ts`, `scripts/pilot/t20/run-technical-dry-run.ts`, `tests/e2e/t08-hearings.spec.ts`, `tests/unit/t20-pilot-tooling.test.ts`). | `FAIL-B1`: `0` DB changes. `FAIL-B2`: `serverStatus1=200`, `before={0,1,2,0} -> afterCommit={1,2,3,1}`, uncertain UI banner, no false success. `FAIL-B3`: `keyHashMatch=true (prefix 9fe7fd63f016)`, `payloadHashMatch=true`, same `committedResultId`, `afterRetry={1,2,3,1}`. Playwright `t08` `R1-02` `1/1` passed. |
+| `R1-03` (P2) | Runbook recommended unconditional PID-tree killing; `pilot-server.pid` tracked wrapper instead of verified listener. | Added `scripts/pilot/t20/pilot-lifecycle.ts` (tracks `launchId`, `wrapperPid`, `listenerPid`, start times, `appIdentity`, `workingDirectory`, `port`; zero secrets/cmdlines; fails closed on stale/reused/missing/malformed/ambiguous/protected targets; refuses stopping DB if app stop fails) and updated `ENVIRONMENT-RUNBOOK.md` (`tests/unit/t20-pilot-lifecycle.test.ts`). | Unit `t20-pilot-lifecycle.test.ts` `6/6` passed (incl. real disposable loopback HTTP start/stop/restart + zero terminate/docker calls on refusals). Rehearsal started/stopped disposable `3210` cleanly (`launchId: 333f75aa-2e75-4d0b-96b2-b9f723341311`). |
+| `R1-04` (P2) | Seed matched hearings/tasks/deadlines only by purpose/title, risking silent wrong-date reuse. | Added strict Gregorian `validateStrictCalendarDate`, `SINGLE_DATE` vs `DATE_ISOLATED` (`--dataset-scope=date`), fail-closed `UNSAFE_DATE_REUSE` error, persisted DB date/time readback (`manifest.verifiedDates`), and date-scoped finance refs (`scripts/pilot/t20/dataset-spec.ts`, `scripts/pilot/t20/seed-pilot.ts`, `scripts/pilot/t20/env-guard.ts`, `tests/integration/t20-pilot-seed.test.ts`, `tests/unit/t20-pilot-tooling.test.ts`). | Integration `t20-pilot-seed.test.ts` `3/3` passed on PG 16.8: Day A (`2026-12-31`) + repeat A (`0` created) + invalid date refusal + `UNSAFE_DATE_REUSE` refusal + lawyer record preserved + Day B (`2027-01-15`, `DATE_ISOLATED`) + repeat B (`0` duplicates). Dry-run verified current Cairo day `2026-12-27` and dated view `2026-12-28` (`verifiedDates.allMatched=true`). |
+| `T20-DR-01` (P3) | At 200% root font scaling (`32px`), header search prompt clipped (`42/388`, `"اب..."`) and `"يحتاج انتباهك"` panel crushed to `329px` (`87px` alert text, 6–10 lines). | Flex-wrap + `rem` `min-w`/`max-w` header search trigger, CSS container-query grid `.diwan-home-grid-wrap` / `.diwan-home-grid` (stacking below `44rem`), and fixed `40px×40px` alert icon box (`src/components/app-header.tsx`, `src/app/globals.css`, `src/components/home/diwan-home-view.tsx`, `tests/e2e/t04-03-responsive-reflow.spec.ts`, `tests/e2e/t09-diwan-today.spec.ts`). | `1440×900` 200%: search prompt `388/388` (unclipped), urgent panel `1007px`, alert text `805px` (1–2 lines), `overflow=false`, keyboard open + `Escape` returns focus to `command-palette-trigger`. `768×1024` 200%: prompt `388/388`, urgent panel `732px` (`546px` text). `390×844` 200%: `overflow=false`, alert text `136px -> 176px`. Playwright `t04-03` `4/4` and `t09` `T20-DR` `1/1` passed. |
+| `T20-DR-02` (P3) | Awkward singular strings (`"يوجد 1 موعداً قانونياً..."`, `"يوجد 1 مهمة متأخرة..."`). | Added pure `ar-EG` formatters preserving Latin numerals, hiding `<= 0`, handling 1/2/3–10/11–99/100/101/102/103–110/200+ without dropping compound digits (`src/lib/arabic-alerts.ts`, `src/modules/productivity/productivity-service.ts`, `tests/unit/arabic-alerts.test.ts`, `tests/unit/diwan-today-helpers.test.ts`). | Unit `arabic-alerts.test.ts` `4/4` & `diwan-today-helpers.test.ts` `22/22` passed. Rendered on `/`: `"يوجد موعد قانوني واحد في حالة مسودة يحتاج إلى مراجعة واعتماد يدوي."` and `"توجد مهمة واحدة متأخرة عن موعدها."`. |
+
+### Round 1 Local Verification Results (Isolated `D:\Lawyer-T20-R1-Work`)
+
+| Command | Exit | Actual Result |
+|---|---|---|
+| `NODE_ENV=production npm.cmd run build` | `0` | `nextBuildId: Lxc_csc4mYM-4AhTeUkMV`, `buildArtifactSha256: 413bafe7d765a72d3b4a7b39c474d7d9a8f7045179dd097520b89fd43d26e5a5` |
+| `npm.cmd run lint` | `0` | `0 errors, 4 pre-existing warnings` |
+| `npm.cmd run typecheck` | `0` | Clean `tsc --noEmit` |
+| `npm.cmd run test` (initial shell, missing CI env) | `1` | `43/54` files (`725/757` tests) passed; 10 files failed with `EnvironmentValidationError` (missing CI env vars), 1 file (`t19-backup-restore.test.ts` `R3-03`) failed due to Windows `core.autocrlf=true` altering LF bytes of the untouched pinned T19 fixture (`9eeda6f5...` vs `c8b0884e...`). |
+| 10 env-dependent unit files (CI-equivalent synthetic env) | `0` | `10/10` files, `166/166` tests passed (combined local Windows unit pass: `756/757`; Linux CI verifies `757/757` on exact LF blobs). |
+| `npx.cmd vitest run tests/integration/t20-pilot-seed.test.ts` | `0` | `3/3` passed on real disposable PG 16.8 (`55441`) |
+| `npx.cmd tsx scripts/pilot/t20/run-technical-dry-run.ts` | `0` | **24 PASS, 0 FAIL, 0 BLOCKED, 0 NOT_RUN, missing=0, dup=0** (`D:\LawOffice-T20-R1-Evidence\dry-run-results.json`). Earlier run had 23/24 (`focusReturned=false` timing race against Radix `onCloseAutoFocus`); fixed wait in dry-run script and confirmed `activeAfterEscape=command-palette-trigger`. |
+| `capture-after.ts` (`ui-after` screenshots & metrics) | `0` | Captured & visually inspected `1440`, `768`, `390` at `100%`/`200%`, search dialog open at `200%`, and `M3` long title at `390px`. |
+| `npx.cmd playwright test --config=playwright.t04.config.ts tests/e2e/t04-03-responsive-reflow.spec.ts` | `0` | `4/4` passed |
+| `npx.cmd playwright test --config=playwright.t06.config.ts tests/e2e/t06-matters-failure-ux.spec.ts -g "R1-01"` | `0` | `1/1` passed |
+| `npx.cmd playwright test --config=playwright.t08.config.ts tests/e2e/t08-hearings.spec.ts -g "R1-02"` | `0` | `1/1` passed |
+| `npx.cmd playwright test --config=playwright.t09.config.ts tests/e2e/t09-diwan-today.spec.ts -g "T20-DR"` | `0` | `1/1` passed |
+| `powershell -ExecutionPolicy Bypass -File scripts/Validate-AntigravityKit.ps1` | `0` | `TaskCards=23, ProjectSkills=7, Result=PASS, Issues=0` (CRLF-only churn in `outputs/Prompt-Skill-Validation.json` reverted) |
+| Regenerated printable PDFs (`generate-printable-pdfs.ts --out-dir D:\LawOffice-T20-R1-Evidence\pdfs`) | `0` | 3 PDFs regenerated & preview PNGs visually inspected (`T20-Training-Sessions-AR.pdf` 199,377 B, `T20-Observation-Log-AR.pdf` 171,627 B, `T20-Daily-Reconciliation-AR.pdf` 166,246 B). |
+
+### Additional Round 1 Honest Disclosures
+
+- **Mobile bottom nav at `390×844` `200%` root font scaling:** Outside `AppHeader`/`DiwanHomeView`, the pre-existing fixed mobile bottom bar wraps into two rows at `32px` root font size (zero horizontal overflow; noted as a pre-existing mobile zoom observation rather than expanding scope).
+- **Scaling method distinction:** Automated checks use CSS root font-size scaling (`32px = 200%`). Real browser pinch/page zoom, physical mobile/tablet devices, paper fallback, and NVDA/VoiceOver screen-reader sessions remain `NOT RUN`.
+- **Full matrix verification:** Full unit (`757`), both integration shards, all 8 Playwright E2E shards, `Release Verify (linux/amd64)`, `Release Verify (linux/arm64)`, `Lint, Test, and Build`, and `validate-planning` are executed and verified on hosted GitHub Actions CI for the final pushed PR #42 commit.
+- **Evidence isolation:** Original `14e963b` `17/17` report remains historical context in `D:\LawOffice-T20-Evidence`; Round 1 fresh evidence lives separately in `D:\LawOffice-T20-R1-Evidence`.

@@ -1674,5 +1674,116 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     });
     expect(auditCount).toBe(1);
   });
+
+  test('R1-01: two independent browser contexts edit same Matter; stale save shows Arabic conflict without overwrite and recovers explicitly @matters', async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const prisma = getPrismaClient();
+    const tag = uniqueCode();
+    const party = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: `عميل تعارض تعديل الملف ${tag}`,
+        nameNormalized: `عميل تعارض تعديل الملف ${tag}`,
+        primaryPhone: uniquePhone('010'),
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    createdPartyIds.push(party.id);
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `2026/R1-01-${tag}`,
+        title: `ملف اختبار التعارض المتزامن ${tag}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        notes: 'ملاحظة مبدئية قبل التعديل',
+        version: 1,
+        createdById: owner.id,
+        updatedById: owner.id,
+        parties: {
+          create: {
+            partyId: party.id,
+            role: 'CLIENT',
+            isPrimaryContact: true,
+            version: 1,
+            createdById: owner.id,
+            updatedById: owner.id,
+          },
+        },
+      },
+    });
+    createdMatterIds.push(matter.id);
+
+    const ctxA = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'ar-EG', timezoneId: 'Africa/Cairo' });
+    const ctxB = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ar-EG', timezoneId: 'Africa/Cairo' });
+    try {
+      const pageA = await ctxA.newPage();
+      const pageB = await ctxB.newPage();
+      await signInWithTotp(pageA, owner);
+      await signInWithTotp(pageB, owner);
+
+      const auditBefore = await prisma.auditEvent.count({
+        where: { entityType: 'Matter', entityId: matter.id, action: 'UPDATE_MATTER' },
+      });
+
+      // Both contexts open the edit form BEFORE either saves (same starting version = 1)
+      await pageA.goto(`/matters/${matter.id}/edit`);
+      await pageB.goto(`/matters/${matter.id}/edit`);
+      await expect(pageA.getByTestId('matter-notes-textarea')).toHaveValue('ملاحظة مبدئية قبل التعديل');
+      await expect(pageB.getByTestId('matter-notes-textarea')).toHaveValue('ملاحظة مبدئية قبل التعديل');
+
+      // Context A saves via UI
+      const notesA = `تحديث من الجلسة الأولى A ${tag}`;
+      await pageA.getByTestId('matter-notes-textarea').fill(notesA);
+      await pageA.getByTestId('matter-submit-button').click();
+      await pageA.waitForURL(new RegExp(`/matters/${matter.id}$`));
+
+      const afterA = await prisma.matter.findUniqueOrThrow({ where: { id: matter.id } });
+      expect(afterA.version).toBe(2);
+      expect(afterA.notes).toBe(notesA);
+
+      // Context B submits stale edit via Server Action UI
+      const staleNotesB = `تعديل قديم من الجلسة الثانية B ${tag}`;
+      await pageB.getByTestId('matter-notes-textarea').fill(staleNotesB);
+      await pageB.getByTestId('matter-submit-button').click();
+
+      const conflictAlert = pageB.getByTestId('concurrency-conflict-alert');
+      await expect(conflictAlert).toBeVisible();
+      await expect(conflictAlert).toContainText('تعارض في التعديل المتزامن');
+
+      // A's change remains intact; zero silent overwrite; zero extra audit event
+      const afterStaleB = await prisma.matter.findUniqueOrThrow({ where: { id: matter.id } });
+      expect(afterStaleB.version).toBe(2);
+      expect(afterStaleB.notes).toBe(notesA);
+      expect(
+        await prisma.auditEvent.count({
+          where: { entityType: 'Matter', entityId: matter.id, action: 'UPDATE_MATTER' },
+        })
+      ).toBe(auditBefore + 1);
+
+      // Explicit recovery: reload latest version in B and save updated edit
+      await pageB.goto(`/matters/${matter.id}/edit`);
+      await expect(pageB.getByTestId('matter-notes-textarea')).toHaveValue(notesA);
+      const recoveredNotes = `تحديث معاد تطبيقه بعد إعادة التحميل ${tag}`;
+      await pageB.getByTestId('matter-notes-textarea').fill(recoveredNotes);
+      await pageB.getByTestId('matter-submit-button').click();
+      await pageB.waitForURL(new RegExp(`/matters/${matter.id}$`));
+
+      const afterRecovery = await prisma.matter.findUniqueOrThrow({ where: { id: matter.id } });
+      expect(afterRecovery.version).toBe(3);
+      expect(afterRecovery.notes).toBe(recoveredNotes);
+      expect(
+        await prisma.auditEvent.count({
+          where: { entityType: 'Matter', entityId: matter.id, action: 'UPDATE_MATTER' },
+        })
+      ).toBe(auditBefore + 2);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
 });
 
