@@ -1,3 +1,4 @@
+import { validateEnv } from '../../../src/lib/env';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,7 +12,6 @@ import {
 
 export const T20_LIFECYCLE_SCHEMA_VERSION = 1;
 export const T20_APP_IDENTITY = 'lawoffice-os-next';
-const PID_START_TIME_TOLERANCE_MS = 2_500;
 
 export interface T20PilotLifecycleRecord {
   schemaVersion: 1;
@@ -29,6 +29,8 @@ export interface T20PilotLifecycleRecord {
   listenerProcessName: string;
   readinessUrl: string;
   databaseContainerName: string | null;
+  databaseContainerId: string | null;
+  databasePort: number;
 }
 
 export interface ObservedProcessInfo {
@@ -60,8 +62,10 @@ export interface LifecycleAdapter {
     env: Record<string, string | undefined>;
   }) => Promise<SpawnedServerInfo>;
   checkHealthReady: (readinessUrl: string) => Promise<{ ok: boolean; status: number; bodyText: string }>;
-  terminateProcess: (pid: number, graceful: boolean) => Promise<{ signaled: boolean; error?: string }>;
-  stopDatabaseContainer: (containerName: string) => Promise<{ stopped: boolean; error?: string }>;
+  verifyBuild: (workingDirectory: string) => void;
+  inspectDatabaseContainer: (name: string) => Promise<PilotContainer | null>;
+  terminateProcess: (pid: number, graceful: boolean, expectedStart: string) => Promise<{ signaled: boolean; graceful?: boolean; error?: string }>;
+  stopDatabaseContainer: (containerId: string) => Promise<{ stopped: boolean; error?: string }>;
   readStateFile: (stateFilePath: string) => string | null;
   writeStateFile: (stateFilePath: string, content: string) => void;
   removeStateFile: (stateFilePath: string) => void;
@@ -116,6 +120,81 @@ function assertNotProtectedTarget(port: number, workingDirectory: string, dbCont
   }
 }
 
+export interface PilotContainer {
+  id: string;
+  name: string;
+  running: boolean;
+  bindings: Array<{ HostIp: string; HostPort: string }>;
+}
+
+function checkBinding(mode: T20PilotMode, port: number, directory: string, statePath: string) {
+  assertNotProtectedTarget(port, directory, null);
+  assertNotProtectedTarget(port, statePath, null);
+  const persistent = mode === 'PILOT_PERSISTENT';
+  if ((!persistent && mode !== 'PILOT_DISPOSABLE_VERIFY') ||
+      !Number.isInteger(port) || port < 1 || port > 65535 ||
+      (port === PROTECTED_PREVIEW_BOUNDARIES.canonicalPilotAppPort) !== persistent ||
+      port === PROTECTED_PREVIEW_BOUNDARIES.canonicalPilotDbPort) {
+    throw new T20LifecycleError('INVALID_BINDING', 'Invalid application port for this pilot mode.');
+  }
+  if (!persistent && [directory, statePath].some(p =>
+    PROTECTED_PREVIEW_BOUNDARIES.persistentPilotPathSubstrings.some(part => normalizePath(p).includes(part)))) {
+    throw new T20LifecycleError('PROTECTED_TARGET_REFUSED', 'Disposable runs require separate pilot paths.');
+  }
+}
+
+export function validatePilotEndpoint(options: StartPilotServerOptions) {
+  const { mode, port, env, workingDirectory, stateFilePath } = options;
+  checkBinding(mode, port, workingDirectory, stateFilePath);
+  const target = assertSafeT20Target(env, {
+    expectedMode: mode, allowDestructive: mode === 'PILOT_DISPOSABLE_VERIFY', repoRoot: workingDirectory,
+  });
+  const base = 'http://127.0.0.1:' + port;
+  const urls = [env.BETTER_AUTH_URL, env.LAWOFFICE_T20_APP_URL].filter(v => v !== undefined);
+  if (!urls.length || urls.some(url => url !== base && url !== base + '/') ||
+      (env.PORT !== undefined && env.PORT !== String(port))) {
+    throw new T20LifecycleError('APP_PORT_MISMATCH', 'The configured application URLs must match the requested loopback listener.');
+  }
+  // The production Next server connects through DATABASE_URL even during a rehearsal.
+  const db = new URL(env.DATABASE_URL!);
+  if (Number(db.port || 5432) !== target.databasePort ||
+      (mode === 'PILOT_PERSISTENT' && target.databasePort !== PROTECTED_PREVIEW_BOUNDARIES.canonicalPilotDbPort)) {
+    throw new T20LifecycleError('DB_PORT_MISMATCH', 'Application and verified database ports must match.');
+  }
+  return target.databasePort;
+}
+
+async function verifyContainer(
+  adapter: LifecycleAdapter, mode: T20PilotMode, name: string, dbPort: number, pinnedId?: string
+): Promise<string> {
+  const valid = mode === 'PILOT_PERSISTENT'
+    ? name === 'lawoffice-t20-pilot-pg' && dbPort === PROTECTED_PREVIEW_BOUNDARIES.canonicalPilotDbPort
+    : /^lawoffice-t20-(?:r[0-9]+-)?test-pg$/.test(name) &&
+      dbPort !== PROTECTED_PREVIEW_BOUNDARIES.canonicalPilotDbPort;
+  if (!valid || !Number.isInteger(dbPort) || dbPort < 1 || dbPort > 65535 ||
+      PROTECTED_PREVIEW_BOUNDARIES.dbPorts.some(p => p === dbPort)) {
+    throw new T20LifecycleError('INVALID_DB_TARGET', 'Container name or port is outside the T20 database scope.');
+  }
+  const live = await adapter.inspectDatabaseContainer(name);
+  if (!live || !/^[a-f0-9]{64}$/.test(live.id) || live.name !== name || !live.running ||
+      (pinnedId !== undefined && pinnedId !== live.id) ||
+      live.bindings.length !== 1 || live.bindings[0].HostIp !== '127.0.0.1' ||
+      live.bindings[0].HostPort !== String(dbPort)) {
+    throw new T20LifecycleError('DB_IDENTITY_MISMATCH', 'T20 database identity or PostgreSQL binding changed.');
+  }
+  return live.id;
+}
+
+async function preflight(options: StartPilotServerOptions, adapter: LifecycleAdapter) {
+  const databasePort = validatePilotEndpoint(options);
+  validateEnv({ ...options.env, NODE_ENV: 'production', NEXT_PHASE: undefined });
+  const name = options.databaseContainerName;
+  const databaseContainerId = name == null ? null :
+    await verifyContainer(adapter, options.mode, name, databasePort);
+  adapter.verifyBuild(options.workingDirectory);
+  return { databasePort, databaseContainerId };
+}
+
 function isNodeProcessName(name: string): boolean {
   const lower = name.trim().toLowerCase();
   return lower === 'node.exe' || lower === 'node' || lower === 'nodejs';
@@ -131,7 +210,7 @@ function startTimesMatch(a: string | null | undefined, b: string | null | undefi
   const msA = parseStartTimeMs(a);
   const msB = parseStartTimeMs(b);
   if (msA === null || msB === null) return false;
-  return Math.abs(msA - msB) <= PID_START_TIME_TOLERANCE_MS;
+  return a === b;
 }
 
 function isLoopbackAddress(addr: string): boolean {
@@ -211,14 +290,22 @@ export function parseLifecycleRecord(rawJson: string): T20PilotLifecycleRecord {
   if (typeof r.listenerProcessName !== 'string' || !r.listenerProcessName.trim()) {
     throw new T20LifecycleError('MALFORMED_STATE_FILE', 'Lifecycle record is missing listenerProcessName.');
   }
-  if (typeof r.readinessUrl !== 'string' || !r.readinessUrl.startsWith('http://127.0.0.1:')) {
+  if (r.readinessUrl !== 'http://127.0.0.1:' + r.port + '/api/health/ready') {
     throw new T20LifecycleError('MALFORMED_STATE_FILE', 'Lifecycle record readinessUrl must be loopback HTTP.');
   }
   if (r.databaseContainerName !== null && r.databaseContainerName !== undefined && typeof r.databaseContainerName !== 'string') {
     throw new T20LifecycleError('MALFORMED_STATE_FILE', 'Invalid databaseContainerName in lifecycle record.');
   }
 
+  if (typeof r.databasePort !== 'number' || !Number.isInteger(r.databasePort) ||
+      r.databasePort < 1 || r.databasePort > 65535 ||
+      (r.databaseContainerName === null ? r.databaseContainerId !== null :
+        typeof r.databaseContainerId !== 'string' || !/^[a-f0-9]{64}$/.test(r.databaseContainerId))) {
+    throw new T20LifecycleError('MALFORMED_STATE_FILE', 'Missing or invalid database identity. Reconcile legacy records manually.');
+  }
   return {
+    databasePort: r.databasePort,
+    databaseContainerId: typeof r.databaseContainerId === 'string' ? r.databaseContainerId : null,
     schemaVersion: 1,
     launchId: r.launchId,
     startedAtIso: typeof r.startedAtIso === 'string' ? r.startedAtIso : '',
@@ -263,15 +350,7 @@ export async function startPilotServer(
     pollIntervalMs = 400,
   } = options;
 
-  assertNotProtectedTarget(port, workingDirectory, databaseContainerName);
-  assertSafeT20Target(
-    {
-      ...env,
-      LAWOFFICE_T20_PILOT_MODE: mode,
-      BETTER_AUTH_URL: env.BETTER_AUTH_URL ?? `http://127.0.0.1:${port}`,
-    },
-    { expectedMode: mode, allowDestructive: mode === 'PILOT_DISPOSABLE_VERIFY', repoRoot: workingDirectory }
-  );
+  validatePilotEndpoint(options);
 
   // Refuse overwriting an existing state file without explicit reconciliation
   const existingState = adapter.readStateFile(stateFilePath);
@@ -291,6 +370,7 @@ export async function startPilotServer(
     );
   }
 
+  const database = await preflight(options, adapter);
   const readinessUrl = `http://127.0.0.1:${port}/api/health/ready`;
   const launchedAtMs = adapter.now().getTime();
   const spawned = await adapter.spawnServer({
@@ -326,9 +406,10 @@ export async function startPilotServer(
       );
     }
 
-    const listeners = (await adapter.probeTcpListeners(port)).filter((l) =>
-      isLoopbackAddress(l.localAddress)
-    );
+    const listeners = await adapter.probeTcpListeners(port);
+    if (listeners.some(l => l.localPort !== port || l.localAddress !== '127.0.0.1')) {
+      throw new T20LifecycleError('LISTENER_OWNERSHIP_MISMATCH', 'Unexpected bind address or port.');
+    }
     if (listeners.length === 0) {
       throw new T20LifecycleError(
         'LISTENER_NOT_FOUND',
@@ -363,6 +444,10 @@ export async function startPilotServer(
         `Observed listener PID ${listenerPid} is not spawned PID ${spawned.wrapperPid} or its verified descendant.`
       );
     }
+    if (!spawned.wrapperStartTimeIso || (listenerPid === spawned.wrapperPid &&
+        !startTimesMatch(spawned.wrapperStartTimeIso, listenerInfo.startTimeIso))) {
+      throw new T20LifecycleError('PID_REUSED', 'Launch process identity is missing or changed.');
+    }
     if (!listenerInfo.startTimeIso) {
       throw new T20LifecycleError(
         'MISSING_START_TIME',
@@ -393,6 +478,7 @@ export async function startPilotServer(
       listenerProcessName: listenerInfo.name,
       readinessUrl,
       databaseContainerName,
+      ...database,
     };
 
     // Publish state file ONLY after readiness AND ownership succeed.
@@ -400,7 +486,11 @@ export async function startPilotServer(
     return record;
   } catch (err) {
     // Clean up ONLY the spawned wrapper we launched; never publish state.
-    await adapter.terminateProcess(spawned.wrapperPid, true).catch(() => undefined);
+    const wrapper = await adapter.inspectProcess(spawned.wrapperPid).catch(() => null);
+    if (wrapper && spawned.wrapperStartTimeIso && isNodeProcessName(wrapper.name) &&
+        startTimesMatch(wrapper.startTimeIso, spawned.wrapperStartTimeIso)) {
+      await adapter.terminateProcess(spawned.wrapperPid, true, spawned.wrapperStartTimeIso).catch(() => undefined);
+    }
     throw err;
   }
 }
@@ -464,10 +554,13 @@ export async function stopPilotServer(
     );
   }
 
+  checkBinding(record.mode, record.port, record.workingDirectory, stateFilePath);
+
   // Verify live listener matches exact recorded listener PID
-  const listeners = (await adapter.probeTcpListeners(record.port)).filter((l) =>
-    isLoopbackAddress(l.localAddress)
-  );
+  const listeners = await adapter.probeTcpListeners(record.port);
+  if (listeners.some(l => l.localPort !== record.port || l.localAddress !== record.host)) {
+    throw new T20LifecycleError('LISTENER_OWNERSHIP_MISMATCH', 'Listener endpoint changed.');
+  }
   if (listeners.length === 0) {
     throw new T20LifecycleError(
       'STALE_STATE_NO_LISTENER',
@@ -515,8 +608,20 @@ export async function stopPilotServer(
     );
   }
 
-  // Request graceful shutdown of ONLY the verified listener PID
-  const term = await adapter.terminateProcess(record.listenerPid, true);
+  // Complete all identity checks before requesting shutdown.
+  if (stopDatabaseContainer) {
+    if (!record.databaseContainerName || !record.databaseContainerId) {
+      throw new T20LifecycleError('DB_NOT_MANAGED', 'No verified database container was registered.');
+    }
+    await verifyContainer(adapter, record.mode, record.databaseContainerName, record.databasePort, record.databaseContainerId);
+  }
+  const wrapper = record.wrapperPid === record.listenerPid ? procInfo : await adapter.inspectProcess(record.wrapperPid);
+  if (!wrapper || !startTimesMatch(wrapper.startTimeIso, record.wrapperStartTimeIso) ||
+      !(await isDescendantOf(record.listenerPid, record.wrapperPid, adapter)) ||
+      adapter.readStateFile(stateFilePath) !== raw) {
+    throw new T20LifecycleError('LISTENER_OWNERSHIP_MISMATCH', 'Process ancestry or launch record changed.');
+  }
+  const term = await adapter.terminateProcess(record.listenerPid, true, record.listenerStartTimeIso);
   if (!term.signaled) {
     throw new T20LifecycleError(
       'SHUTDOWN_SIGNAL_FAILED',
@@ -545,12 +650,12 @@ export async function stopPilotServer(
     );
   }
 
-  adapter.removeStateFile(stateFilePath);
+
 
   let stoppedContainer: string | null = null;
-  if (stopDatabaseContainer && record.databaseContainerName) {
-    assertNotProtectedTarget(record.port, record.workingDirectory, record.databaseContainerName);
-    const dbRes = await adapter.stopDatabaseContainer(record.databaseContainerName);
+  if (stopDatabaseContainer && record.databaseContainerName && record.databaseContainerId) {
+    const id = await verifyContainer(adapter, record.mode, record.databaseContainerName, record.databasePort, record.databaseContainerId);
+    const dbRes = await adapter.stopDatabaseContainer(id);
     if (!dbRes.stopped) {
       throw new T20LifecycleError(
         'DB_STOP_FAILED',
@@ -560,10 +665,14 @@ export async function stopPilotServer(
     stoppedContainer = record.databaseContainerName;
   }
 
+  if (adapter.readStateFile(stateFilePath) !== raw) {
+    throw new T20LifecycleError('STATE_CHANGED', 'State changed during shutdown. Reconcile before restarting.');
+  }
+  adapter.removeStateFile(stateFilePath);
   return {
     stoppedLaunchId: record.launchId,
     stoppedListenerPid: record.listenerPid,
-    graceful: true,
+    graceful: term.graceful ?? true,
     databaseContainerStopped: stoppedContainer,
   };
 }
@@ -572,6 +681,16 @@ export async function restartPilotServer(
   startOptions: StartPilotServerOptions,
   adapter: LifecycleAdapter = createDefaultLifecycleAdapter()
 ): Promise<{ stopped: StopPilotServerResult; started: T20PilotLifecycleRecord }> {
+  const next = await preflight(startOptions, adapter);
+  const raw = adapter.readStateFile(startOptions.stateFilePath);
+  if (raw !== null) {
+    const current = parseLifecycleRecord(raw);
+    if (current.mode !== startOptions.mode || next.databasePort !== current.databasePort ||
+        next.databaseContainerId !== current.databaseContainerId ||
+        (startOptions.databaseContainerName ?? null) !== current.databaseContainerName) {
+      throw new T20LifecycleError('RESTART_TARGET_CHANGED', 'Restart cannot switch modes or databases.');
+    }
+  }
   const stopped = await stopPilotServer(
     {
       stateFilePath: startOptions.stateFilePath,
@@ -586,7 +705,7 @@ export async function restartPilotServer(
 }
 
 function queryWindowsTcpListeners(port: number): ObservedTcpListener[] {
-  const ps = `$r = @(Get-NetTCPConnection -State Listen -LocalPort ${port} -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,OwningProcess); if ($r.Count -gt 0) { $r | ConvertTo-Json -Compress }; exit 0`;
+  const ps = `$ErrorActionPreference = 'Stop'; $r = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq ${port} } | Select-Object LocalAddress,LocalPort,OwningProcess); if ($r.Count -gt 0) { $r | ConvertTo-Json -Compress }; exit 0`;
   const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
     windowsHide: true,
     encoding: 'utf8',
@@ -604,7 +723,7 @@ function queryWindowsTcpListeners(port: number): ObservedTcpListener[] {
 }
 
 function queryWindowsProcess(pid: number): ObservedProcessInfo | null {
-  const ps = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue; if ($p) { [PSCustomObject]@{ ProcessId=$p.ProcessId; ParentProcessId=$p.ParentProcessId; Name=$p.Name; CreationDate=$p.CreationDate.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress }; exit 0`;
+  const ps = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue; if ($p) { [PSCustomObject]@{ ProcessId=$p.ProcessId; ParentProcessId=$p.ParentProcessId; Name=$p.Name; CreationDate=(Get-Process -Id $p.ProcessId -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress }; exit 0`;
   const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
     windowsHide: true,
     encoding: 'utf8',
@@ -635,8 +754,9 @@ function queryPosixTcpListeners(port: number): ObservedTcpListener[] {
       .map((s) => Number.parseInt(s.trim(), 10))
       .filter((n) => Number.isInteger(n) && n > 0)
       .map((pid) => ({ localAddress: '127.0.0.1', localPort: port, owningPid: pid }));
-  } catch {
-    return [];
+  } catch (err) {
+    if ((err as { status?: number }).status === 1 && !String((err as { stderr?: string }).stderr ?? '').trim()) return [];
+    throw new T20LifecycleError('PROBE_FAILED', 'Could not determine TCP listener ownership.');
   }
 }
 
@@ -668,6 +788,25 @@ export function createDefaultLifecycleAdapter(): LifecycleAdapter {
       isWin ? queryWindowsTcpListeners(port) : queryPosixTcpListeners(port),
     inspectProcess: async (pid) =>
       isWin ? queryWindowsProcess(pid) : queryPosixProcess(pid),
+    verifyBuild: (root) => {
+      for (const relative of ['node_modules/next/dist/bin/next', '.next/BUILD_ID']) {
+        const file = path.resolve(root, relative);
+        if (!fs.existsSync(file) || !fs.statSync(file).isFile() || fs.statSync(file).size === 0) {
+          throw new T20LifecycleError('BUILD_NOT_READY', 'Missing Next.js runtime or production build.');
+        }
+      }
+    },
+    inspectDatabaseContainer: async (name) => {
+      // Request only identity and network metadata. Docker inspect without a format can leak environment secrets.
+      const format = '{{.Id}} {{.Name}} {{.State.Running}} {{json (index .NetworkSettings.Ports "5432/tcp")}}';
+      const result = execFileSync('docker', ['container', 'inspect', '--format', format, name], {
+        encoding: 'utf8', windowsHide: true, stdio: 'pipe', timeout: 10_000,
+      }).trim();
+      const [id, canonicalName, running, ...ports] = result.split(' ');
+      const bindings = JSON.parse(ports.join(' '));
+      if (!Array.isArray(bindings)) return null;
+      return { id, name: canonicalName.slice(1), running: running === 'true', bindings };
+    },
     spawnServer: async ({ workingDirectory, host, port, env }) => {
       const nextBin = path.resolve(workingDirectory, 'node_modules/next/dist/bin/next');
       if (!fs.existsSync(nextBin)) {
@@ -690,34 +829,49 @@ export function createDefaultLifecycleAdapter(): LifecycleAdapter {
       const wrapperInfo = isWin ? queryWindowsProcess(child.pid) : queryPosixProcess(child.pid);
       return {
         wrapperPid: child.pid,
-        wrapperStartTimeIso: wrapperInfo?.startTimeIso ?? new Date().toISOString(),
+        wrapperStartTimeIso: wrapperInfo?.startTimeIso ?? null,
       };
     },
     checkHealthReady: async (readinessUrl) => {
       try {
-        const res = await fetch(readinessUrl, { redirect: 'manual' });
+        const res = await fetch(readinessUrl, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
         const bodyText = await res.text().catch(() => '');
         return { ok: res.ok, status: res.status, bodyText };
       } catch {
         return { ok: false, status: 0, bodyText: '' };
       }
     },
-    terminateProcess: async (pid, graceful) => {
+    terminateProcess: async (pid, graceful, expectedStart) => {
       try {
-        if (isWin && graceful) {
-          // On Windows, console-less Node HTTP servers ignore WM_CLOSE; stop strictly the single verified PID (never /T wrapper tree).
-          process.kill(pid);
+        if (!Number.isSafeInteger(pid) || pid <= 0) return { signaled: false };
+        if (isWin) {
+          // Keep the process handle open between the last identity check and termination.
+          const ps = `$ErrorActionPreference = 'Stop'
+$p = Get-Process -Id ${pid}
+try {
+  $null = $p.Handle
+  if ($p.ProcessName -ne 'node' -or $p.StartTime.ToUniversalTime().ToString('o') -cne $env:T20_EXPECTED_START) { exit 2 }
+  $p.Kill()
+} finally { $p.Dispose() }`;
+          execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+            env: { ...process.env, T20_EXPECTED_START: expectedStart },
+            windowsHide: true, stdio: 'pipe', timeout: 10_000,
+          });
         } else {
+          const proc = queryPosixProcess(pid);
+          if (!proc || !isNodeProcessName(proc.name) || !startTimesMatch(proc.startTimeIso, expectedStart)) {
+            return { signaled: false, error: 'Process identity changed before termination.' };
+          }
           process.kill(pid, graceful ? 'SIGTERM' : 'SIGKILL');
         }
-        return { signaled: true };
+        return { signaled: true, graceful: !isWin && graceful };
       } catch (err) {
         return { signaled: false, error: err instanceof Error ? err.message : String(err) };
       }
     },
-    stopDatabaseContainer: async (containerName) => {
+    stopDatabaseContainer: async (containerId) => {
       try {
-        execFileSync('docker', ['stop', containerName], { windowsHide: true, stdio: 'pipe' });
+        execFileSync('docker', ['stop', containerId], { windowsHide: true, stdio: 'pipe' });
         return { stopped: true };
       } catch (err) {
         return { stopped: false, error: err instanceof Error ? err.message : String(err) };
@@ -765,17 +919,23 @@ async function runCli() {
   }
 
   const adapter = createDefaultLifecycleAdapter();
-  const mode: T20PilotMode =
-    process.env.LAWOFFICE_T20_PILOT_MODE === 'PILOT_DISPOSABLE_VERIFY'
-      ? 'PILOT_DISPOSABLE_VERIFY'
-      : 'PILOT_PERSISTENT';
+  const mode = process.env.LAWOFFICE_T20_PILOT_MODE;
+  if (portRaw !== undefined && !/^[1-9][0-9]{0,4}$/.test(portRaw)) {
+    throw new T20LifecycleError('INVALID_ARGS', 'Expected a numeric port.');
+  }
   const port = portRaw ? Number.parseInt(portRaw, 10) : mode === 'PILOT_DISPOSABLE_VERIFY' ? 3210 : 3200;
 
-  if (command === 'start') {
-    const record = await startPilotServer(
-      { mode, workingDirectory, port, stateFilePath, env: process.env, databaseContainerName: dbContainerName },
-      adapter
-    );
+  if (command === 'start' || command === 'restart') {
+    if (mode !== 'PILOT_DISPOSABLE_VERIFY' && mode !== 'PILOT_PERSISTENT') {
+      throw new T20LifecycleError('INVALID_MODE', 'An explicit pilot mode is required.');
+    }
+    const options = { mode, workingDirectory, port, stateFilePath, env: process.env, databaseContainerName: dbContainerName } satisfies StartPilotServerOptions;
+    if (command === 'restart') {
+      const result = await restartPilotServer(options, adapter);
+      console.log(JSON.stringify({ ok: true, action: 'restart', result }, null, 2));
+      return;
+    }
+    const record = await startPilotServer(options, adapter);
     console.log(JSON.stringify({ ok: true, action: 'start', record }, null, 2));
     return;
   }
@@ -794,15 +954,6 @@ async function runCli() {
     return;
   }
 
-  if (command === 'restart') {
-    const result = await restartPilotServer(
-      { mode, workingDirectory, port, stateFilePath, env: process.env, databaseContainerName: dbContainerName },
-      adapter
-    );
-    console.log(JSON.stringify({ ok: true, action: 'restart', result }, null, 2));
-    return;
-  }
-
   if (command === 'status') {
     const raw = adapter.readStateFile(stateFilePath);
     if (!raw) {
@@ -810,9 +961,12 @@ async function runCli() {
       return;
     }
     const record = parseLifecycleRecord(raw);
+    checkBinding(record.mode, record.port, record.workingDirectory, stateFilePath);
     const listeners = await adapter.probeTcpListeners(record.port);
     const procInfo = await adapter.inspectProcess(record.listenerPid);
-    const health = await adapter.checkHealthReady(record.readinessUrl);
+    const matches = listeners.length === 1 && listeners[0].owningPid === record.listenerPid &&
+      startTimesMatch(procInfo?.startTimeIso, record.listenerStartTimeIso);
+    const health = matches ? await adapter.checkHealthReady(record.readinessUrl) : { status: null };
     console.log(
       JSON.stringify(
         {

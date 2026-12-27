@@ -21,6 +21,7 @@ import {
   loadEnvFile,
 } from './env-guard';
 import {
+  validatePilotEndpoint,
   startPilotServer,
   stopPilotServer,
 } from './pilot-lifecycle';
@@ -35,6 +36,7 @@ import {
 } from './dry-run-evaluator';
 import { T20_PILOT_OWNER_EMAIL, T20_PILOT_OWNER_NAME } from './dataset-spec';
 import { seedT20PilotData, type SeedT20Manifest } from './seed-pilot';
+import { cleanupRehearsal } from './rehearsal-cleanup';
 import { countPdfPages } from './synthetic-files';
 
 function getCliArg(args: string[], flag: string, fallback: string): string {
@@ -129,7 +131,7 @@ async function main() {
   const envFile = getCliArg(args, '--env-file', 'D:\\LawOffice-T20-R1-Runtime\\config\\test.env');
   const evidenceRoot = getCliArg(args, '--evidence-dir', 'D:\\LawOffice-T20-R1-Evidence');
   const fixturesDir = getCliArg(args, '--fixtures-dir', 'D:\\LawOffice-T20-R1-Runtime\\fixtures-dryrun');
-  const testPort = Number.parseInt(getCliArg(args, '--port', '3210'), 10);
+  const testPort = Number(getCliArg(args, '--port', '3210'));
   const stateFilePath = getCliArg(
     args,
     '--state-file',
@@ -138,8 +140,12 @@ async function main() {
   const screenshotsDir = path.join(evidenceRoot, 'screenshots');
   const baseUrl = `http://127.0.0.1:${testPort}`;
 
-  fs.mkdirSync(screenshotsDir, { recursive: true });
   loadEnvFile(envFile, { override: true });
+  validatePilotEndpoint({
+    mode: 'PILOT_DISPOSABLE_VERIFY', workingDirectory: process.cwd(),
+    port: testPort, stateFilePath, env: process.env,
+  });
+  fs.mkdirSync(screenshotsDir, { recursive: true });
 
   const dryRunDbName = `lawoffice_t20_dryrun_${Date.now()}_test`;
   const dedicated = await createSafeDedicatedT20Database(
@@ -153,18 +159,7 @@ async function main() {
     { baseEnv: process.env, repoRoot: process.cwd() }
   );
 
-  deployMigrationsToDatabase(dedicated.url);
-
-  await closeDbPool();
-  (globalThis as Record<string, unknown>).__lawoffice_prisma = undefined;
-  (process.env as Record<string, string | undefined>).NODE_ENV = 'test';
-  process.env.DATABASE_URL = dedicated.validated.dummyDatabaseUrl;
-  process.env.TEST_DATABASE_URL = dedicated.url;
-  process.env.LAWOFFICE_T20_EXPECTED_DB = dryRunDbName;
-  getEnv(true);
-
-  const pool: Pool = dedicated.pool;
-  const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
+  let client: PrismaClient | undefined;
   let serverStarted = false;
   let browser: Browser | null = null;
   const checks: DryRunCheck[] = [];
@@ -177,6 +172,19 @@ async function main() {
   };
 
   try {
+    deployMigrationsToDatabase(dedicated.url);
+
+    await closeDbPool();
+    (globalThis as Record<string, unknown>).__lawoffice_prisma = undefined;
+    (process.env as Record<string, string | undefined>).NODE_ENV = 'test';
+    process.env.DATABASE_URL = dedicated.validated.dummyDatabaseUrl;
+    process.env.TEST_DATABASE_URL = dedicated.url;
+    process.env.LAWOFFICE_T20_EXPECTED_DB = dryRunDbName;
+    getEnv(true);
+
+    const pool: Pool = dedicated.pool;
+    const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
+    client = prisma;
     // 1. Provision disposable synthetic pilot owner with real TOTP MFA
     const password = `T20DryRun!${Date.now()}Aa9`;
     const provisioned = await provisionOwner({
@@ -1028,18 +1036,27 @@ async function main() {
     await mobileCtx.close();
     await tabletCtx.close();
     await desktopCtx.close();
+  } catch (error) {
+    record({
+      id: 'RUN-ERROR', section: 'DRY_RUN', scenario: 'Complete all rehearsal steps',
+      expected: 'No uncaught errors', actual: 'Rehearsal aborted before completion.', status: 'FAIL',
+    });
+    throw error;
   } finally {
-    if (browser) await browser.close().catch(() => undefined);
-    if (serverStarted) {
-      await stopPilotServer({
-        stateFilePath,
-        expectedPort: testPort,
-        expectedWorkingDirectory: process.cwd(),
+    const cleanup = await cleanupRehearsal({
+      browser: browser ? () => browser!.close() : undefined,
+      server: serverStarted ? () => stopPilotServer({
+        stateFilePath, expectedPort: testPort, expectedWorkingDirectory: process.cwd(),
         stopDatabaseContainer: false,
-      }).catch((err) => {
-        console.error('[T20-DRYRUN-STOP-WARN]', err instanceof Error ? err.message : String(err));
-      });
-    }
+      }) : undefined,
+      prisma: client ? () => client!.$disconnect() : undefined,
+      pool: async () => {
+        await closeDbPool();
+        (globalThis as Record<string, unknown>).__lawoffice_prisma = undefined;
+      },
+      database: () => dedicated.drop(),
+    });
+    cleanup.forEach(record);
 
     const evaluation = evaluateDryRunSummary(checks, REQUIRED_T20_DRY_RUN_CHECK_IDS);
     const summary = {
@@ -1071,12 +1088,6 @@ async function main() {
       process.exitCode = 1;
     }
 
-    await prisma.$disconnect();
-    await closeDbPool();
-    (globalThis as Record<string, unknown>).__lawoffice_prisma = undefined;
-    await dedicated.drop().catch((err) => {
-      console.error('[T20-DRYRUN-DROP-WARN]', err instanceof Error ? err.message : String(err));
-    });
   }
 }
 

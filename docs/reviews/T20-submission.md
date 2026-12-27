@@ -212,3 +212,15 @@ See [`docs/pilot/T20/OWNER-HANDOFF.md`](../pilot/T20/OWNER-HANDOFF.md) Section 3
 - **Scaling method distinction:** Automated checks use CSS root font-size scaling (`32px = 200%`). Real browser pinch/page zoom, physical mobile/tablet devices, paper fallback, and NVDA/VoiceOver screen-reader sessions remain `NOT RUN`.
 - **Full matrix verification:** Full unit (`757`), both integration shards, all 8 Playwright E2E shards, `Release Verify (linux/amd64)`, `Release Verify (linux/arm64)`, `Lint, Test, and Build`, and `validate-planning` are executed and verified on hosted GitHub Actions CI for the final pushed PR #42 commit.
 - **Evidence isolation:** Original `14e963b` `17/17` report remains historical context in `D:\LawOffice-T20-Evidence`; Round 1 fresh evidence lives separately in `D:\LawOffice-T20-R1-Evidence`.
+
+## Phase A review corrections — Round 2
+
+The owner directly assigned this correction to Codex for the existing PR #42. Single session, zero subagents. Scope covers only the pilot lifecycle, rehearsal verdict, regression tests and accompanying records. No product UI changes, deployment, protected runtime rollout, lawyer observation, acceptance or T21 work.
+
+- R2-01 checks exact process creation time and launch ancestry. Windows termination checks the opened process handle again.
+- R2-02 records the full Docker ID and verified database port, verifies the live PostgreSQL binding before shutdown and checks again before stopping by ID.
+- R2-03 validates the launch environment, build and database association before restarting. A failed preflight keeps the old listener and state.
+- R2-04 checks the effective port, mode and configured application URLs without filling in a missing mode. The rehearsal verifies these before database creation.
+- R2-05 makes teardown part of the result. A failed server shutdown blocks dropping the database. Failed or missing cleanup steps prevent a successful verdict.
+
+Evidence for this round is separate from the earlier runs. The local lifecycle and cleanup tests use mock process and container adapters for negative controls. The disposable rehearsal uses a real local Windows Next.js server, Chromium and PostgreSQL. The first Round 2 technical run passed 24 workflow checks plus five cleanup checks. See the PR body for final revision checks and test totals. Human AC-18 acceptance remains pending.

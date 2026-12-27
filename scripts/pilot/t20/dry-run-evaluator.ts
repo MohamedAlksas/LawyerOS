@@ -36,6 +36,11 @@ export const REQUIRED_T20_DRY_RUN_CHECK_IDS = Object.freeze([
   'FAIL-B3-SAFE-RETRY',
   'FAIL-DE-TWO-DEVICE-CONFLICT',
   'FAIL-H-SESSION-REVOKED',
+  'CLEANUP-BROWSER',
+  'CLEANUP-SERVER',
+  'CLEANUP-PRISMA',
+  'CLEANUP-POOL',
+  'CLEANUP-DATABASE',
 ]);
 
 export interface ConcurrentConflictObservation {

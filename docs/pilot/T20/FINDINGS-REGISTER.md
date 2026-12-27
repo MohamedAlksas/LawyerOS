@@ -24,6 +24,18 @@
 
 > *Historical note:* Original Round 0 (`14e963b`) `17/17` report remains untouched in `D:\LawOffice-T20-Evidence\dry-run-results.json`. Round 1 fresh results reside in `D:\LawOffice-T20-R1-Evidence\`.
 
+### Round 2 follow-up to R1-03 and the technical verdict
+
+| ID | Change | Regression evidence |
+|---|---|---|
+| R2-01 | Exact process start and wrapper identity required | Replacement after 1, 2000 or 2500 ms, changed ancestry |
+| R2-02 | Pin full Docker ID and scope by name and PostgreSQL binding | Substituted name, ID, binding and missing container, including a change after application exit |
+| R2-03 | Validate before stopping for restart | Invalid auth, missing DB, missing build and conflicting launch options leave current state intact |
+| R2-04 | Explicit environment mode and matching listener URLs | Missing mode, persistent port, conflicting PORT and URL cases |
+| R2-05 | Require five teardown outcomes before PASS | Failure injection for each release step and blocked database removal after shutdown failure |
+
+See `tests/unit/t20-pilot-lifecycle.test.ts` and `tests/unit/t20-rehearsal-cleanup.test.ts`. These are technical findings only.
+
 ## 2. Actual Lawyer Observation Findings (Phase B — Empty)
 
 > **Status:** `NOT RUN — Awaiting actual observed participation by the project owner's father.`

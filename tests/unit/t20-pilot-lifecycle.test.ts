@@ -20,7 +20,11 @@ const BASE_TIME = new Date('2026-12-27T01:00:00.000Z');
 const SAFE_WORKDIR = path.resolve('D:\\Lawyer-T20-R1-Work');
 const SAFE_STATE_FILE = path.resolve('D:\\LawOffice-T20-R1-Runtime\\logs\\test-server.json');
 
+const DB_ID = 'a'.repeat(64);
 const SAFE_ENV: Record<string, string> = {
+  BETTER_AUTH_SECRET: 'synthetic-auth-value-for-isolated-tests-only',
+  PARTY_IDENTITY_ENCRYPTION_KEY: 'a'.repeat(64),
+  PARTY_IDENTITY_KEY_ID: 'k2026_01',
   LAWOFFICE_T20_PILOT_MODE: 'PILOT_DISPOSABLE_VERIFY',
   LAWOFFICE_T20_EXPECTED_DB: 'lawoffice_t20_r1_test',
   LAWOFFICE_T20_EXPECTED_PORT: '55441',
@@ -64,6 +68,10 @@ function makeMockAdapter(overrides: Partial<MockState> = {}): {
   };
 
   const adapter: LifecycleAdapter = {
+    verifyBuild: () => {},
+    inspectDatabaseContainer: async name => ({
+      id: DB_ID, name, running: true, bindings: [{ HostIp: '127.0.0.1', HostPort: '55441' }],
+    }),
     now: () => new Date(state.clockMs),
     probeTcpListeners: async () => [...state.listeners],
     inspectProcess: async (pid) => state.processes.get(pid) ?? null,
@@ -132,6 +140,8 @@ function makeValidRecord(overrides: Partial<T20PilotLifecycleRecord> = {}): T20P
     listenerProcessName: 'node.exe',
     readinessUrl: 'http://127.0.0.1:3219/api/health/ready',
     databaseContainerName: 'lawoffice-t20-r1-test-pg',
+    databaseContainerId: DB_ID,
+    databasePort: 55441,
     ...overrides,
   };
 }
@@ -196,7 +206,7 @@ describe('R1-03 — T20 Verified Pilot Lifecycle & Safe Shutdown', () => {
     expect(stopped.graceful).toBe(true);
     expect(stopped.databaseContainerStopped).toBe('lawoffice-t20-r1-test-pg');
     expect(state.terminatedPids).toEqual([40002, 40002]); // NEVER killed wrapper PID 40001!
-    expect(state.stoppedContainers).toEqual(['lawoffice-t20-r1-test-pg']);
+    expect(state.stoppedContainers).toEqual([DB_ID]);
     expect(state.stateContent).toBeNull();
   });
 
@@ -327,6 +337,7 @@ describe('R1-03 — T20 Verified Pilot Lifecycle & Safe Shutdown', () => {
       stateContent: JSON.stringify(rec),
       listeners: [{ localAddress: '127.0.0.1', localPort: 3219, owningPid: rec.listenerPid }],
       processes: new Map([
+        [rec.wrapperPid, { pid: rec.wrapperPid, parentPid: 1, name: 'node.exe', startTimeIso: rec.wrapperStartTimeIso }],
         [rec.listenerPid, { pid: rec.listenerPid, parentPid: rec.wrapperPid, name: 'node.exe', startTimeIso: rec.listenerStartTimeIso }],
       ]),
       stopClosesListener: false,
@@ -352,7 +363,7 @@ describe('R1-03 — T20 Verified Pilot Lifecycle & Safe Shutdown', () => {
     expect(valid.listenerPid).toBe(40002);
   });
 
-  it('runs a real disposable loopback HTTP server through default adapter start/health/stop verification', async () => {
+  it('checks live loopback ownership, occupied-port refusal and readiness with the default adapter', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lawoffice-t20-lifecycle-'));
     const stateFile = path.join(tmpDir, 'server-state.json');
     const server = http.createServer((req, res) => {
@@ -402,5 +413,79 @@ describe('R1-03 — T20 Verified Pilot Lifecycle & Safe Shutdown', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+const startOptions = {
+  mode: 'PILOT_DISPOSABLE_VERIFY' as const, workingDirectory: SAFE_WORKDIR,
+  port: 3219, stateFilePath: SAFE_STATE_FILE, env: SAFE_ENV, databaseContainerName: 'lawoffice-t20-r1-test-pg',
+};
+const stopOptions = { stateFilePath: SAFE_STATE_FILE, stopDatabaseContainer: true };
+
+describe('T20 Round 2 — lifecycle fail-closed cases', () => {
+  it.each([1, 2000, 2500])('rejects a replacement process even %i ms later', async delta => {
+    const { adapter, state } = makeMockAdapter();
+    const rec = await startPilotServer(startOptions, adapter);
+    state.processes.get(rec.listenerPid)!.startTimeIso = new Date(BASE_TIME.getTime() + delta).toISOString();
+    await expectLifecycleError(() => stopPilotServer(stopOptions, adapter), 'PID_REUSED');
+    expect(state.terminatedPids).toEqual([]);
+    expect(state.stoppedContainers).toEqual([]);
+  });
+
+  it.each(['name', 'id', 'binding', 'ancestor', 'unavailable'])('rejects changed %s before shutdown', async change => {
+    const { adapter, state } = makeMockAdapter();
+    const rec = await startPilotServer(startOptions, adapter);
+    const live = (await adapter.inspectDatabaseContainer(startOptions.databaseContainerName))!;
+    if (change === 'name') state.stateContent = JSON.stringify({ ...rec, databaseContainerName: 'other-service' });
+    if (change === 'id') live.id = 'b'.repeat(64);
+    if (change === 'binding') live.bindings[0].HostPort = '55440';
+    if (change === 'ancestor') state.processes.get(rec.listenerPid)!.parentPid = 1;
+    adapter.inspectDatabaseContainer = async () => change === 'unavailable' ? null : live;
+    await expect(stopPilotServer(stopOptions, adapter)).rejects.toThrow(T20LifecycleError);
+    expect(state.terminatedPids).toEqual([]);
+    expect(state.stoppedContainers).toEqual([]);
+    expect(state.stateContent).not.toBeNull();
+  });
+
+  it('rechecks the immutable Docker ID after application exit', async () => {
+    const { adapter, state } = makeMockAdapter();
+    await startPilotServer(startOptions, adapter);
+    const inspect = adapter.inspectDatabaseContainer;
+    adapter.inspectDatabaseContainer = async name => state.terminatedPids.length ? null : inspect(name);
+    await expectLifecycleError(() => stopPilotServer(stopOptions, adapter), 'DB_IDENTITY_MISMATCH');
+    expect(state.stoppedContainers).toEqual([]);
+    expect(state.stateContent).not.toBeNull();
+  });
+
+  it.each(['missing DB', 'invalid auth', 'wrong container', 'no build', 'wrong port', 'missing mode'])('keeps the old instance on failed restart preflight: %s', async cause => {
+    const { adapter, state } = makeMockAdapter();
+    await startPilotServer(startOptions, adapter);
+    const before = state.stateContent;
+    const opts = { ...startOptions, env: { ...SAFE_ENV } };
+    if (cause === 'invalid auth') delete opts.env.BETTER_AUTH_SECRET;
+    if (cause === 'missing DB') delete opts.env.DATABASE_URL;
+    if (cause === 'wrong container') opts.databaseContainerName = 'another-service';
+    if (cause === 'no build') adapter.verifyBuild = () => { throw new Error('missing build'); };
+    if (cause === 'wrong port') opts.port = 3200;
+    if (cause === 'missing mode') delete opts.env.LAWOFFICE_T20_PILOT_MODE;
+    await expect(restartPilotServer(opts, adapter)).rejects.toThrow();
+    expect(state.terminatedPids).toEqual([]);
+    expect(state.stoppedContainers).toEqual([]);
+    expect(state.listeners).toHaveLength(1);
+    expect(state.stateContent).toBe(before);
+  });
+
+  it.each([
+    [3200, {}], [3218, {}], [3219, { PORT: '3200' }],
+    [3219, { LAWOFFICE_T20_PILOT_MODE: undefined }],
+    [3219, { LAWOFFICE_T20_PILOT_MODE: 'PILOT_PERSISTENT' }],
+    [3219, { BETTER_AUTH_URL: undefined, LAWOFFICE_T20_APP_URL: undefined }],
+    [3219, { LAWOFFICE_T20_APP_URL: 'http://127.0.0.1:3200' }],
+  ] as const)('refuses inconsistent port/URL/mode on %i', async (port, overrides) => {
+    const { adapter, state } = makeMockAdapter();
+    await expect(startPilotServer({ ...startOptions, port, env: { ...SAFE_ENV, ...overrides } }, adapter)).rejects.toThrow();
+    expect(state.listeners).toEqual([]);
+    expect(state.terminatedPids).toEqual([]);
+    expect(state.stateContent).toBeNull();
   });
 });

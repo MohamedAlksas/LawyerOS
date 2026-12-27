@@ -41,6 +41,10 @@ Start-Process "msedge.exe" "--user-data-dir=D:\LawOffice-T20-Runtime\browser-pro
 
 ## 4. Verified Startup (`scripts/pilot/t20/pilot-lifecycle.ts`)
 
+Round 2 requires an explicit `LAWOFFICE_T20_PILOT_MODE`, a matching loopback application URL and a built Next.js application. Use `PILOT_PERSISTENT` only on `3200` with database port `55440`. For `PILOT_DISPOSABLE_VERIFY` choose a separate port, database and directory. Clear any unrelated inherited `PORT`. Set the auth and pilot URLs to the same `http://127.0.0.1:<port>` origin. When managing PostgreSQL through this helper, make Docker available on PATH. Persistent mode uses `lawoffice-t20-pilot-pg`. Disposable names follow `lawoffice-t20-test-pg` or `lawoffice-t20-r<number>-test-pg`. The single loopback mapping for container port 5432 must match the validated database port.
+
+Restart checks the replacement environment, build, paths, listener port, mode and managed database identity before taking down the current listener. A preflight refusal preserves the existing instance. Runtime failure after preflight can still require manual recovery. After a failed start, inspect state, listener ownership and the database before retrying.
+
 Unconditional `taskkill /PID ... /T /F` against a stale wrapper PID is **retired**. Use the verified lifecycle helper, which:
 1. Refuses to start if a lifecycle state file already exists (`EXISTING_STATE_FILE`) or the target loopback port is already occupied (`PORT_ALREADY_OCCUPIED`).
 2. Refuses protected owner preview ports (`3001`, `12015`) and paths (`Diwan-Preview`).
@@ -67,23 +71,24 @@ npx.cmd tsx scripts/pilot/t20/pilot-lifecycle.ts status `
   --state-file D:\LawOffice-T20-Runtime\logs\pilot-server.json
 ```
 
-## 5. Verified Graceful Shutdown & Restart
+## 5. Verified Shutdown & Restart
 
 Before stopping any process or container, `pilot-lifecycle.ts stop`:
 1. Validates the state JSON schema, `appIdentity`, port, working directory, and protected-target blocklist.
 2. Re-probes the live TCP listener on `127.0.0.1:<port>` and refuses `STALE_STATE_NO_LISTENER`, `AMBIGUOUS_LISTENER`, or `LISTENER_PID_MISMATCH`.
 3. Re-inspects the OS process and verifies **both** process name and creation timestamp match the recorded instance (preventing PID-reuse kills).
 4. **Every refusal exits nonzero with zero side effects** (never calls termination or `docker stop`).
-5. Signals **only the verified listener PID** (graceful shutdown), confirms the TCP listener closes, removes the state file, and stops the DB container **only** if `--stop-db` was passed **and** application shutdown succeeded.
+5. Confirms the wrapper start time and process ancestry. Requires exact creation times, including subsecond precision where available. On Windows the helper rechecks a pinned process handle and terminates that specific process. Windows termination is not a graceful application drain. Finish any active test operation first.
+6. For `--stop-db`, verifies the saved full Docker ID, name, running state and loopback mapping before touching the application and again after confirming the listener closed. It stops by immutable ID. A changed or missing container blocks the operation. After partial failure, preserve the record and inspect both resources manually. A legacy record without binding metadata cannot authorize a stop. Archive it only after confirming the old instance is gone.
 
 ```powershell
-# Graceful app-only shutdown (DB stays running, data & volume preserved)
+# Verified app-only shutdown (DB stays running, data & volume preserved)
 npx.cmd tsx scripts/pilot/t20/pilot-lifecycle.ts stop `
   --state-file D:\LawOffice-T20-Runtime\logs\pilot-server.json `
   --port 3200 `
   --working-dir D:\Lawyer-T20-Pilot
 
-# Graceful app + DB container stop (preserves volume lawoffice_t20_pilot_pgdata!)
+# Verified app + DB container stop (preserves volume lawoffice_t20_pilot_pgdata!)
 npx.cmd tsx scripts/pilot/t20/pilot-lifecycle.ts stop `
   --state-file D:\LawOffice-T20-Runtime\logs\pilot-server.json `
   --port 3200 `
@@ -111,6 +116,10 @@ When the project owner later chooses to roll out an approved revision to `D:\Law
 3. Archive (do not silently overwrite) the historical `pilot-server.pid` file as `pilot-server.pid.round0-retired`.
 4. Pull/build the owner-approved revision inside `D:\Lawyer-T20-Pilot` (only when explicitly authorized by the owner).
 5. Start the server using `pilot-lifecycle.ts start` writing the new verified `pilot-server.json` state file.
+
+### Technical rehearsal cleanup
+
+The 24 workflow checks and five cleanup checks must all succeed. Inspect `CLEANUP-BROWSER`, `CLEANUP-SERVER`, `CLEANUP-PRISMA`, `CLEANUP-POOL` and `CLEANUP-DATABASE` in the new run's JSON. Missing, failed or blocked cleanup prevents PASS. If stopping the server fails, the dedicated database is retained. Reconcile the exact verified listener and owned disposable database before retrying. Never remove an unrelated container or volume. Keep earlier evidence directories intact.
 
 ## 6. Date-Correct Synthetic Data & Non-Destructive Future Start Dates (R1-04)
 
