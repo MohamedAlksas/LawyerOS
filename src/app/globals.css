@@ -570,6 +570,10 @@ html[data-diwan-launch="pending"] body {
   background-color: #092522;
 }
 
+[data-diwan-launch-backdrop="true"] {
+  contain: layout style paint;
+}
+
 .diwan-launch-motto::before,
 .diwan-launch-motto::after {
   content: "";

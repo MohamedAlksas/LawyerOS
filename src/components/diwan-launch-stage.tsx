@@ -28,7 +28,9 @@ const STAGE_BG_STYLE: React.CSSProperties = {
     'radial-gradient(ellipse at 49% 42%, #20584b 0%, #143f37 34%, #0e302b 65%, #071e1d 100%)',
 };
 
-const DUST_PARTICLES: ReadonlyArray<readonly [number, number, number, number]> = Array.from(
+type DustParticle = readonly [number, number, number, number];
+
+const DUST_PARTICLES: ReadonlyArray<DustParticle> = Array.from(
   { length: 52 },
   (_, i) => [
     0.5 + 0.47 * Math.sin(i * 632.1),
@@ -37,6 +39,63 @@ const DUST_PARTICLES: ReadonlyArray<readonly [number, number, number, number]> =
     i * 6.84,
   ]
 );
+
+const DUST_PARTICLES_MOBILE: ReadonlyArray<DustParticle> = Array.from(
+  { length: 28 },
+  (_, i) => DUST_PARTICLES[Math.floor((i * DUST_PARTICLES.length) / 28)]
+);
+
+const DUST_BUCKET_COUNT = 4;
+const DUST_BUCKET_BASE_ALPHAS: ReadonlyArray<number> = [0.1975, 0.2925, 0.3875, 0.4825];
+const DUST_FILL_COLOR = '#F4D38F';
+
+function isLowCapabilityDevice(viewW: number): boolean {
+  if (viewW <= 768) return true;
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.hardwareConcurrency === 'number' &&
+    navigator.hardwareConcurrency <= 4
+  ) {
+    return true;
+  }
+  return false;
+}
+
+interface DustBuckets {
+  xs: Float32Array[];
+  ys: Float32Array[];
+  rs: Float32Array[];
+  counts: Int16Array;
+}
+
+function createDustBuckets(): DustBuckets {
+  return {
+    xs: Array.from({ length: DUST_BUCKET_COUNT }, () => new Float32Array(DUST_PARTICLES.length)),
+    ys: Array.from({ length: DUST_BUCKET_COUNT }, () => new Float32Array(DUST_PARTICLES.length)),
+    rs: Array.from({ length: DUST_BUCKET_COUNT }, () => new Float32Array(DUST_PARTICLES.length)),
+    counts: new Int16Array(DUST_BUCKET_COUNT),
+  };
+}
+
+function releaseCanvas(cv: HTMLCanvasElement | null, ctx: CanvasRenderingContext2D | null): void {
+  if (!cv) return;
+  try {
+    if (ctx && cv.width > 0 && cv.height > 0) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, cv.width, cv.height);
+    }
+    cv.width = 0;
+    cv.height = 0;
+  } catch {
+    // Ignore canvas cleanup errors during teardown
+  }
+}
+
+function clearWillChange(el: HTMLElement | SVGElement | null): void {
+  if (el && el.style.willChange) {
+    el.style.willChange = '';
+  }
+}
 
 function clamp01(x: number): number {
   return Math.max(0, Math.min(1, x));
@@ -138,27 +197,138 @@ function collectSealRefs(svg: SVGSVGElement | null): SealRefs {
   return refs;
 }
 
-function paintSealAt(refs: SealRefs, idPrefix: string, t: number): void {
-  const shift = smooth(t, 920, 740);
+/** 0 = uninitialized, 1 = hidden, 2 = active, 3 = settled */
+type AnimPhase = 0 | 1 | 2 | 3;
 
+interface SealPaintState {
+  symbolPhase: AnimPhase;
+  symbolQ: number;
+  balancePhase: AnimPhase;
+  tiltQ: number;
+  nibPhase: AnimPhase;
+  nibQ: number;
+  lightPhase: AnimPhase;
+  lightShineQ: number;
+  lightOpacityQ: number;
+  beamPhase: { L: AnimPhase; R: AnimPhase };
+  beamQ: { L: number; R: number };
+  ropePhase: { L: AnimPhase; R: AnimPhase };
+  ropeQ: { L: number; R: number };
+  tracePhase: Partial<Record<TraceKey, AnimPhase>>;
+  traceDashQ: Partial<Record<TraceKey, number>>;
+  traceOpacityQ: Partial<Record<TraceKey, number>>;
+  growPhase: Partial<Record<PartKey, AnimPhase>>;
+  growQ: Partial<Record<PartKey, number>>;
+}
+
+function createSealPaintState(): SealPaintState {
+  return {
+    symbolPhase: 0,
+    symbolQ: -1,
+    balancePhase: 0,
+    tiltQ: 999999,
+    nibPhase: 0,
+    nibQ: -1,
+    lightPhase: 0,
+    lightShineQ: -1,
+    lightOpacityQ: -1,
+    beamPhase: { L: 0, R: 0 },
+    beamQ: { L: -1, R: -1 },
+    ropePhase: { L: 0, R: 0 },
+    ropeQ: { L: -1, R: -1 },
+    tracePhase: {},
+    traceDashQ: {},
+    traceOpacityQ: {},
+    growPhase: {},
+    growQ: {},
+  };
+}
+
+function paintSealAt(
+  refs: SealRefs,
+  state: SealPaintState,
+  idPrefix: string,
+  t: number
+): void {
+  const shift = smooth(t, 920, 740);
   if (refs.symbol) {
-    refs.symbol.setAttribute('transform', `translate(${-267.5 * (1 - shift)} 0)`);
+    if (shift <= 0) {
+      if (state.symbolPhase !== 1) {
+        refs.symbol.setAttribute('transform', 'translate(-267.5 0)');
+        state.symbolPhase = 1;
+        state.symbolQ = 0;
+      }
+    } else if (shift >= 1) {
+      if (state.symbolPhase !== 3) {
+        refs.symbol.removeAttribute('transform');
+        state.symbolPhase = 3;
+        state.symbolQ = 10000;
+      }
+    } else {
+      const q = Math.round(shift * 10000);
+      if (state.symbolPhase !== 2 || state.symbolQ !== q) {
+        refs.symbol.setAttribute('transform', `translate(${-267.5 * (1 - shift)} 0)`);
+        state.symbolPhase = 2;
+        state.symbolQ = q;
+      }
+    }
   }
 
   const trace = (key: TraceKey, start: number, duration: number) => {
     const a = smooth(t, start, duration);
+    const prevPhase = state.tracePhase[key] ?? 0;
     const pathEl = refs.traces[key];
-    if (pathEl) {
-      pathEl.setAttribute('stroke-dashoffset', String(1 - a));
-    }
     const groupEl = refs.parts[key];
-    if (groupEl) {
-      groupEl.style.opacity = String(clamp01(a * 18));
-      if (a >= 1) {
-        groupEl.removeAttribute('mask');
-      } else {
-        groupEl.setAttribute('mask', `url(#${idPrefix}-dm${key})`);
+
+    if (a <= 0) {
+      if (prevPhase !== 1) {
+        if (groupEl) {
+          groupEl.style.opacity = '0';
+          groupEl.removeAttribute('mask');
+        }
+        if (pathEl) {
+          pathEl.setAttribute('stroke-dashoffset', '1');
+        }
+        state.tracePhase[key] = 1;
+        state.traceDashQ[key] = 1000;
+        state.traceOpacityQ[key] = 0;
       }
+      return;
+    }
+
+    if (a >= 1) {
+      if (prevPhase !== 3) {
+        if (groupEl) {
+          groupEl.style.opacity = '1';
+          groupEl.removeAttribute('mask');
+        }
+        if (pathEl) {
+          pathEl.setAttribute('stroke-dashoffset', '0');
+        }
+        state.tracePhase[key] = 3;
+        state.traceDashQ[key] = 0;
+        state.traceOpacityQ[key] = 100;
+      }
+      return;
+    }
+
+    if (prevPhase !== 2 && groupEl) {
+      groupEl.setAttribute('mask', `url(#${idPrefix}-dm${key})`);
+    }
+    state.tracePhase[key] = 2;
+
+    const dashOffset = 1 - a;
+    const dashQ = Math.round(dashOffset * 1000);
+    if (pathEl && state.traceDashQ[key] !== dashQ) {
+      pathEl.setAttribute('stroke-dashoffset', String(dashOffset));
+      state.traceDashQ[key] = dashQ;
+    }
+
+    const op = clamp01(a * 18);
+    const opQ = Math.round(op * 100);
+    if (groupEl && state.traceOpacityQ[key] !== opQ) {
+      groupEl.style.opacity = String(op);
+      state.traceOpacityQ[key] = opQ;
     }
   };
 
@@ -170,51 +340,167 @@ function paintSealAt(refs: SealRefs, idPrefix: string, t: number): void {
     duration: number,
     rotate = 0
   ) => {
-    const a = easeOutCubic(t, start, duration);
     const groupEl = refs.parts[key];
     if (!groupEl) return;
-    groupEl.style.opacity = String(a);
-    setTransformAround(groupEl, x, y, a, rotate * (1 - a));
+    const a = easeOutCubic(t, start, duration);
+    const prevPhase = state.growPhase[key] ?? 0;
+
+    if (a <= 0) {
+      if (prevPhase !== 1) {
+        groupEl.style.opacity = '0';
+        groupEl.removeAttribute('transform');
+        state.growPhase[key] = 1;
+        state.growQ[key] = 0;
+      }
+      return;
+    }
+
+    if (a >= 1) {
+      if (prevPhase !== 3) {
+        groupEl.style.opacity = '1';
+        groupEl.removeAttribute('transform');
+        state.growPhase[key] = 3;
+        state.growQ[key] = 10000;
+      }
+      return;
+    }
+
+    const q = Math.round(a * 10000);
+    if (prevPhase !== 2 || state.growQ[key] !== q) {
+      groupEl.style.opacity = String(a);
+      setTransformAround(groupEl, x, y, a, rotate * (1 - a));
+      state.growPhase[key] = 2;
+      state.growQ[key] = q;
+    }
   };
+
+  const beamScale = easeOutCubic(t, 475, 285);
+  const beamQ = Math.round(beamScale * 10000);
+  const ropeScale = easeOutCubic(t, 608, 235);
+  const ropeQ = Math.round(ropeScale * 10000);
 
   for (const side of ['L', 'R'] as const) {
     trace(`Vault_${side}`, -96, 590);
     trace(`Folio_${side}`, 370, 335);
 
-    const beamScale = easeOutCubic(t, 475, 285);
     const beamEl = refs.parts[`Beam_${side}`];
     if (beamEl) {
-      beamEl.setAttribute(
-        'transform',
-        `translate(667.5 0) scale(${beamScale} 1) translate(-667.5 0)`
-      );
+      if (beamScale <= 0) {
+        if (state.beamPhase[side] !== 1) {
+          beamEl.style.opacity = '0';
+          beamEl.removeAttribute('transform');
+          state.beamPhase[side] = 1;
+          state.beamQ[side] = 0;
+        }
+      } else if (beamScale >= 1) {
+        if (state.beamPhase[side] !== 3) {
+          beamEl.style.opacity = '1';
+          beamEl.removeAttribute('transform');
+          state.beamPhase[side] = 3;
+          state.beamQ[side] = 10000;
+        }
+      } else if (state.beamPhase[side] !== 2 || state.beamQ[side] !== beamQ) {
+        if (state.beamPhase[side] !== 2) {
+          beamEl.style.opacity = '1';
+        }
+        beamEl.setAttribute(
+          'transform',
+          `translate(667.5 0) scale(${beamScale} 1) translate(-667.5 0)`
+        );
+        state.beamPhase[side] = 2;
+        state.beamQ[side] = beamQ;
+      }
     }
 
-    const ropeScale = easeOutCubic(t, 608, 235);
     const ropeEl = refs.parts[`Ropes_${side}`];
     if (ropeEl) {
-      ropeEl.setAttribute(
-        'transform',
-        `translate(0 87) scale(1 ${ropeScale}) translate(0 -87)`
-      );
+      if (ropeScale <= 0) {
+        if (state.ropePhase[side] !== 1) {
+          ropeEl.style.opacity = '0';
+          ropeEl.removeAttribute('transform');
+          state.ropePhase[side] = 1;
+          state.ropeQ[side] = 0;
+        }
+      } else if (ropeScale >= 1) {
+        if (state.ropePhase[side] !== 3) {
+          ropeEl.style.opacity = '1';
+          ropeEl.removeAttribute('transform');
+          state.ropePhase[side] = 3;
+          state.ropeQ[side] = 10000;
+        }
+      } else if (state.ropePhase[side] !== 2 || state.ropeQ[side] !== ropeQ) {
+        if (state.ropePhase[side] !== 2) {
+          ropeEl.style.opacity = '1';
+        }
+        ropeEl.setAttribute(
+          'transform',
+          `translate(0 87) scale(1 ${ropeScale}) translate(0 -87)`
+        );
+        state.ropePhase[side] = 2;
+        state.ropeQ[side] = ropeQ;
+      }
     }
 
     const panX = side === 'L' ? 621.5 : 713.5;
     grow(`Pan_${side}`, panX, 137, 722, 252);
   }
 
-  const tilt =
-    -6 * (1 - smooth(t, 555, 360)) +
-    2.2 * (smooth(t, 710, 205) - smooth(t, 915, 306));
-  setTransformAround(refs.balance, 667.5, 83, 1, tilt);
-  setTransformAround(refs.left, 621.5, 90, 1, -tilt);
-  setTransformAround(refs.right, 713.5, 90, 1, -tilt);
+  if (t >= 1221) {
+    if (state.balancePhase !== 3) {
+      refs.balance?.removeAttribute('transform');
+      refs.left?.removeAttribute('transform');
+      refs.right?.removeAttribute('transform');
+      state.balancePhase = 3;
+      state.tiltQ = 0;
+    }
+  } else if (t <= 555) {
+    if (state.balancePhase !== 1) {
+      setTransformAround(refs.balance, 667.5, 83, 1, -6);
+      setTransformAround(refs.left, 621.5, 90, 1, 6);
+      setTransformAround(refs.right, 713.5, 90, 1, 6);
+      state.balancePhase = 1;
+      state.tiltQ = -6000;
+    }
+  } else {
+    const tilt =
+      -6 * (1 - smooth(t, 555, 360)) +
+      2.2 * (smooth(t, 710, 205) - smooth(t, 915, 306));
+    const tiltQ = Math.round(tilt * 1000);
+    if (state.balancePhase !== 2 || state.tiltQ !== tiltQ) {
+      setTransformAround(refs.balance, 667.5, 83, 1, tilt);
+      setTransformAround(refs.left, 621.5, 90, 1, -tilt);
+      setTransformAround(refs.right, 713.5, 90, 1, -tilt);
+      state.balancePhase = 2;
+      state.tiltQ = tiltQ;
+    }
+  }
 
-  const nibProgress = easeOutCubic(t, 218, 438);
   const nibEl = refs.parts.Nib;
   if (nibEl) {
-    nibEl.style.opacity = String(nibProgress);
-    nibEl.setAttribute('transform', `translate(0 ${(1 - nibProgress) * -34})`);
+    const nibProgress = easeOutCubic(t, 218, 438);
+    if (nibProgress <= 0) {
+      if (state.nibPhase !== 1) {
+        nibEl.style.opacity = '0';
+        nibEl.removeAttribute('transform');
+        state.nibPhase = 1;
+        state.nibQ = 0;
+      }
+    } else if (nibProgress >= 1) {
+      if (state.nibPhase !== 3) {
+        nibEl.style.opacity = '1';
+        nibEl.removeAttribute('transform');
+        state.nibPhase = 3;
+        state.nibQ = 10000;
+      }
+    } else {
+      const q = Math.round(nibProgress * 10000);
+      if (state.nibPhase !== 2 || state.nibQ !== q) {
+        nibEl.style.opacity = String(nibProgress);
+        nibEl.setAttribute('transform', `translate(0 ${(1 - nibProgress) * -34})`);
+        state.nibPhase = 2;
+        state.nibQ = q;
+      }
+    }
   }
 
   grow('Diamond', 667.5, 55, 835, 303, 65);
@@ -230,15 +516,37 @@ function paintSealAt(refs: SealRefs, idPrefix: string, t: number): void {
   grow('Fatha', 230, 68, 1780, 236);
   grow('Nun_point', 75, 113, 1910, 238, 45);
 
-  const shine = progress(t, 1970, 574);
-  if (refs.light) {
-    refs.light.setAttribute('transform', `translate(${830 - 1090 * shine} 0)`);
-    refs.light.style.opacity = String(0.73 * Math.sin(shine * Math.PI));
+  const lightEl = refs.light;
+  if (lightEl) {
+    const shine = progress(t, 1970, 574);
+    if (shine <= 0 || shine >= 1) {
+      if (state.lightPhase !== 1) {
+        lightEl.style.opacity = '0';
+        state.lightPhase = 1;
+        state.lightShineQ = -1;
+        state.lightOpacityQ = 0;
+      }
+    } else {
+      const shineQ = Math.round(shine * 1000);
+      const op = 0.73 * Math.sin(shine * Math.PI);
+      const opQ = Math.round(op * 1000);
+      if (state.lightPhase !== 2 || state.lightShineQ !== shineQ) {
+        lightEl.setAttribute('transform', `translate(${830 - 1090 * shine} 0)`);
+        state.lightShineQ = shineQ;
+      }
+      if (state.lightPhase !== 2 || state.lightOpacityQ !== opQ) {
+        lightEl.style.opacity = String(op);
+        state.lightOpacityQ = opQ;
+      }
+      state.lightPhase = 2;
+    }
   }
 }
 
 function paintDustCanvas(
   ctx: CanvasRenderingContext2D | null,
+  buckets: DustBuckets,
+  particles: ReadonlyArray<DustParticle>,
   width: number,
   height: number,
   t: number,
@@ -246,112 +554,168 @@ function paintDustCanvas(
 ): void {
   if (!ctx || width <= 0 || height <= 0) return;
   try {
+    const fadeScale = 1 - fadeFactor * 0.74;
+    if (fadeScale <= 0.002) {
+      ctx.clearRect(0, 0, width, height);
+      return;
+    }
+
+    const { xs, ys, rs, counts } = buckets;
+    counts[0] = 0;
+    counts[1] = 0;
+    counts[2] = 0;
+    counts[3] = 0;
+
+    const driftT = t * 0.001;
+    const riseT = t * 0.012;
+    const twinkleT = t * 0.0027;
+
+    for (let i = 0; i < particles.length; i += 1) {
+      const [x0, y0, r, ph] = particles[i];
+      const baseAlpha = 0.15 + 0.38 * (0.5 + 0.5 * Math.cos(ph + twinkleT));
+      const b = Math.min(
+        DUST_BUCKET_COUNT - 1,
+        Math.max(0, Math.floor(((baseAlpha - 0.15) / 0.38) * DUST_BUCKET_COUNT))
+      );
+      const idx = counts[b];
+      xs[b][idx] = x0 * width + 8 * Math.sin(driftT + ph);
+      ys[b][idx] = y0 * height - riseT * r;
+      rs[b][idx] = r;
+      counts[b] = idx + 1;
+    }
+
     ctx.clearRect(0, 0, width, height);
-    for (const [x0, y0, r, ph] of DUST_PARTICLES) {
-      const x = x0 * width + 8 * Math.sin(t * 0.001 + ph);
-      const y = y0 * height - t * 0.012 * r;
-      const alpha =
-        (0.15 + 0.38 * (0.5 + 0.5 * Math.cos(ph + t * 0.0027))) *
-        (1 - fadeFactor * 0.74);
+    ctx.fillStyle = DUST_FILL_COLOR;
+
+    for (let b = 0; b < DUST_BUCKET_COUNT; b += 1) {
+      const count = counts[b];
+      if (count === 0) continue;
+      const alpha = DUST_BUCKET_BASE_ALPHAS[b] * fadeScale;
       if (alpha <= 0.002) continue;
-      ctx.fillStyle = `rgba(244,211,143,${alpha})`;
+      ctx.globalAlpha = alpha;
       ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
+      const bx = xs[b];
+      const by = ys[b];
+      const br = rs[b];
+      for (let j = 0; j < count; j += 1) {
+        const px = bx[j];
+        const py = by[j];
+        const pr = br[j];
+        ctx.moveTo(px + pr, py);
+        ctx.arc(px, py, pr, 0, Math.PI * 2);
+      }
       ctx.fill();
     }
+    ctx.globalAlpha = 1;
   } catch {
     // Gracefully skip canvas drawing if context fails mid-frame
   }
 }
 
-function DiwanArchitecturalArches({
+const DiwanArchitecturalArches = React.memo(function DiwanArchitecturalArches({
   idPrefix,
   hallRef,
   settled,
 }: {
   idPrefix: string;
-  hallRef: React.RefObject<SVGGElement | null>;
+  hallRef: React.RefObject<HTMLDivElement | null>;
   settled: boolean;
 }) {
   return (
-    <svg
-      className="block absolute inset-0 w-full h-full pointer-events-none select-none"
-      viewBox="0 0 1000 570"
-      preserveAspectRatio="none"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <defs>
-        <linearGradient id={`${idPrefix}-dline`} x2="0" y2="1">
-          <stop stopColor="#f0ce84" stopOpacity="0.6" />
-          <stop offset="0.7" stopColor="#bc9956" stopOpacity="0.22" />
-          <stop offset="1" stopColor="#c99c59" stopOpacity="0.04" />
-        </linearGradient>
-        <path
-          id={`${idPrefix}-darc`}
-          d="M500 24 C420 91 170 96 170 274 V580 M500 24 C580 91 830 96 830 274 V580"
-        />
-        <pattern
-          id={`${idPrefix}-dtiles`}
-          patternUnits="userSpaceOnUse"
-          width="76"
-          height="76"
-        >
-          <path
-            d="M0 0H20L38 18 56 0H76V20L58 38 76 56V76H56L38 58 20 76H0V56L18 38 0 20ZM18 18H58V58H18ZM10 38L38 10 66 38 38 66Z"
-            fill="none"
-            stroke="#d4bd81"
-            strokeWidth="0.7"
-          />
-        </pattern>
-        <linearGradient id={`${idPrefix}-dmfade`}>
-          <stop stopColor="white" />
-          <stop offset="0.28" stopColor="black" />
-          <stop offset="0.72" stopColor="black" />
-          <stop offset="1" stopColor="white" />
-        </linearGradient>
-        <mask id={`${idPrefix}-dsides`}>
-          <rect width="1000" height="570" fill={`url(#${idPrefix}-dmfade)`} />
-        </mask>
-      </defs>
-      <rect
-        width="1000"
-        height="570"
-        fill={`url(#${idPrefix}-dtiles)`}
-        mask={`url(#${idPrefix}-dsides)`}
-        opacity="0.18"
-      />
-      <g
-        ref={hallRef}
-        fill="none"
-        stroke={`url(#${idPrefix}-dline)`}
-        strokeWidth="1.1"
-        transform={
-          settled
-            ? 'translate(500 285) scale(1.26) translate(-500 -285)'
-            : 'translate(500 285) scale(1.09) translate(-500 -285)'
-        }
-        style={{ opacity: settled ? 0.45 : 0.84 }}
+    <>
+      {/* Static geometric side tiles rendered independently so animating arches never repaints them */}
+      <svg
+        className="block absolute inset-0 w-full h-full pointer-events-none select-none"
+        viewBox="0 0 1000 570"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+        focusable="false"
       >
-        <use href={`#${idPrefix}-darc`} transform="translate(-180 -74) scale(1.36 1.1)" opacity="0.56" />
-        <use href={`#${idPrefix}-darc`} transform="translate(-155 -60) scale(1.31 1.12)" opacity="0.46" />
-        <use
-          href={`#${idPrefix}-darc`}
-          transform="translate(-46 -22) scale(1.092 1.04)"
-          strokeWidth="14"
-          opacity="0.1"
+        <defs>
+          <pattern
+            id={`${idPrefix}-dtiles`}
+            patternUnits="userSpaceOnUse"
+            width="76"
+            height="76"
+          >
+            <path
+              d="M0 0H20L38 18 56 0H76V20L58 38 76 56V76H56L38 58 20 76H0V56L18 38 0 20ZM18 18H58V58H18ZM10 38L38 10 66 38 38 66Z"
+              fill="none"
+              stroke="#d4bd81"
+              strokeWidth="0.7"
+            />
+          </pattern>
+          <linearGradient id={`${idPrefix}-dmfade`}>
+            <stop stopColor="white" />
+            <stop offset="0.28" stopColor="black" />
+            <stop offset="0.72" stopColor="black" />
+            <stop offset="1" stopColor="white" />
+          </linearGradient>
+          <mask id={`${idPrefix}-dsides`}>
+            <rect width="1000" height="570" fill={`url(#${idPrefix}-dmfade)`} />
+          </mask>
+        </defs>
+        <rect
+          width="1000"
+          height="570"
+          fill={`url(#${idPrefix}-dtiles)`}
+          mask={`url(#${idPrefix}-dsides)`}
+          opacity="0.18"
         />
-        <use href={`#${idPrefix}-darc`} transform="translate(-22 -10) scale(1.044 1.03)" opacity="0.7" />
-        <use href={`#${idPrefix}-darc`} />
-        <path
-          fill="#eecc84"
-          stroke="none"
-          d="M500 14l6 10-6 10-6-10Z M170 279l6 13-6 13-6-13ZM830 279l6 13-6 13-6-13Z"
-        />
-      </g>
-    </svg>
+      </svg>
+
+      {/* GPU-composited arches layer animated via CSS transform/opacity instead of SVG transform attributes */}
+      <div
+        ref={hallRef}
+        aria-hidden="true"
+        className="block absolute inset-0 w-full h-full pointer-events-none select-none origin-center"
+        style={{
+          transform: settled
+            ? 'translate3d(0, 0, 0) scale(1.26)'
+            : 'translate3d(0, 0, 0) scale(1.09)',
+          opacity: settled ? 0.45 : 0.84,
+        }}
+      >
+        <svg
+          className="block w-full h-full pointer-events-none select-none"
+          viewBox="0 0 1000 570"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <defs>
+            <linearGradient id={`${idPrefix}-dline`} x2="0" y2="1">
+              <stop stopColor="#f0ce84" stopOpacity="0.6" />
+              <stop offset="0.7" stopColor="#bc9956" stopOpacity="0.22" />
+              <stop offset="1" stopColor="#c99c59" stopOpacity="0.04" />
+            </linearGradient>
+            <path
+              id={`${idPrefix}-darc`}
+              d="M500 24 C420 91 170 96 170 274 V580 M500 24 C580 91 830 96 830 274 V580"
+            />
+          </defs>
+          <g fill="none" stroke={`url(#${idPrefix}-dline)`} strokeWidth="1.1">
+            <use href={`#${idPrefix}-darc`} transform="translate(-180 -74) scale(1.36 1.1)" opacity="0.56" />
+            <use href={`#${idPrefix}-darc`} transform="translate(-155 -60) scale(1.31 1.12)" opacity="0.46" />
+            <use
+              href={`#${idPrefix}-darc`}
+              transform="translate(-46 -22) scale(1.092 1.04)"
+              strokeWidth="14"
+              opacity="0.1"
+            />
+            <use href={`#${idPrefix}-darc`} transform="translate(-22 -10) scale(1.044 1.03)" opacity="0.7" />
+            <use href={`#${idPrefix}-darc`} />
+            <path
+              fill="#eecc84"
+              stroke="none"
+              d="M500 14l6 10-6 10-6-10Z M170 279l6 13-6 13-6-13ZM830 279l6 13-6 13-6-13Z"
+            />
+          </g>
+        </svg>
+      </div>
+    </>
   );
-}
+});
 
 function DiwanAnimatedSeal({
   idPrefix,
@@ -691,7 +1055,7 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
 
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const hallRef = useRef<SVGGElement>(null);
+  const hallRef = useRef<HTMLDivElement>(null);
   const logoSlotRef = useRef<HTMLDivElement>(null);
   const logoRef = useRef<SVGSVGElement>(null);
   const mottoRef = useRef<HTMLDivElement>(null);
@@ -708,86 +1072,12 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
 
   useIsomorphicLayoutEffect(() => {
     const cardEl = cardWrapRef.current as (HTMLDivElement & { inert?: boolean }) | null;
-    const sealRefs = collectSealRefs(logoRef.current);
-
-    if (!isIntroActive) {
-      if (typeof document !== 'undefined') {
-        document.documentElement.removeAttribute('data-diwan-launch');
-      }
-      paintSealAt(sealRefs, idPrefix, DIWAN_LAUNCH_DURATION_MS);
-      if (hallRef.current) {
-        hallRef.current.setAttribute('transform', 'translate(500 285) scale(1.26) translate(-500 -285)');
-        hallRef.current.style.opacity = '0.45';
-      }
-      if (logoRef.current) {
-        logoRef.current.style.transform = '';
-      }
-      if (mottoRef.current) {
-        mottoRef.current.style.opacity = '0';
-        mottoRef.current.hidden = true;
-      }
-      if (cardEl) {
-        cardEl.inert = false;
-        cardEl.removeAttribute('inert');
-        cardEl.style.opacity = '';
-        cardEl.style.transform = '';
-        const staggerItems = Array.from(
-          cardEl.querySelectorAll<HTMLElement>('[data-diwan-stagger-item="true"]')
-        );
-        staggerItems.forEach((el) => {
-          el.style.opacity = '';
-          el.style.transform = '';
-        });
-      }
-      return;
-    }
-
-    if (typeof document !== 'undefined') {
-      document.documentElement.setAttribute('data-diwan-launch', 'playing');
-    }
-
-    let rafId = 0;
-    let settled = false;
-    let canvasCtx: CanvasRenderingContext2D | null = null;
-    let viewW = typeof window !== 'undefined' ? window.innerWidth : 1024;
-    let viewH = typeof window !== 'undefined' ? window.innerHeight : 768;
-    let slotCenterX = viewW / 2;
-    let slotCenterY = 74;
-    let compactW = Math.min(180, viewW * 0.54);
-
-    const measureLayout = () => {
-      try {
-        viewW = window.innerWidth || 1024;
-        viewH = window.innerHeight || 768;
-        const slot = logoSlotRef.current;
-        if (slot) {
-          const rect = slot.getBoundingClientRect();
-          if (rect.width > 0) {
-            compactW = rect.width;
-            slotCenterX = rect.left + rect.width / 2;
-            slotCenterY = rect.top + rect.height / 2;
-          }
-        }
-        const cv = canvasRef.current;
-        if (cv) {
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          cv.width = Math.max(1, Math.round(viewW * dpr));
-          cv.height = Math.max(1, Math.round(viewH * dpr));
-          if (!canvasCtx) {
-            try {
-              canvasCtx = cv.getContext('2d');
-            } catch {
-              canvasCtx = null;
-            }
-          }
-          if (canvasCtx && typeof canvasCtx.setTransform === 'function') {
-            canvasCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          }
-        }
-      } catch {
-        canvasCtx = null;
-      }
-    };
+    const hallEl = hallRef.current;
+    const logoEl = logoRef.current;
+    const mottoEl = mottoRef.current;
+    const cvEl = canvasRef.current;
+    const sealRefs = collectSealRefs(logoEl);
+    const sealState = createSealPaintState();
 
     const getStaggerItems = (): HTMLElement[] => {
       if (!cardEl) return [];
@@ -802,8 +1092,165 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
       );
     };
 
+    const staggerItems = getStaggerItems();
+
+    if (!isIntroActive) {
+      if (typeof document !== 'undefined') {
+        document.documentElement.removeAttribute('data-diwan-launch');
+      }
+      paintSealAt(sealRefs, sealState, idPrefix, DIWAN_LAUNCH_DURATION_MS);
+      if (hallEl) {
+        hallEl.style.transform = 'translate3d(0, 0, 0) scale(1.26)';
+        hallEl.style.opacity = '0.45';
+        clearWillChange(hallEl);
+      }
+      if (logoEl) {
+        if (logoEl.style.transform) logoEl.style.transform = '';
+        clearWillChange(logoEl);
+      }
+      if (mottoEl) {
+        mottoEl.style.opacity = '0';
+        if (mottoEl.style.transform) mottoEl.style.transform = '';
+        clearWillChange(mottoEl);
+        mottoEl.hidden = true;
+      }
+      releaseCanvas(cvEl, null);
+      if (cardEl) {
+        cardEl.inert = false;
+        cardEl.removeAttribute('inert');
+        if (cardEl.style.opacity) cardEl.style.opacity = '';
+        if (cardEl.style.transform) cardEl.style.transform = '';
+        clearWillChange(cardEl);
+        for (let i = 0; i < staggerItems.length; i += 1) {
+          const item = staggerItems[i];
+          if (item.style.opacity) item.style.opacity = '';
+          if (item.style.transform) item.style.transform = '';
+          clearWillChange(item);
+        }
+      }
+      return;
+    }
+
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-diwan-launch', 'playing');
+    }
+
+    // Apply compositor hints only while actively animating; lock card once at intro start.
+    if (logoEl) logoEl.style.willChange = 'transform';
+    if (hallEl) hallEl.style.willChange = 'transform, opacity';
+    if (cardEl) {
+      cardEl.inert = true;
+      cardEl.setAttribute('inert', '');
+    }
+
+    let rafId = 0;
+    let settled = false;
+    let canvasCtx: CanvasRenderingContext2D | null = null;
+    const dustBuckets = createDustBuckets();
+    let activeParticles: ReadonlyArray<DustParticle> = DUST_PARTICLES;
+    let viewW = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    let viewH = typeof window !== 'undefined' ? window.innerHeight : 768;
+    let slotCenterX = viewW / 2;
+    let slotCenterY = 74;
+    let compactW = Math.min(180, viewW * 0.54);
+    let lastCanvasW = -1;
+    let lastCanvasH = -1;
+
+    // Dirty-tracking state so unchanged layers/DOM nodes are skipped every frame
+    let lastLogoDxQ = 999999;
+    let lastLogoDyQ = 999999;
+    let lastLogoScaleQ = -1;
+    let lastHallScaleQ = -1;
+    let lastHallOpacityQ = -1;
+    let mottoPhase: AnimPhase = 0;
+    let lastMottoOpacityQ = -1;
+    let lastMottoYQ = 999999;
+    let cardPhase: AnimPhase = 0;
+    let lastCardOpacityQ = -1;
+    let lastCardYQ = 999999;
+    let lastCardScaleQ = -1;
+    const itemOpacityQ = new Int16Array(staggerItems.length).fill(-1);
+    const itemYQ = new Int32Array(staggerItems.length).fill(999999);
+
+    const clearAllCompositorHints = () => {
+      clearWillChange(logoEl);
+      clearWillChange(hallEl);
+      clearWillChange(mottoEl);
+      clearWillChange(cardEl);
+      for (let i = 0; i < staggerItems.length; i += 1) {
+        clearWillChange(staggerItems[i]);
+      }
+    };
+
+    const measureLayout = (): boolean => {
+      try {
+        const nextW = window.innerWidth || 1024;
+        const nextH = window.innerHeight || 768;
+        let nextCompactW = Math.min(180, nextW * 0.54);
+        let nextSlotCenterX = nextW / 2;
+        let nextSlotCenterY = 74;
+        const slot = logoSlotRef.current;
+        if (slot) {
+          const rect = slot.getBoundingClientRect();
+          if (rect.width > 0) {
+            nextCompactW = rect.width;
+            nextSlotCenterX = rect.left + rect.width / 2;
+            nextSlotCenterY = rect.top + rect.height / 2;
+          }
+        }
+
+        const layoutChanged =
+          nextW !== viewW ||
+          nextH !== viewH ||
+          Math.abs(nextCompactW - compactW) > 0.25 ||
+          Math.abs(nextSlotCenterX - slotCenterX) > 0.25 ||
+          Math.abs(nextSlotCenterY - slotCenterY) > 0.25 ||
+          lastCanvasW < 0;
+
+        viewW = nextW;
+        viewH = nextH;
+        compactW = nextCompactW;
+        slotCenterX = nextSlotCenterX;
+        slotCenterY = nextSlotCenterY;
+
+        if (layoutChanged) {
+          lastLogoDxQ = 999999;
+          lastMottoYQ = 999999;
+        }
+
+        if (cvEl) {
+          const lowCap = isLowCapabilityDevice(viewW);
+          activeParticles = lowCap ? DUST_PARTICLES_MOBILE : DUST_PARTICLES;
+          const dpr = Math.min(window.devicePixelRatio || 1, lowCap ? 1 : 1.5);
+          const targetW = Math.max(1, Math.round(viewW * dpr));
+          const targetH = Math.max(1, Math.round(viewH * dpr));
+          if (targetW !== lastCanvasW || targetH !== lastCanvasH) {
+            cvEl.width = targetW;
+            cvEl.height = targetH;
+            lastCanvasW = targetW;
+            lastCanvasH = targetH;
+            if (!canvasCtx) {
+              try {
+                canvasCtx = cvEl.getContext('2d');
+              } catch {
+                canvasCtx = null;
+              }
+            }
+            if (canvasCtx && typeof canvasCtx.setTransform === 'function') {
+              canvasCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            }
+          }
+        }
+        return layoutChanged;
+      } catch {
+        canvasCtx = null;
+        return true;
+      }
+    };
+
     const paintFrame = (t: number) => {
       const clampedT = Math.max(0, Math.min(DIWAN_LAUNCH_DURATION_MS, t));
+      const isComplete = clampedT >= DIWAN_LAUNCH_DURATION_MS;
       const shift = smooth(clampedT, 920, 740);
       const fly = smooth(clampedT, 2340, 625);
       const fullW = Math.min(viewW * 0.76, 454);
@@ -813,64 +1260,170 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
       const dx = (viewW / 2 - slotCenterX) * (1 - fly);
       const dy = (viewH / 2 - 21 * shift - slotCenterY) * (1 - fly);
 
-      if (logoRef.current) {
-        if (clampedT >= DIWAN_LAUNCH_DURATION_MS) {
-          logoRef.current.style.transform = '';
+      if (logoEl) {
+        if (isComplete) {
+          if (logoEl.style.transform) logoEl.style.transform = '';
+          lastLogoDxQ = 0;
+          lastLogoDyQ = 0;
+          lastLogoScaleQ = 10000;
         } else {
-          logoRef.current.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`;
-        }
-      }
-
-      if (hallRef.current) {
-        const hallScale = 1.09 - 0.09 * easeOutCubic(clampedT, 0, 2000) + 0.26 * fly;
-        hallRef.current.setAttribute(
-          'transform',
-          `translate(500 285) scale(${hallScale}) translate(-500 -285)`
-        );
-        hallRef.current.style.opacity = String(0.84 - 0.39 * fly);
-      }
-
-      paintSealAt(sealRefs, idPrefix, clampedT);
-
-      const mottoEl = mottoRef.current;
-      if (mottoEl) {
-        const u = easeOutCubic(clampedT, 1800, 410);
-        const mottoOpacity = u * (1 - smooth(clampedT, 2320, 323));
-        mottoEl.hidden = clampedT >= DIWAN_LAUNCH_DURATION_MS || mottoOpacity <= 0.001;
-        mottoEl.style.opacity = String(mottoOpacity);
-        mottoEl.style.transform = `translateY(${viewH / 2 + fullW * 0.137 + 12 * (1 - u) - fly * 85}px)`;
-      }
-
-      if (cardEl) {
-        const enter = easeOutCubic(clampedT, 2770, 560);
-        const cardOpacity = smooth(clampedT, 2770, 391);
-        const isLocked = clampedT < DIWAN_LAUNCH_DURATION_MS;
-        if (isLocked) {
-          cardEl.inert = true;
-          cardEl.setAttribute('inert', '');
-          cardEl.style.opacity = String(cardOpacity);
-          cardEl.style.transform = `translateY(${54 * (1 - enter)}px) scale(${0.97 + 0.03 * enter})`;
-        } else {
-          cardEl.inert = false;
-          cardEl.removeAttribute('inert');
-          cardEl.style.opacity = '';
-          cardEl.style.transform = '';
-        }
-
-        const staggerItems = getStaggerItems();
-        staggerItems.forEach((item, index) => {
-          if (isLocked) {
-            const k = easeOutCubic(clampedT, 2780 + index * 104, 404);
-            item.style.opacity = String(k);
-            item.style.transform = `translateY(${(1 - k) * 16}px)`;
-          } else {
-            item.style.opacity = '';
-            item.style.transform = '';
+          const dxQ = Math.round(dx * 100);
+          const dyQ = Math.round(dy * 100);
+          const scaleQ = Math.round(scale * 10000);
+          if (dxQ !== lastLogoDxQ || dyQ !== lastLogoDyQ || scaleQ !== lastLogoScaleQ) {
+            logoEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`;
+            lastLogoDxQ = dxQ;
+            lastLogoDyQ = dyQ;
+            lastLogoScaleQ = scaleQ;
           }
-        });
+        }
       }
 
-      paintDustCanvas(canvasCtx, viewW, viewH, clampedT, fly);
+      if (hallEl) {
+        const hallScale = 1.09 - 0.09 * easeOutCubic(clampedT, 0, 2000) + 0.26 * fly;
+        const hallOpacity = 0.84 - 0.39 * fly;
+        const hallScaleQ = Math.round(hallScale * 10000);
+        const hallOpacityQ = Math.round(hallOpacity * 1000);
+        if (hallScaleQ !== lastHallScaleQ) {
+          hallEl.style.transform = `translate3d(0, 0, 0) scale(${hallScale})`;
+          lastHallScaleQ = hallScaleQ;
+        }
+        if (hallOpacityQ !== lastHallOpacityQ) {
+          hallEl.style.opacity = String(hallOpacity);
+          lastHallOpacityQ = hallOpacityQ;
+        }
+      }
+
+      paintSealAt(sealRefs, sealState, idPrefix, clampedT);
+
+      // Motto is only visible within 1800ms..2643ms; skip all writes outside 1790ms..2690ms
+      if (mottoEl) {
+        if (clampedT < 1790) {
+          if (mottoPhase !== 1) {
+            mottoEl.hidden = true;
+            mottoEl.style.opacity = '0';
+            if (mottoEl.style.transform) mottoEl.style.transform = '';
+            clearWillChange(mottoEl);
+            mottoPhase = 1;
+            lastMottoOpacityQ = 0;
+            lastMottoYQ = 999999;
+          }
+        } else if (clampedT > 2690 || isComplete) {
+          if (mottoPhase !== 3) {
+            mottoEl.hidden = true;
+            mottoEl.style.opacity = '0';
+            if (mottoEl.style.transform) mottoEl.style.transform = '';
+            clearWillChange(mottoEl);
+            mottoPhase = 3;
+            lastMottoOpacityQ = 0;
+            lastMottoYQ = 999999;
+          }
+        } else {
+          const u = easeOutCubic(clampedT, 1800, 410);
+          const mottoOpacity = u * (1 - smooth(clampedT, 2320, 323));
+          const shouldHide = mottoOpacity <= 0.001;
+          if (mottoPhase !== 2) {
+            mottoEl.style.willChange = 'transform, opacity';
+            mottoPhase = 2;
+          }
+          if (mottoEl.hidden !== shouldHide) {
+            mottoEl.hidden = shouldHide;
+          }
+          if (!shouldHide) {
+            const opQ = Math.round(mottoOpacity * 1000);
+            const y = viewH / 2 + fullW * 0.137 + 12 * (1 - u) - fly * 85;
+            const yQ = Math.round(y * 100);
+            if (opQ !== lastMottoOpacityQ) {
+              mottoEl.style.opacity = String(mottoOpacity);
+              lastMottoOpacityQ = opQ;
+            }
+            if (yQ !== lastMottoYQ) {
+              mottoEl.style.transform = `translate3d(0, ${y}px, 0)`;
+              lastMottoYQ = yQ;
+            }
+          }
+        }
+      }
+
+      // Card and stagger items are hidden until 2760ms; skip all writes before 2760ms and after completion
+      if (cardEl) {
+        if (isComplete) {
+          if (cardPhase !== 3) {
+            cardEl.inert = false;
+            cardEl.removeAttribute('inert');
+            cardEl.style.opacity = '';
+            cardEl.style.transform = '';
+            clearWillChange(cardEl);
+            for (let i = 0; i < staggerItems.length; i += 1) {
+              const item = staggerItems[i];
+              item.style.opacity = '';
+              item.style.transform = '';
+              clearWillChange(item);
+            }
+            cardPhase = 3;
+          }
+        } else if (clampedT < 2760) {
+          if (cardPhase !== 1) {
+            cardEl.style.opacity = '0';
+            cardEl.style.transform = 'translate3d(0, 54px, 0) scale(0.97)';
+            for (let i = 0; i < staggerItems.length; i += 1) {
+              const item = staggerItems[i];
+              item.style.opacity = '0';
+              item.style.transform = 'translate3d(0, 16px, 0)';
+              itemOpacityQ[i] = 0;
+              itemYQ[i] = 1600;
+            }
+            cardPhase = 1;
+            lastCardOpacityQ = 0;
+            lastCardYQ = 5400;
+            lastCardScaleQ = 9700;
+          }
+        } else {
+          if (cardPhase !== 2) {
+            cardEl.style.willChange = 'transform, opacity';
+            for (let i = 0; i < staggerItems.length; i += 1) {
+              staggerItems[i].style.willChange = 'transform, opacity';
+            }
+            cardPhase = 2;
+          }
+          const enter = easeOutCubic(clampedT, 2770, 560);
+          const cardOpacity = smooth(clampedT, 2770, 391);
+          const opQ = Math.round(cardOpacity * 1000);
+          const cardY = 54 * (1 - enter);
+          const cardYQ = Math.round(cardY * 100);
+          const cardScale = 0.97 + 0.03 * enter;
+          const cardScaleQ = Math.round(cardScale * 10000);
+          if (opQ !== lastCardOpacityQ) {
+            cardEl.style.opacity = String(cardOpacity);
+            lastCardOpacityQ = opQ;
+          }
+          if (cardYQ !== lastCardYQ || cardScaleQ !== lastCardScaleQ) {
+            cardEl.style.transform = `translate3d(0, ${cardY}px, 0) scale(${cardScale})`;
+            lastCardYQ = cardYQ;
+            lastCardScaleQ = cardScaleQ;
+          }
+
+          for (let i = 0; i < staggerItems.length; i += 1) {
+            const k = easeOutCubic(clampedT, 2780 + i * 104, 404);
+            const kOpQ = Math.round(k * 1000);
+            const itemY = (1 - k) * 16;
+            const kYQ = Math.round(itemY * 100);
+            const item = staggerItems[i];
+            if (kOpQ !== itemOpacityQ[i]) {
+              item.style.opacity = String(k);
+              itemOpacityQ[i] = kOpQ;
+            }
+            if (kYQ !== itemYQ[i]) {
+              item.style.transform = `translate3d(0, ${itemY}px, 0)`;
+              itemYQ[i] = kYQ;
+            }
+          }
+        }
+      }
+
+      if (!isComplete) {
+        paintDustCanvas(canvasCtx, dustBuckets, activeParticles, viewW, viewH, clampedT, fly);
+      }
     };
 
     const finishIntro = () => {
@@ -885,15 +1438,18 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
       } catch {
         // Ensure unlock even if final paint fails
       }
+      releaseCanvas(cvEl, canvasCtx);
+      canvasCtx = null;
       if (cardEl) {
         cardEl.inert = false;
         cardEl.removeAttribute('inert');
         cardEl.style.opacity = '';
         cardEl.style.transform = '';
       }
-      if (logoRef.current) {
-        logoRef.current.style.transform = '';
+      if (logoEl) {
+        logoEl.style.transform = '';
       }
+      clearAllCompositorHints();
       if (typeof document !== 'undefined') {
         document.documentElement.removeAttribute('data-diwan-launch');
       }
@@ -932,7 +1488,7 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
     if (typeof ResizeObserver === 'function' && stageRef.current) {
       resizeObserver = new ResizeObserver(() => {
         if (settled) return;
-        measureLayout();
+        if (!measureLayout()) return;
         try {
           paintFrame(getLaunchElapsedMs());
         } catch {
@@ -944,7 +1500,7 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
 
     const onWindowResize = () => {
       if (settled) return;
-      measureLayout();
+      if (!measureLayout()) return;
       try {
         paintFrame(getLaunchElapsedMs());
       } catch {
@@ -968,6 +1524,7 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
     }
 
     return () => {
+      settled = true;
       if (rafId) {
         window.cancelAnimationFrame(rafId);
       }
@@ -975,6 +1532,9 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
       window.removeEventListener('resize', onWindowResize);
       resizeObserver?.disconnect();
       unsubscribeReducedMotion();
+      releaseCanvas(cvEl, canvasCtx);
+      canvasCtx = null;
+      clearAllCompositorHints();
     };
   }, [isIntroActive, idPrefix]);
 
@@ -1094,7 +1654,7 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
 
   const overlayRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const hallRef = useRef<SVGGElement>(null);
+  const hallRef = useRef<HTMLDivElement>(null);
   const logoRef = useRef<SVGSVGElement>(null);
   const mottoRef = useRef<HTMLDivElement>(null);
   const onCompleteRef = useRef(onComplete);
@@ -1103,76 +1663,175 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
   }, [onComplete]);
 
   useIsomorphicLayoutEffect(() => {
-    const sealRefs = collectSealRefs(logoRef.current);
+    const overlayEl = overlayRef.current;
+    const hallEl = hallRef.current;
+    const logoEl = logoRef.current;
+    const mottoEl = mottoRef.current;
+    const cvEl = canvasRef.current;
+    const sealRefs = collectSealRefs(logoEl);
+    const sealState = createSealPaintState();
+
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-diwan-launch', 'playing');
     }
 
+    if (logoEl) logoEl.style.willChange = 'transform';
+    if (hallEl) hallEl.style.willChange = 'transform, opacity';
+
     let rafId = 0;
     let settled = false;
     let canvasCtx: CanvasRenderingContext2D | null = null;
+    const dustBuckets = createDustBuckets();
+    let activeParticles: ReadonlyArray<DustParticle> = DUST_PARTICLES;
     let viewW = typeof window !== 'undefined' ? window.innerWidth : 1024;
     let viewH = typeof window !== 'undefined' ? window.innerHeight : 768;
+    let lastCanvasW = -1;
+    let lastCanvasH = -1;
 
-    const measureCanvas = () => {
+    let lastLogoDyQ = 999999;
+    let lastLogoScaleQ = -1;
+    let lastHallScaleQ = -1;
+    let lastHallOpacityQ = -1;
+    let mottoPhase: AnimPhase = 0;
+    let lastMottoOpacityQ = -1;
+    let lastMottoYQ = 999999;
+    let overlayDissolveActive = false;
+    let lastOverlayOpacityQ = -1;
+    let lastOverlayScaleQ = -1;
+
+    const clearAllCompositorHints = () => {
+      clearWillChange(logoEl);
+      clearWillChange(hallEl);
+      clearWillChange(mottoEl);
+      clearWillChange(overlayEl);
+    };
+
+    const measureCanvas = (): boolean => {
       try {
-        viewW = window.innerWidth || 1024;
-        viewH = window.innerHeight || 768;
-        const cv = canvasRef.current;
-        if (cv) {
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          cv.width = Math.max(1, Math.round(viewW * dpr));
-          cv.height = Math.max(1, Math.round(viewH * dpr));
-          if (!canvasCtx) {
-            try {
-              canvasCtx = cv.getContext('2d');
-            } catch {
-              canvasCtx = null;
+        const nextW = window.innerWidth || 1024;
+        const nextH = window.innerHeight || 768;
+        const changed = nextW !== viewW || nextH !== viewH || lastCanvasW < 0;
+        viewW = nextW;
+        viewH = nextH;
+        if (cvEl) {
+          const lowCap = isLowCapabilityDevice(viewW);
+          activeParticles = lowCap ? DUST_PARTICLES_MOBILE : DUST_PARTICLES;
+          const dpr = Math.min(window.devicePixelRatio || 1, lowCap ? 1 : 1.5);
+          const targetW = Math.max(1, Math.round(viewW * dpr));
+          const targetH = Math.max(1, Math.round(viewH * dpr));
+          if (targetW !== lastCanvasW || targetH !== lastCanvasH) {
+            cvEl.width = targetW;
+            cvEl.height = targetH;
+            lastCanvasW = targetW;
+            lastCanvasH = targetH;
+            if (!canvasCtx) {
+              try {
+                canvasCtx = cvEl.getContext('2d');
+              } catch {
+                canvasCtx = null;
+              }
+            }
+            if (canvasCtx && typeof canvasCtx.setTransform === 'function') {
+              canvasCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
             }
           }
-          if (canvasCtx && typeof canvasCtx.setTransform === 'function') {
-            canvasCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          }
         }
+        return changed;
       } catch {
         canvasCtx = null;
+        return true;
       }
     };
 
     const paintOverlayFrame = (t: number) => {
       const clampedT = Math.max(0, Math.min(DIWAN_LAUNCH_DURATION_MS, t));
+      const isComplete = clampedT >= DIWAN_LAUNCH_DURATION_MS;
       const shift = smooth(clampedT, 920, 740);
       const dissolve = smooth(clampedT, 2750, 850);
       const scale = (1.22 - 0.22 * shift) * (1 + 0.03 * dissolve);
+      const dy = -21 * shift;
 
-      if (logoRef.current) {
-        logoRef.current.style.transform = `translate3d(0, ${-21 * shift}px, 0) scale(${scale})`;
+      if (logoEl) {
+        const dyQ = Math.round(dy * 100);
+        const scaleQ = Math.round(scale * 10000);
+        if (dyQ !== lastLogoDyQ || scaleQ !== lastLogoScaleQ) {
+          logoEl.style.transform = `translate3d(0, ${dy}px, 0) scale(${scale})`;
+          lastLogoDyQ = dyQ;
+          lastLogoScaleQ = scaleQ;
+        }
       }
 
-      if (hallRef.current) {
+      if (hallEl) {
         const hallScale = 1.09 - 0.09 * easeOutCubic(clampedT, 0, 2000) + 0.14 * dissolve;
-        hallRef.current.setAttribute(
-          'transform',
-          `translate(500 285) scale(${hallScale}) translate(-500 -285)`
-        );
-        hallRef.current.style.opacity = String(0.84 * (1 - 0.45 * dissolve));
+        const hallOpacity = 0.84 * (1 - 0.45 * dissolve);
+        const hallScaleQ = Math.round(hallScale * 10000);
+        const hallOpacityQ = Math.round(hallOpacity * 1000);
+        if (hallScaleQ !== lastHallScaleQ) {
+          hallEl.style.transform = `translate3d(0, 0, 0) scale(${hallScale})`;
+          lastHallScaleQ = hallScaleQ;
+        }
+        if (hallOpacityQ !== lastHallOpacityQ) {
+          hallEl.style.opacity = String(hallOpacity);
+          lastHallOpacityQ = hallOpacityQ;
+        }
       }
 
-      paintSealAt(sealRefs, idPrefix, clampedT);
+      paintSealAt(sealRefs, sealState, idPrefix, clampedT);
 
-      if (mottoRef.current) {
-        const u = easeOutCubic(clampedT, 1800, 410);
-        const mottoOpacity = u * (1 - dissolve);
-        mottoRef.current.style.opacity = String(mottoOpacity);
-        mottoRef.current.style.transform = `translateY(${12 * (1 - u)}px)`;
+      // Overlay motto fades in at 1800ms and dissolves with the overlay from 2750ms..3600ms
+      if (mottoEl) {
+        if (clampedT < 1790) {
+          if (mottoPhase !== 1) {
+            mottoEl.style.opacity = '0';
+            if (mottoEl.style.transform) mottoEl.style.transform = '';
+            clearWillChange(mottoEl);
+            mottoPhase = 1;
+            lastMottoOpacityQ = 0;
+            lastMottoYQ = 999999;
+          }
+        } else {
+          if (mottoPhase !== 2) {
+            mottoEl.style.willChange = 'transform, opacity';
+            mottoPhase = 2;
+          }
+          const u = easeOutCubic(clampedT, 1800, 410);
+          const mottoOpacity = u * (1 - dissolve);
+          const opQ = Math.round(mottoOpacity * 1000);
+          const y = 12 * (1 - u);
+          const yQ = Math.round(y * 100);
+          if (opQ !== lastMottoOpacityQ) {
+            mottoEl.style.opacity = String(mottoOpacity);
+            lastMottoOpacityQ = opQ;
+          }
+          if (yQ !== lastMottoYQ) {
+            mottoEl.style.transform = `translate3d(0, ${y}px, 0)`;
+            lastMottoYQ = yQ;
+          }
+        }
       }
 
-      if (overlayRef.current) {
-        overlayRef.current.style.opacity = String(1 - dissolve);
-        overlayRef.current.style.transform = `scale(${1 + 0.015 * dissolve})`;
+      if (overlayEl && dissolve > 0) {
+        if (!overlayDissolveActive) {
+          overlayEl.style.willChange = 'transform, opacity';
+          overlayDissolveActive = true;
+        }
+        const op = 1 - dissolve;
+        const opQ = Math.round(op * 1000);
+        const ovScale = 1 + 0.015 * dissolve;
+        const ovScaleQ = Math.round(ovScale * 10000);
+        if (opQ !== lastOverlayOpacityQ) {
+          overlayEl.style.opacity = String(op);
+          lastOverlayOpacityQ = opQ;
+        }
+        if (ovScaleQ !== lastOverlayScaleQ) {
+          overlayEl.style.transform = `translate3d(0, 0, 0) scale(${ovScale})`;
+          lastOverlayScaleQ = ovScaleQ;
+        }
       }
 
-      paintDustCanvas(canvasCtx, viewW, viewH, clampedT, dissolve);
+      if (!isComplete) {
+        paintDustCanvas(canvasCtx, dustBuckets, activeParticles, viewW, viewH, clampedT, dissolve);
+      }
     };
 
     const finishOverlay = () => {
@@ -1182,6 +1841,9 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
         window.cancelAnimationFrame(rafId);
         rafId = 0;
       }
+      releaseCanvas(cvEl, canvasCtx);
+      canvasCtx = null;
+      clearAllCompositorHints();
       if (typeof document !== 'undefined') {
         document.documentElement.removeAttribute('data-diwan-launch');
       }
@@ -1219,7 +1881,7 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
 
     const onResize = () => {
       if (settled) return;
-      measureCanvas();
+      if (!measureCanvas()) return;
       try {
         paintOverlayFrame(getLaunchElapsedMs());
       } catch {
@@ -1242,12 +1904,16 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
     }
 
     return () => {
+      settled = true;
       if (rafId) {
         window.cancelAnimationFrame(rafId);
       }
       window.clearTimeout(fallbackTimer);
       window.removeEventListener('resize', onResize);
       unsubscribeReducedMotion();
+      releaseCanvas(cvEl, canvasCtx);
+      canvasCtx = null;
+      clearAllCompositorHints();
     };
   }, [idPrefix]);
 
