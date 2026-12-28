@@ -95,6 +95,7 @@ async function enableVirtualAuthenticator(
 
 async function signInWithPasswordAndTotp(page: Page, email: string): Promise<void> {
   await page.goto('/login');
+  await expect(page.locator('#email')).toBeEnabled({ timeout: 10_000 });
   await page.fill('#email', email);
   await page.fill('#password', TEST_PASSWORD);
   await page.click('button[type="submit"]');
@@ -204,6 +205,13 @@ test.describe('Diwan Passkey (WebAuthn) Browser Journeys', () => {
       await expect(page.locator('main')).toHaveAttribute('dir', 'rtl');
       await expect(page.locator('main')).toHaveAttribute('lang', 'ar-EG');
       const passkeySignInBtn = page.getByTestId('passkey-signin-btn');
+      await expect(page.getByTestId('diwan-auth-stage')).toHaveAttribute(
+        'data-diwan-launch-state',
+        'complete',
+        { timeout: 10_000 }
+      );
+      await expect(page.locator('#password')).toBeEnabled({ timeout: 10_000 });
+      await expect(passkeySignInBtn).toBeEnabled({ timeout: 10_000 });
       await expect(passkeySignInBtn).toBeVisible();
       await expect(passkeySignInBtn).toContainText('الدخول بمفتاح مرور');
       await assertNoHorizontalOverflow(page);
@@ -259,6 +267,7 @@ test.describe('Diwan Passkey (WebAuthn) Browser Journeys', () => {
       // 4. Sign out and verify deterministic loading state + passkey sign-in with mandatory TOTP
       await signOutFromBrowser(page);
       await page.goto('/login');
+      await expect(passkeySignInBtn).toBeEnabled({ timeout: 10_000 });
 
       let releaseAuthOptions!: () => void;
       const authOptionsGate = new Promise<void>((resolve) => {
@@ -309,6 +318,7 @@ test.describe('Diwan Passkey (WebAuthn) Browser Journeys', () => {
       // Direct access to protected page BEFORE completing TOTP must redirect back to /login
       await page.goto('/settings/security');
       await page.waitForURL('**/login*');
+      await expect(passkeySignInBtn).toBeEnabled({ timeout: 10_000 });
 
       // Sign in again with passkey, then complete TOTP
       await passkeySignInBtn.click();
@@ -338,6 +348,7 @@ test.describe('Diwan Passkey (WebAuthn) Browser Journeys', () => {
       // 6. Removed credential rejected with focused Arabic error alert
       await signOutFromBrowser(page);
       await page.goto('/login');
+      await expect(passkeySignInBtn).toBeEnabled({ timeout: 10_000 });
       await passkeySignInBtn.click();
       const loginError = page.locator('#login-error-alert');
       await expect(loginError).toBeVisible();
@@ -390,6 +401,12 @@ test.describe('Diwan Passkey (WebAuthn) Browser Journeys', () => {
 
     try {
       await page.goto('/login');
+      await expect(page.getByTestId('diwan-auth-stage')).toHaveAttribute(
+        'data-diwan-launch-state',
+        'complete',
+        { timeout: 10_000 }
+      );
+      await expect(page.locator('#email')).toBeEnabled({ timeout: 10_000 });
       const loginNotice = page.getByTestId('passkey-unsupported-notice');
       await expect(loginNotice).toBeVisible();
       await expect(loginNotice).toContainText('متصفحك الحالي لا يدعم مفاتيح المرور');
@@ -419,9 +436,16 @@ test.describe('Diwan Passkey (WebAuthn) Browser Journeys', () => {
       await page.goto('/login');
       await expect(page.locator('main')).toHaveAttribute('dir', 'rtl');
       await expect(page.locator('main')).toHaveAttribute('lang', 'ar-EG');
+      await expect(page.getByTestId('diwan-auth-stage')).toHaveAttribute(
+        'data-diwan-launch-state',
+        'complete',
+        { timeout: 10_000 }
+      );
+      await expect(page.locator('#password')).toBeEnabled({ timeout: 10_000 });
       await assertNoHorizontalOverflow(page);
 
       const passkeySignInBtn = page.getByTestId('passkey-signin-btn');
+      await expect(passkeySignInBtn).toBeEnabled({ timeout: 10_000 });
       await assertInsideViewport(page, passkeySignInBtn);
       await page.locator('#password').focus();
       await tabToLocator(page, passkeySignInBtn, 6);
@@ -481,6 +505,61 @@ test.describe('Diwan Passkey (WebAuthn) Browser Journeys', () => {
       await cleanupOwnerById(owner.id);
     }
   });
+  test('preserves returnTo through passkey + mandatory /verify MFA without replaying Diwan launch intro or replaying on logout', async ({
+    page,
+  }) => {
+    const owner = await seedSyntheticOwner('returnto-no-replay');
+    const { cdp } = await enableVirtualAuthenticator(page);
+
+    try {
+      // Initial login completes the 3.6s intro once in this tab
+      await signInWithPasswordAndTotp(page, owner.email);
+      await page.goto('/settings/security');
+      await page.fill('#passkey-name', 'مفتاح اختبار العودة');
+      await page.getByTestId('add-passkey-btn').click();
+      await expect(page.getByTestId('passkey-success-alert')).toBeVisible();
+      await expect(page.getByTestId('passkeys-list')).toContainText('مفتاح اختبار العودة');
+
+      // Sign out in the same tab and navigate to /login?returnTo=%2Fmatters
+      await signOutFromBrowser(page);
+      await page.goto('/login?returnTo=%2Fmatters');
+      await expect(page.getByTestId('diwan-auth-stage')).toHaveAttribute(
+        'data-diwan-launch-state',
+        'complete'
+      );
+      const passkeySignInBtn = page.getByTestId('passkey-signin-btn');
+      await expect(passkeySignInBtn).toBeEnabled({ timeout: 10_000 });
+
+      // Passkey sign-in routes to /verify?returnTo=%2Fmatters without replaying intro
+      await passkeySignInBtn.click();
+      await page.waitForURL((url) => url.pathname === '/verify' && url.searchParams.get('returnTo') === '/matters');
+      await expect(page.getByTestId('diwan-auth-stage')).toHaveAttribute(
+        'data-diwan-launch-state',
+        'complete'
+      );
+      await expect(page.getByTestId('diwan-brand-logo')).toHaveCount(1);
+
+      // Completing TOTP lands on /matters with zero overlay replay
+      await page.fill('#totpCode', await generateTotpCode());
+      await page.click('button[type="submit"]');
+      await expect(page).toHaveURL(/\/matters(?:[/?]|$)/);
+      await expect(page.getByTestId('diwan-launch-overlay')).toHaveCount(0);
+
+      // UI logout returns to /login in the same tab without replaying intro
+      await page.getByTestId('desktop-sidebar').getByTestId('nav-button-logout').click();
+      await page.getByTestId('confirm-modal-confirm').click();
+      await expect(page).toHaveURL(/\/login/);
+      await expect(page.getByTestId('diwan-auth-stage')).toHaveAttribute(
+        'data-diwan-launch-state',
+        'complete'
+      );
+      await expect(page.locator('#email')).toBeEnabled();
+      await expect(page.getByTestId('passkey-signin-btn')).toBeEnabled();
+    } finally {
+      await cdp.detach().catch(() => {});
+      await cleanupOwnerById(owner.id);
+    }
+  });
 });
 
 const SW_STATIC_ALLOWLIST = [
@@ -490,6 +569,10 @@ const SW_STATIC_ALLOWLIST = [
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/icon-maskable.png',
+  '/icons/apple-touch-icon.png',
+  '/icons/favicon-32.png',
+  '/icons/favicon-16.png',
+  '/icons/favicon.ico',
   '/fonts/noto-sans-arabic-400.woff2',
   '/fonts/noto-sans-arabic-latin.woff2',
 ] as const;
@@ -582,6 +665,7 @@ test.describe('Diwan Passkey with Active Service Worker', () => {
 
       // 4. Passkey sign-in under active SW -> mandatory MFA gate enforced
       const passkeySignInBtn = page.getByTestId('passkey-signin-btn');
+      await expect(passkeySignInBtn).toBeEnabled({ timeout: 10_000 });
       await expect(passkeySignInBtn).toBeVisible();
       const swBeforePk = await page.evaluate(() => Boolean(navigator.serviceWorker.controller));
       expect(swBeforePk).toBe(true);
@@ -600,6 +684,7 @@ test.describe('Diwan Passkey with Active Service Worker', () => {
       // Attempt protected page before completing MFA -> redirects to /login & /api/operations/status is 401
       await page.goto('/settings/security');
       await page.waitForURL('**/login*');
+      await expect(passkeySignInBtn).toBeEnabled({ timeout: 10_000 });
       const preMfaOpsStatusAfterRedirect = await page.evaluate(async () => {
         const res = await fetch('/api/operations/status', { cache: 'no-store' });
         return res.status;

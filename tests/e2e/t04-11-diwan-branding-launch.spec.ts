@@ -15,7 +15,6 @@ const FORBIDDEN_PROTOTYPE_LABELS = [
   'إيقاف مؤقت',
   'demo@diwan.test',
   'Demo-only!',
-  'الدخول بمفتاح مرور',
 ];
 
 test.describe('Diwan official branding & 3.6s launch animation @once', () => {
@@ -27,8 +26,8 @@ test.describe('Diwan official branding & 3.6s launch animation @once', () => {
     const page = await context.newPage();
     const authRequests: string[] = [];
     page.on('request', (req) => {
-      if (req.method() === 'POST' && req.url().includes('/api/auth/')) {
-        authRequests.push(req.url());
+      if (req.url().includes('/api/auth/')) {
+        authRequests.push(`${req.method()} ${new URL(req.url()).pathname}`);
       }
     });
 
@@ -47,17 +46,19 @@ test.describe('Diwan official branding & 3.6s launch animation @once', () => {
       }
       await expect(page.locator('input[type="range"]')).toHaveCount(0);
 
-      // Verify accidental-input lock during active intro
+      // Verify accidental-input lock during active intro (including passkey button)
+      const passkeyBtn = page.getByTestId('passkey-signin-btn');
       await expect(card).toHaveAttribute('inert', '');
       await expect(page.locator('#email')).toBeDisabled();
       await expect(page.locator('#password')).toBeDisabled();
+      await expect(passkeyBtn).toBeDisabled();
 
-      // Click, tap, Escape, Space, Enter during active intro must NOT skip or submit
+      // Click, tap, passkey click, Escape, Space, Enter during active intro must NOT skip or trigger WebAuthn/auth
       await page.mouse.click(200, 200);
+      await passkeyBtn.click({ force: true });
       await page.keyboard.press('Escape');
       await page.keyboard.press('Space');
       await page.keyboard.press('Enter');
-      await page.waitForTimeout(300);
 
       await expect(stage).toHaveAttribute('data-diwan-launch-state', 'playing');
       expect(authRequests).toEqual([]);
@@ -69,8 +70,10 @@ test.describe('Diwan official branding & 3.6s launch animation @once', () => {
       await expect(card).not.toHaveAttribute('inert', /.*/);
       await expect(page.locator('#email')).toBeEnabled();
       await expect(page.locator('#password')).toBeEnabled();
+      await expect(passkeyBtn).toBeEnabled();
       await expect(page.getByTestId('diwan-brand-logo')).toHaveCount(1);
-      await expect(page.getByRole('button', { name: 'دخول' })).toBeEnabled();
+      await expect(page.getByRole('button', { name: 'دخول', exact: true })).toBeEnabled();
+      expect(authRequests).toEqual([]);
 
       // Storage contract: only non-sensitive diwan_launch_seen='1' in sessionStorage, zero localStorage
       const storageState = await page.evaluate(() => ({
@@ -97,13 +100,13 @@ test.describe('Diwan official branding & 3.6s launch animation @once', () => {
       await expect(pwdToggle).toHaveAttribute('aria-pressed', 'false');
 
       // Login validation error & invalid credentials do NOT replay intro
-      await page.getByRole('button', { name: 'دخول' }).click();
+      await page.getByRole('button', { name: 'دخول', exact: true }).click();
       await expect(page.locator('#login-email-error')).toBeVisible();
       await expect(stage).toHaveAttribute('data-diwan-launch-state', 'complete');
 
       await page.locator('#email').fill('nonexistent.diwan@office.test');
       await page.locator('#password').fill('WrongPassword2026!');
-      await page.getByRole('button', { name: 'دخول' }).click();
+      await page.getByRole('button', { name: 'دخول', exact: true }).click();
       await expect(page.locator('#login-error-alert')).toBeVisible();
       await expect(stage).toHaveAttribute('data-diwan-launch-state', 'complete');
 
@@ -194,7 +197,7 @@ test.describe('Diwan official branding & 3.6s launch animation @once', () => {
       // Sign in -> /verify must NOT replay intro
       await page.locator('#email').fill(t04Owner.email);
       await page.locator('#password').fill(t04Owner.password);
-      await page.getByRole('button', { name: 'دخول' }).click();
+      await page.getByRole('button', { name: 'دخول', exact: true }).click();
 
       await expect(page).toHaveURL(/\/verify/);
       await expect(page.getByTestId('diwan-auth-stage')).toHaveAttribute(
@@ -265,7 +268,7 @@ test.describe('Diwan official branding & 3.6s launch animation @once', () => {
       await expect(stage).toHaveAttribute('data-diwan-launch-state', 'complete');
       await expect(card).not.toHaveAttribute('inert', /.*/);
       await expect(page.locator('#email')).toBeEnabled();
-      await expect(page.getByRole('button', { name: 'دخول' })).toBeEnabled();
+      await expect(page.getByRole('button', { name: 'دخول', exact: true })).toBeEnabled();
     } finally {
       await context.close();
     }
@@ -290,7 +293,7 @@ test.describe('Diwan official branding & 3.6s launch animation @once', () => {
         { timeout: 6_500 }
       );
       await expect(page.locator('#email')).toBeEnabled();
-      await expect(page.getByRole('button', { name: 'دخول' })).toBeEnabled();
+      await expect(page.getByRole('button', { name: 'دخول', exact: true })).toBeEnabled();
     } finally {
       await context.close();
     }
@@ -372,6 +375,7 @@ test.describe('Diwan official branding & 3.6s launch animation @once', () => {
         'complete'
       );
       await expect(page.locator('#email')).toBeEnabled();
+      await expect(page.getByTestId('passkey-signin-btn')).toBeEnabled();
 
       await page.evaluate(() => {
         if (document.activeElement instanceof HTMLElement) {
@@ -383,7 +387,8 @@ test.describe('Diwan official branding & 3.6s launch animation @once', () => {
         { name: '#email', locator: page.locator('#email') },
         { name: '#password', locator: page.locator('#password') },
         { name: 'password-visibility-toggle', locator: page.getByTestId('password-visibility-toggle') },
-        { name: 'submit (دخول)', locator: page.getByRole('button', { name: 'دخول' }) },
+        { name: 'submit (دخول)', locator: page.getByRole('button', { name: 'دخول', exact: true }) },
+        { name: 'passkey-signin-btn', locator: page.getByTestId('passkey-signin-btn') },
       ];
 
       for (const control of controls) {
@@ -536,6 +541,170 @@ test.describe('Diwan official branding & 3.6s launch animation @once', () => {
       await expect(page.getByTestId(T04_TEST_IDS.mainContent)).toBeHidden();
     } finally {
       await context.close();
+    }
+  });
+
+  test('unsupported WebAuthn shows warm-ivory fallback notice without intro replay and keeps password + TOTP login working @once', async ({
+    browser,
+    t04Owner,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({ baseURL, reducedMotion: 'reduce' });
+    await context.addInitScript(() => {
+      Object.defineProperty(window, 'PublicKeyCredential', {
+        configurable: true,
+        value: undefined,
+      });
+      try {
+        delete (window as { PublicKeyCredential?: unknown }).PublicKeyCredential;
+      } catch {
+        // Ignore non-configurable property
+      }
+    });
+    const page = await context.newPage();
+    try {
+      await page.goto(T04_ROUTES.login, { waitUntil: 'domcontentloaded' });
+      const stage = page.getByTestId('diwan-auth-stage');
+      const card = page.getByTestId('diwan-auth-card');
+      await expect(stage).toHaveAttribute('data-diwan-launch-state', 'complete');
+
+      const notice = card.getByTestId('passkey-unsupported-notice');
+      await expect(notice).toBeVisible();
+      await expect(notice).toContainText('متصفحك الحالي لا يدعم مفاتيح المرور');
+      await expect(page.getByTestId('passkey-signin-btn')).toHaveCount(0);
+
+      // Validation error stays settled without replaying intro
+      await page.getByRole('button', { name: 'دخول', exact: true }).click();
+      await expect(page.locator('#login-email-error')).toBeVisible();
+      await expect(stage).toHaveAttribute('data-diwan-launch-state', 'complete');
+
+      // Password + TOTP login succeeds cleanly
+      await page.locator('#email').fill(t04Owner.email);
+      await page.locator('#password').fill(t04Owner.password);
+      await page.getByRole('button', { name: 'دخول', exact: true }).click();
+      await expect(page).toHaveURL(/\/verify/);
+      await page.locator('#totpCode').fill(await currentTotp(t04Owner.totpSecret));
+      await page.locator('button[type="submit"]').click();
+      await expect(page).not.toHaveURL(/\/(?:login|verify)(?:[/?]|$)/);
+      await expectShellReady(page);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('passkey error/cancellation Arabic alerts never replay intro and passkey button fits 320px @ 200% without overflow @once', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+
+    // 1. Branded error + cancellation alerts (unmocked origin error + simulated NotAllowedError).
+    // Note: playwright.t04.config.ts runs on http://127.0.0.1:3204 where verifyPasskeyRequestOrigin
+    // rejects non-localhost RP origins with 403; the full unmocked CDP virtual authenticator
+    // passkey -> /verify?returnTo=/matters -> TOTP -> logout suite runs in tests/e2e/passkey.spec.ts
+    // against http://localhost:3190 (playwright.passkey.config.ts).
+    const context = await browser.newContext({ baseURL, reducedMotion: 'reduce' });
+    const page = await context.newPage();
+    try {
+      await page.goto(T04_ROUTES.login, { waitUntil: 'domcontentloaded' });
+      const stage = page.getByTestId('diwan-auth-stage');
+      const passkeyBtn = page.getByTestId('passkey-signin-btn');
+      await expect(stage).toHaveAttribute('data-diwan-launch-state', 'complete');
+      await expect(passkeyBtn).toBeEnabled();
+
+      // Unmocked 403/error path renders Arabic error alert without replaying intro
+      await passkeyBtn.click();
+      const loginError = page.locator('#login-error-alert');
+      await expect(loginError).toBeVisible();
+      await expect(loginError).toContainText('تعذر تسجيل الدخول بمفتاح المرور');
+      await expect(loginError).toBeFocused();
+      await expect(stage).toHaveAttribute('data-diwan-launch-state', 'complete');
+
+      // Simulated WebAuthn user cancellation (NotAllowedError) shows Arabic cancellation banner
+      await page.route(
+        (url) => url.pathname === '/api/auth/passkey/generate-authenticate-options',
+        async (route) => {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              challenge: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+              rpId: 'localhost',
+              allowCredentials: [],
+              userVerification: 'required',
+              timeout: 60000,
+            }),
+          });
+        },
+        { times: 1 }
+      );
+      await page.evaluate(() => {
+        Object.defineProperty(navigator.credentials, 'get', {
+          configurable: true,
+          value: async () => {
+            throw new DOMException('Cancelled', 'NotAllowedError');
+          },
+        });
+      });
+
+      await passkeyBtn.click();
+      await expect(loginError).toBeVisible();
+      await expect(loginError).toContainText('تم إلغاء التحقق بمفتاح المرور');
+      await expect(stage).toHaveAttribute('data-diwan-launch-state', 'complete');
+    } finally {
+      await context.close();
+    }
+
+    // 2. Narrow 320px @ 200% font scaling keeps passkey-signin-btn inside card & viewport
+    const narrowContext = await browser.newContext({
+      baseURL,
+      reducedMotion: 'reduce',
+      viewport: { width: 320, height: 640 },
+    });
+    const narrowPage = await narrowContext.newPage();
+    try {
+      await narrowPage.goto(T04_ROUTES.login, { waitUntil: 'domcontentloaded' });
+      await expect(narrowPage.getByTestId('diwan-auth-stage')).toHaveAttribute(
+        'data-diwan-launch-state',
+        'complete'
+      );
+      const narrowPasskeyBtn = narrowPage.getByTestId('passkey-signin-btn');
+      await expect(narrowPasskeyBtn).toBeEnabled();
+
+      await narrowPage.evaluate(async () => {
+        document.documentElement.style.fontSize = '32px';
+        await document.fonts.ready;
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        );
+      });
+
+      const metrics = await narrowPage.evaluate(() => {
+        const cardEl = document.querySelector('[data-testid="diwan-auth-card"]');
+        const btnEl = document.querySelector('[data-testid="passkey-signin-btn"]');
+        const cardRect = cardEl?.getBoundingClientRect() ?? null;
+        const btnRect = btnEl?.getBoundingClientRect() ?? null;
+        return {
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+          cardRect: cardRect
+            ? { left: cardRect.left, right: cardRect.right }
+            : null,
+          btnRect: btnRect
+            ? { left: btnRect.left, right: btnRect.right, height: btnRect.height }
+            : null,
+        };
+      });
+
+      expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
+      expect(metrics.btnRect).not.toBeNull();
+      expect(metrics.cardRect).not.toBeNull();
+      expect(metrics.btnRect!.height).toBeGreaterThanOrEqual(43.5);
+      expect(metrics.btnRect!.left).toBeGreaterThanOrEqual(-1);
+      expect(metrics.btnRect!.right).toBeLessThanOrEqual(metrics.clientWidth + 1);
+      expect(metrics.btnRect!.left).toBeGreaterThanOrEqual(metrics.cardRect!.left - 1);
+      expect(metrics.btnRect!.right).toBeLessThanOrEqual(metrics.cardRect!.right + 1);
+    } finally {
+      await narrowContext.close();
     }
   });
 });
