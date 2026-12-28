@@ -12,6 +12,7 @@ import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { getEnv } from '@/lib/env';
 import { requireActor } from '@/modules/identity/require-actor';
+import { revokeSession } from '@/modules/identity/sessions';
 import { AuthenticationError } from '@/modules/identity/types';
 import { createDedicatedTestDatabase } from '../helpers/test-db';
 
@@ -268,7 +269,7 @@ async function clearGlobalSingletons() {
 async function postAuth(
   pathname: string,
   body: unknown,
-  opts: { cookie?: string; origin?: string; host?: string } = {}
+  opts: { cookie?: string; origin?: string; host?: string; xForwardedFor?: string } = {}
 ) {
   const origin = opts.origin ?? TEST_ORIGIN;
   const host = opts.host ?? new URL(TEST_ORIGIN).host;
@@ -278,6 +279,7 @@ async function postAuth(
     host,
   };
   if (opts.cookie) headers.cookie = opts.cookie;
+  if (opts.xForwardedFor) headers['x-forwarded-for'] = opts.xForwardedFor;
   return authRoutePOST(
     new NextRequest(`${TEST_ORIGIN}${pathname}`, {
       method: 'POST',
@@ -825,5 +827,402 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
       })
     );
     expect(vs.status).toBe(200);
+  });
+
+  it('completes Passkey MFA with single-use recovery code and rejects reuse', async () => {
+    const ownerCookie = await signInOwnerWithPasswordAndTotp();
+    const authnr = createSoftwareAuthenticator();
+    await enrollPasskey(ownerCookie, authnr, 'مفتاح استرداد');
+    await db.pool.query(`DELETE FROM "session"`);
+
+    const envSecret = getEnv().BETTER_AUTH_SECRET;
+    const singleUseCode = 'PKREC-12345';
+    const backupCodesBackup = (
+      await db.pool.query(`SELECT "backupCodes" FROM "twoFactor" WHERE "userId" = $1`, [ownerId])
+    ).rows[0].backupCodes as string;
+    const encryptedCodes = await symmetricEncrypt({
+      key: envSecret,
+      data: JSON.stringify([singleUseCode]),
+    });
+    await db.pool.query(`UPDATE "twoFactor" SET "backupCodes" = $1 WHERE "userId" = $2`, [
+      encryptedCodes,
+      ownerId,
+    ]);
+
+    try {
+      // First Passkey auth -> mandatory MFA -> redeem single-use recovery code
+      const o1 = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
+      expect(o1.status).toBe(200);
+      const d1 = (await o1.json()) as { challenge: string };
+      const v1 = await postAuth(
+        '/api/auth/passkey/verify-authentication',
+        { response: authnr.buildAuthenticationResponse({ challenge: d1.challenge, userVerified: true }) },
+        { cookie: mergeCookies('', o1) }
+      );
+      expect(v1.status).toBe(200);
+      expect(((await v1.json()) as { twoFactorRedirect?: boolean }).twoFactorRedirect).toBe(true);
+      expect((await db.pool.query(`SELECT count(*)::int AS n FROM "session"`)).rows[0].n).toBe(0);
+
+      const mfaCookie1 = mergeCookies('', v1);
+      const bcRes1 = await postAuth(
+        '/api/auth/two-factor/verify-backup-code',
+        { code: singleUseCode },
+        { cookie: mfaCookie1 }
+      );
+      expect(bcRes1.status).toBe(200);
+      const fullCookie1 = mergeCookies(mfaCookie1, bcRes1);
+      const vs1 = await viewSessionGET(
+        new Request(`${TEST_ORIGIN}/api/auth/view-session`, {
+          headers: { cookie: fullCookie1, host: 'localhost:3190' },
+        })
+      );
+      expect(vs1.status).toBe(200);
+      expect(((await vs1.json()) as { actorId: string }).actorId).toBe(ownerId);
+
+      // Second Passkey auth -> attempting to reuse the same recovery code fails with 0 new sessions
+      await db.pool.query(`DELETE FROM "session"`);
+      const o2 = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
+      expect(o2.status).toBe(200);
+      const d2 = (await o2.json()) as { challenge: string };
+      const v2 = await postAuth(
+        '/api/auth/passkey/verify-authentication',
+        { response: authnr.buildAuthenticationResponse({ challenge: d2.challenge, userVerified: true }) },
+        { cookie: mergeCookies('', o2) }
+      );
+      expect(v2.status).toBe(200);
+      const mfaCookie2 = mergeCookies('', v2);
+      const bcReuse = await postAuth(
+        '/api/auth/two-factor/verify-backup-code',
+        { code: singleUseCode },
+        { cookie: mfaCookie2 }
+      );
+      expect([400, 401]).toContain(bcReuse.status);
+      expect((await db.pool.query(`SELECT count(*)::int AS n FROM "session"`)).rows[0].n).toBe(0);
+    } finally {
+      await db.pool.query(`UPDATE "twoFactor" SET "backupCodes" = $1 WHERE "userId" = $2`, [
+        backupCodesBackup,
+        ownerId,
+      ]);
+    }
+  });
+
+  it('strips trusted-device cookies so they cannot bypass mandatory MFA on Passkey sign-in', async () => {
+    const ownerCookie = await signInOwnerWithPasswordAndTotp();
+    const authnr = createSoftwareAuthenticator();
+    await enrollPasskey(ownerCookie, authnr, 'جهاز اختبار الثقة');
+    await db.pool.query(`DELETE FROM "session"`);
+
+    const optRes = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
+    expect(optRes.status).toBe(200);
+    const opt = (await optRes.json()) as { challenge: string };
+    const forgedTrustCookie = [
+      mergeCookies('', optRes),
+      makeCookieHeader('better-auth.trust_device', `forged-trust-token.${ownerId}`),
+      makeCookieHeader('__Secure-better-auth.trust_device', `forged-trust-token.${ownerId}`),
+    ].join('; ');
+
+    const verifyRes = await postAuth(
+      '/api/auth/passkey/verify-authentication',
+      { response: authnr.buildAuthenticationResponse({ challenge: opt.challenge, userVerified: true }) },
+      { cookie: forgedTrustCookie }
+    );
+    expect(verifyRes.status).toBe(200);
+    const body = (await verifyRes.json()) as { twoFactorRedirect?: boolean };
+    expect(body.twoFactorRedirect).toBe(true);
+
+    const setCookies = verifyRes.headers.getSetCookie?.() || [];
+    const activeSessionCookie = setCookies.find(
+      (c) => c.startsWith('better-auth.session_token=') && !/max-age=0/i.test(c)
+    );
+    expect(activeSessionCookie).toBeUndefined();
+    expect((await db.pool.query(`SELECT count(*)::int AS n FROM "session"`)).rows[0].n).toBe(0);
+  });
+
+  it('denies Passkey sign-in with 403 and zero sessions if OWNER twoFactorEnabled=false or twoFactor.verified=false', async () => {
+    const ownerCookie = await signInOwnerWithPasswordAndTotp();
+    const authnr = createSoftwareAuthenticator();
+    await enrollPasskey(ownerCookie, authnr, 'مفتاح فحص MFA');
+    await db.pool.query(`DELETE FROM "session"`);
+
+    try {
+      // Case 1: OWNER with twoFactorEnabled = false
+      await db.pool.query(`UPDATE "user" SET "twoFactorEnabled" = false WHERE id = $1`, [ownerId]);
+      const o1 = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
+      const d1 = (await o1.json()) as { challenge: string };
+      const r1 = await postAuth(
+        '/api/auth/passkey/verify-authentication',
+        { response: authnr.buildAuthenticationResponse({ challenge: d1.challenge, userVerified: true }) },
+        { cookie: mergeCookies('', o1) }
+      );
+      expect(r1.status).toBe(403);
+      expect(((await r1.json()) as { code?: string }).code).toBe('MFA_REQUIRED');
+      expect((await db.pool.query(`SELECT count(*)::int AS n FROM "session"`)).rows[0].n).toBe(0);
+
+      // Case 2: OWNER with twoFactorEnabled = true, but twoFactor.verified = false
+      await db.pool.query(`UPDATE "user" SET "twoFactorEnabled" = true WHERE id = $1`, [ownerId]);
+      await db.pool.query(`UPDATE "twoFactor" SET verified = false WHERE "userId" = $1`, [ownerId]);
+      const o2 = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
+      const d2 = (await o2.json()) as { challenge: string };
+      const r2 = await postAuth(
+        '/api/auth/passkey/verify-authentication',
+        { response: authnr.buildAuthenticationResponse({ challenge: d2.challenge, userVerified: true }) },
+        { cookie: mergeCookies('', o2) }
+      );
+      expect(r2.status).toBe(403);
+      expect(((await r2.json()) as { code?: string }).code).toBe('MFA_REQUIRED');
+      expect((await db.pool.query(`SELECT count(*)::int AS n FROM "session"`)).rows[0].n).toBe(0);
+    } finally {
+      await db.pool.query(`UPDATE "user" SET "twoFactorEnabled" = true WHERE id = $1`, [ownerId]);
+      await db.pool.query(`UPDATE "twoFactor" SET verified = true WHERE "userId" = $1`, [ownerId]);
+    }
+  });
+
+  it('enforces per-(userId, ip) lockout on failed Passkey sign-in attempts without locking other IPs', async () => {
+    const ownerCookie = await signInOwnerWithPasswordAndTotp();
+    const authnr = createSoftwareAuthenticator();
+    await enrollPasskey(ownerCookie, authnr, 'مفتاح فحص القفل');
+    await db.pool.query(`DELETE FROM "session"`);
+
+    const attackerIp = '203.0.113.50';
+    const ownerIp = '198.51.100.10';
+    const attackerXff = `${attackerIp}, 127.0.0.1`;
+    const ownerXff = `${ownerIp}, 127.0.0.1`;
+
+    // 4 failures from attackerIp -> rejected (400/401), not yet locked
+    for (let i = 0; i < 4; i++) {
+      const o = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
+      const d = (await o.json()) as { challenge: string };
+      const res = await postAuth(
+        '/api/auth/passkey/verify-authentication',
+        { response: authnr.buildAuthenticationResponse({ challenge: d.challenge, userVerified: false }) },
+        { cookie: mergeCookies('', o), xForwardedFor: attackerXff }
+      );
+      expect([400, 401]).toContain(res.status);
+    }
+
+    // 5th failure from attackerIp triggers 429 lockout
+    const o5 = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
+    const d5 = (await o5.json()) as { challenge: string };
+    const r5 = await postAuth(
+      '/api/auth/passkey/verify-authentication',
+      { response: authnr.buildAuthenticationResponse({ challenge: d5.challenge, userVerified: false }) },
+      { cookie: mergeCookies('', o5), xForwardedFor: attackerXff }
+    );
+    expect(r5.status).toBe(429);
+    expect(((await r5.json()) as { code?: string }).code).toBe('RATE_LIMITED');
+
+    // 6th attempt from attackerIp stays locked (429) even with a valid assertion
+    const o6 = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
+    const d6 = (await o6.json()) as { challenge: string };
+    const r6 = await postAuth(
+      '/api/auth/passkey/verify-authentication',
+      { response: authnr.buildAuthenticationResponse({ challenge: d6.challenge, userVerified: true }) },
+      { cookie: mergeCookies('', o6), xForwardedFor: attackerXff }
+    );
+    expect(r6.status).toBe(429);
+
+    // Legitimate ownerIp remains unaffected and succeeds step 1 -> twoFactorRedirect
+    const oOk = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
+    const dOk = (await oOk.json()) as { challenge: string };
+    const rOk = await postAuth(
+      '/api/auth/passkey/verify-authentication',
+      { response: authnr.buildAuthenticationResponse({ challenge: dOk.challenge, userVerified: true }) },
+      { cookie: mergeCookies('', oOk), xForwardedFor: ownerXff }
+    );
+    expect(rOk.status).toBe(200);
+    expect(((await rOk.json()) as { twoFactorRedirect?: boolean }).twoFactorRedirect).toBe(true);
+  });
+
+  it('invalidates unfinished Passkey-initiated MFA challenge when password changes', async () => {
+    const ownerCookie = await signInOwnerWithPasswordAndTotp();
+    const authnr = createSoftwareAuthenticator();
+    await enrollPasskey(ownerCookie, authnr, 'مفتاح تدوير كلمة المرور');
+
+    // Start Passkey sign-in to obtain unfinished 2FA challenge cookie + 2fa-cred-ver-* row
+    const o = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
+    const d = (await o.json()) as { challenge: string };
+    const v = await postAuth(
+      '/api/auth/passkey/verify-authentication',
+      { response: authnr.buildAuthenticationResponse({ challenge: d.challenge, userVerified: true }) },
+      { cookie: mergeCookies('', o) }
+    );
+    expect(v.status).toBe(200);
+    const staleMfaCookie = mergeCookies('', v);
+
+    const newPassword = 'SyntheticPasskeyOwnerRotated2026!';
+    const changeRes = await postAuth(
+      '/api/auth/change-password',
+      { currentPassword: OWNER_PASSWORD, newPassword },
+      { cookie: ownerCookie }
+    );
+    expect(changeRes.status).toBe(200);
+
+    try {
+      // Stale Passkey-initiated MFA challenge must fail with 401 and issue zero sessions
+      await db.pool.query(`DELETE FROM "session"`);
+      const totpRes = await postAuth(
+        '/api/auth/two-factor/verify-totp',
+        { code: await generateTotpCode(OWNER_TOTP_SECRET) },
+        { cookie: staleMfaCookie }
+      );
+      expect(totpRes.status).toBe(401);
+      expect((await db.pool.query(`SELECT count(*)::int AS n FROM "session"`)).rows[0].n).toBe(0);
+    } finally {
+      // Restore original synthetic password and account timestamp for clean isolation
+      const origHash = await hashPassword(OWNER_PASSWORD);
+      await db.pool.query(
+        `UPDATE "account" SET password = $1, "updatedAt" = NOW() - interval '2 hours' WHERE "userId" = $2 AND "providerId" = 'credential'`,
+        [origHash, ownerId]
+      );
+      await db.pool.query(`UPDATE "user" SET "credentialVersion" = 1 WHERE id = $1`, [ownerId]);
+    }
+  });
+
+  it('invalidates Passkey+TOTP sessions immediately on sign-out and session revocation', async () => {
+    const setupCookie = await signInOwnerWithPasswordAndTotp();
+    const authnr = createSoftwareAuthenticator();
+    await enrollPasskey(setupCookie, authnr, 'مفتاح إدارة الجلسات');
+    await db.pool.query(`DELETE FROM "session"`);
+
+    const completePasskeyMfaLogin = async () => {
+      const o = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
+      const d = (await o.json()) as { challenge: string };
+      const v = await postAuth(
+        '/api/auth/passkey/verify-authentication',
+        { response: authnr.buildAuthenticationResponse({ challenge: d.challenge, userVerified: true }) },
+        { cookie: mergeCookies('', o) }
+      );
+      expect(v.status).toBe(200);
+      const mfaCookie = mergeCookies('', v);
+      const totpRes = await postAuth(
+        '/api/auth/two-factor/verify-totp',
+        { code: await generateTotpCode(OWNER_TOTP_SECRET) },
+        { cookie: mfaCookie }
+      );
+      expect(totpRes.status).toBe(200);
+      return mergeCookies(mfaCookie, totpRes);
+    };
+
+    // 1. Logout immediately invalidates Passkey+TOTP session
+    const cookieA = await completePasskeyMfaLogin();
+    const outRes = await postAuth('/api/auth/sign-out', {}, { cookie: cookieA });
+    expect(outRes.status).toBe(200);
+    const vsAfterLogout = await viewSessionGET(
+      new Request(`${TEST_ORIGIN}/api/auth/view-session`, {
+        headers: { cookie: cookieA, host: 'localhost:3190' },
+      })
+    );
+    expect(vsAfterLogout.status).toBe(401);
+
+    // 2. Administrative revokeSession immediately invalidates another Passkey+TOTP session
+    const cookieB = await completePasskeyMfaLogin();
+    const cookieC = await completePasskeyMfaLogin();
+    const actorB = await requireActor({ headers: new Headers({ cookie: cookieB }) });
+    const actorC = await requireActor({ headers: new Headers({ cookie: cookieC }) });
+    await revokeSession(actorB.sessionId, actorC);
+
+    const vsAfterRevoke = await viewSessionGET(
+      new Request(`${TEST_ORIGIN}/api/auth/view-session`, {
+        headers: { cookie: cookieB, host: 'localhost:3190' },
+      })
+    );
+    expect(vsAfterRevoke.status).toBe(401);
+    const vsActiveC = await viewSessionGET(
+      new Request(`${TEST_ORIGIN}/api/auth/view-session`, {
+        headers: { cookie: cookieC, host: 'localhost:3190' },
+      })
+    );
+    expect(vsActiveC.status).toBe(200);
+  });
+
+  it('audits all Passkey lifecycle actions without leaking raw credential material', async () => {
+    const { cookie: staleCookie } = await createFreshSessionCookieForUser(ownerId, 15);
+    const reauthRes = await postAuth(
+      '/api/auth/passkey/reauthenticate',
+      { currentPassword: OWNER_PASSWORD, totpCode: await generateTotpCode(OWNER_TOTP_SECRET) },
+      { cookie: staleCookie }
+    );
+    expect(reauthRes.status).toBe(200);
+    const freshCookie = mergeCookies(staleCookie, reauthRes);
+
+    const authnr = createSoftwareAuthenticator();
+    const enrolled = await enrollPasskey(freshCookie, authnr, 'مفتاح التدقيق');
+
+    const updRes = await postAuth(
+      '/api/auth/passkey/update-passkey',
+      { id: enrolled.id, name: 'مفتاح التدقيق المحدث' },
+      { cookie: freshCookie }
+    );
+    expect(updRes.status).toBe(200);
+
+    // Trigger SIGN_IN_PASSKEY_MFA_CHALLENGE_ISSUED
+    const o1 = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
+    const d1 = (await o1.json()) as { challenge: string };
+    const v1 = await postAuth(
+      '/api/auth/passkey/verify-authentication',
+      { response: authnr.buildAuthenticationResponse({ challenge: d1.challenge, userVerified: true }) },
+      { cookie: mergeCookies('', o1) }
+    );
+    expect(v1.status).toBe(200);
+
+    // Trigger SIGN_IN_PASSKEY_FAILED
+    const o2 = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
+    const d2 = (await o2.json()) as { challenge: string };
+    const v2 = await postAuth(
+      '/api/auth/passkey/verify-authentication',
+      { response: authnr.buildAuthenticationResponse({ challenge: d2.challenge, userVerified: false }) },
+      { cookie: mergeCookies('', o2), xForwardedFor: '192.0.2.77, 127.0.0.1' }
+    );
+    expect([400, 401]).toContain(v2.status);
+
+    // Trigger DELETE_PASSKEY
+    const delRes = await postAuth(
+      '/api/auth/passkey/delete-passkey',
+      { id: enrolled.id },
+      { cookie: freshCookie }
+    );
+    expect(delRes.status).toBe(200);
+
+    const expectedActions = [
+      'REGISTER_PASSKEY',
+      'UPDATE_PASSKEY',
+      'DELETE_PASSKEY',
+      'SIGN_IN_PASSKEY_MFA_CHALLENGE_ISSUED',
+      'STEP_UP_REAUTHENTICATE',
+      'SIGN_IN_PASSKEY_FAILED',
+    ];
+    const rows = (
+      await db.pool.query(
+        `SELECT action, "changedFields" FROM audit_event WHERE "userId" = $1 AND action = ANY($2::text[])`,
+        [ownerId, expectedActions]
+      )
+    ).rows as Array<{ action: string; changedFields: Record<string, unknown> | null }>;
+
+    const foundActions = new Set(rows.map((r) => r.action));
+    for (const action of expectedActions) {
+      expect(foundActions.has(action)).toBe(true);
+    }
+
+    const forbiddenKeys = [
+      'publicKey',
+      'credentialID',
+      'challenge',
+      'attestation',
+      'clientDataJSON',
+      'authenticatorData',
+      'signature',
+      'rawId',
+      'token',
+    ];
+    const cosePubB64 = authnr.cosePublicKey.toString('base64');
+    for (const row of rows) {
+      const serialized = JSON.stringify(row.changedFields ?? {});
+      for (const fk of forbiddenKeys) {
+        expect(serialized).not.toContain(`"${fk}"`);
+      }
+      expect(serialized).not.toContain(authnr.credentialIdB64Url);
+      expect(serialized).not.toContain(cosePubB64);
+      expect(serialized).not.toContain(OWNER_PASSWORD);
+    }
   });
 });

@@ -1,18 +1,77 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test, type CDPSession, type Page } from '@playwright/test';
+import { expect, test, type CDPSession, type Locator, type Page } from '@playwright/test';
 import { base32 } from '@better-auth/utils/base32';
 import { createOTP } from '@better-auth/utils/otp';
 import { hashPassword, symmetricEncrypt } from 'better-auth/crypto';
 import { cleanupTrackedFixtures, createValidatedTestPool } from '../helpers/test-db';
 
-const TEST_EMAIL = 'e2e.passkey.owner@example.test';
+/**
+ * NOTE: These browser journeys use Chrome DevTools Protocol (CDP) virtual WebAuthn
+ * authenticators for deterministic automated CI testing. Virtual authenticators do NOT
+ * substitute for manual verification on physical biometric/platform hardware (e.g., Windows
+ * Hello, Touch ID, Face ID, Android biometrics, or roaming FIDO2 security keys).
+ *
+ * Security hygiene: Never log passwords, TOTP secrets/codes, session cookies, or tokens.
+ */
+
 const TEST_PASSWORD = 'SyntheticPasskeyE2e2026!';
 const TEST_TOTP_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 const trackedUserIds: string[] = [];
-let ownerId: string;
+
+interface SeededOwner {
+  id: string;
+  email: string;
+}
 
 async function generateTotpCode(): Promise<string> {
   return createOTP(base32.decode(TEST_TOTP_SECRET), { period: 30, digits: 6 }).totp();
+}
+
+async function seedSyntheticOwner(label: string): Promise<SeededOwner> {
+  const { pool, env } = createValidatedTestPool();
+  const ownerId = randomUUID();
+  const email = `e2e.passkey.${label}.${ownerId.slice(0, 8)}@example.test`;
+  const hashedPassword = await hashPassword(TEST_PASSWORD);
+  const encryptedSecret = await symmetricEncrypt({
+    key: env.BETTER_AUTH_SECRET,
+    data: `base32:${TEST_TOTP_SECRET}`,
+  });
+  const encryptedBackupCodes = await symmetricEncrypt({
+    key: env.BETTER_AUTH_SECRET,
+    data: JSON.stringify(['E2EPK-00001']),
+  });
+
+  try {
+    await pool.query(
+      `INSERT INTO "user" (id, name, email, "emailVerified", role, "twoFactorEnabled", "createdAt", "updatedAt")
+       VALUES ($1, 'أحمد المحامي', $2, true, 'OWNER', true, NOW(), NOW())`,
+      [ownerId, email]
+    );
+    await pool.query(
+      `INSERT INTO "account" (id, "userId", "accountId", "providerId", password, "createdAt", "updatedAt")
+       VALUES ($1, $2, $2, 'credential', $3, NOW() - interval '2 hours', NOW() - interval '2 hours')`,
+      [randomUUID(), ownerId, hashedPassword]
+    );
+    await pool.query(
+      `INSERT INTO "twoFactor" (id, "userId", secret, "backupCodes", verified)
+       VALUES ($1, $2, $3, $4, true)`,
+      [randomUUID(), ownerId, encryptedSecret, encryptedBackupCodes]
+    );
+    trackedUserIds.push(ownerId);
+    return { id: ownerId, email };
+  } finally {
+    await pool.end();
+  }
+}
+
+async function cleanupOwnerById(ownerId: string): Promise<void> {
+  const { pool } = createValidatedTestPool();
+  try {
+    await pool.query('DELETE FROM "passkey" WHERE "userId" = $1', [ownerId]);
+    await cleanupTrackedFixtures(pool, { userIds: [ownerId] });
+  } finally {
+    await pool.end();
+  }
 }
 
 async function enableVirtualAuthenticator(
@@ -34,228 +93,377 @@ async function enableVirtualAuthenticator(
   return { cdp, authenticatorId };
 }
 
-async function signInWithPasswordAndTotp(page: Page) {
+async function signInWithPasswordAndTotp(page: Page, email: string): Promise<void> {
   await page.goto('/login');
-  await page.fill('#email', TEST_EMAIL);
+  await page.fill('#email', email);
   await page.fill('#password', TEST_PASSWORD);
   await page.click('button[type="submit"]');
   await page.waitForURL('**/verify*');
   await page.fill('#totpCode', await generateTotpCode());
   await page.click('button[type="submit"]');
-  await page.waitForURL((url) => !url.pathname.includes('/verify') && !url.pathname.includes('/login'));
+  await page.waitForURL(
+    (url) => !url.pathname.includes('/verify') && !url.pathname.includes('/login')
+  );
 }
 
-test.beforeAll(async () => {
-  const { pool, env } = createValidatedTestPool();
-  const hashedPassword = await hashPassword(TEST_PASSWORD);
-  const encryptedSecret = await symmetricEncrypt({
-    key: env.BETTER_AUTH_SECRET,
-    data: `base32:${TEST_TOTP_SECRET}`,
+async function signOutFromBrowser(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    await fetch('/api/auth/sign-out', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
   });
-  const encryptedBackupCodes = await symmetricEncrypt({
-    key: env.BETTER_AUTH_SECRET,
-    data: JSON.stringify(['E2EPK-00001']),
-  });
+}
+
+async function makeUserSessionsStale(ownerId: string): Promise<void> {
+  const { pool } = createValidatedTestPool();
   try {
-    const existing = await pool.query('SELECT id FROM "user" WHERE email = $1', [TEST_EMAIL]);
-    if (existing.rows[0]) {
-      ownerId = existing.rows[0].id;
-      await pool.query('UPDATE "account" SET password = $1, "createdAt" = NOW() - interval \'2 hours\', "updatedAt" = NOW() - interval \'2 hours\' WHERE "userId" = $2', [hashedPassword, ownerId]);
-      await pool.query(
-        'UPDATE "twoFactor" SET secret = $1, "backupCodes" = $2, verified = true, "failedVerificationCount" = 0, "lockedUntil" = NULL WHERE "userId" = $3',
-        [encryptedSecret, encryptedBackupCodes, ownerId]
-      );
-      await pool.query('DELETE FROM "passkey" WHERE "userId" = $1', [ownerId]);
-    } else {
-      ownerId = randomUUID();
-      trackedUserIds.push(ownerId);
-      await pool.query(
-        `INSERT INTO "user" (id, name, email, "emailVerified", role, "twoFactorEnabled", "createdAt", "updatedAt")
-         VALUES ($1, 'أحمد المحامي', $2, true, 'OWNER', true, NOW(), NOW())`,
-        [ownerId, TEST_EMAIL]
-      );
-      await pool.query(
-        `INSERT INTO "account" (id, "userId", "accountId", "providerId", password, "createdAt", "updatedAt")
-         VALUES ($1, $2, $2, 'credential', $3, NOW() - interval '2 hours', NOW() - interval '2 hours')`,
-        [randomUUID(), ownerId, hashedPassword]
-      );
-      await pool.query(
-        `INSERT INTO "twoFactor" (id, "userId", secret, "backupCodes", verified)
-         VALUES ($1, $2, $3, $4, true)`,
-        [randomUUID(), ownerId, encryptedSecret, encryptedBackupCodes]
-      );
-    }
+    await pool.query(
+      `UPDATE "session" SET "createdAt" = NOW() - interval '15 minutes' WHERE "userId" = $1`,
+      [ownerId]
+    );
   } finally {
     await pool.end();
   }
-});
+}
+
+async function assertNoHorizontalOverflow(page: Page): Promise<void> {
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+  );
+  expect(overflow).toBeLessThanOrEqual(1);
+}
+
+async function assertInsideViewport(page: Page, locator: Locator): Promise<void> {
+  const viewport = page.viewportSize();
+  expect(viewport).not.toBeNull();
+  await expect(locator).toBeVisible();
+  await expect
+    .poll(async () => {
+      const box = await locator.boundingBox();
+      if (!box || !viewport) return false;
+      return (
+        box.width > 0 &&
+        box.height > 0 &&
+        box.x >= -1 &&
+        box.y >= -1 &&
+        box.x + box.width <= viewport.width + 1 &&
+        box.y + box.height <= viewport.height + 1
+      );
+    })
+    .toBe(true);
+}
+
+async function tabToLocator(page: Page, target: Locator, maxTabs = 12): Promise<void> {
+  for (let i = 0; i < maxTabs; i += 1) {
+    await page.keyboard.press('Tab');
+    const isTargetFocused = await target.evaluate((el) => el === document.activeElement);
+    if (isTargetFocused) {
+      return;
+    }
+  }
+  await expect(target).toBeFocused();
+}
+
+async function assertVisibleFocusIndicator(locator: Locator): Promise<void> {
+  const hasVisibleFocus = await locator.evaluate((el) => {
+    const style = window.getComputedStyle(el);
+    const hasOutline =
+      style.outlineStyle !== 'none' &&
+      parseFloat(style.outlineWidth || '0') > 0 &&
+      style.outlineColor !== 'rgba(0, 0, 0, 0)';
+    const hasBoxShadow = style.boxShadow !== 'none' && style.boxShadow.trim().length > 0;
+    return hasOutline || hasBoxShadow;
+  });
+  expect(hasVisibleFocus).toBe(true);
+}
 
 test.afterAll(async () => {
   if (trackedUserIds.length > 0) {
     const { pool } = createValidatedTestPool();
-    await cleanupTrackedFixtures(pool, { userIds: trackedUserIds });
-    await pool.end();
+    try {
+      await pool.query('DELETE FROM "passkey" WHERE "userId" = ANY($1::text[])', [trackedUserIds]);
+      await cleanupTrackedFixtures(pool, { userIds: trackedUserIds });
+    } finally {
+      await pool.end();
+    }
   }
 });
 
 test.describe('Diwan Passkey (WebAuthn) Browser Journeys', () => {
-  test('enrolls, renames, signs in with mandatory TOTP, enforces step-up reauth, handles failure/cancel, and checks RTL layout', async ({
+  test('enrolls, renames, signs in with mandatory TOTP, enforces step-up reauth, and handles failure/cancel recovery', async ({
     page,
   }) => {
+    const owner = await seedSyntheticOwner('lifecycle');
     const { cdp, authenticatorId } = await enableVirtualAuthenticator(page);
 
-    // 1. Arabic RTL login screen check on desktop & mobile (no overflow)
-    await page.goto('/login');
-    await expect(page.locator('main')).toHaveAttribute('dir', 'rtl');
-    await expect(page.locator('main')).toHaveAttribute('lang', 'ar-EG');
-    await expect(page.getByTestId('passkey-signin-btn')).toBeVisible();
-    await expect(page.getByTestId('passkey-signin-btn')).toContainText('الدخول بمفتاح مرور');
-
-    for (const vp of [
-      { width: 1440, height: 900 },
-      { width: 390, height: 844 },
-    ]) {
-      await page.setViewportSize(vp);
-      const overflow = await page.evaluate(
-        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
-      );
-      expect(overflow).toBeLessThanOrEqual(1);
-    }
-    await page.setViewportSize({ width: 1440, height: 900 });
-
-    // 2. Password + TOTP login still works
-    await signInWithPasswordAndTotp(page);
-    await page.goto('/settings/security');
-    await expect(page.getByTestId('passkeys-empty-state')).toBeVisible();
-
-    // Check RTL & responsive layout on /settings/security
-    await expect(page.locator('div[dir="rtl"][lang="ar-EG"]').first()).toBeVisible();
-    for (const vp of [
-      { width: 1440, height: 900 },
-      { width: 390, height: 844 },
-    ]) {
-      await page.setViewportSize(vp);
-      const overflow = await page.evaluate(
-        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
-      );
-      expect(overflow).toBeLessThanOrEqual(1);
-    }
-    await page.setViewportSize({ width: 1440, height: 900 });
-
-    // 3. Enroll first passkey
-    await page.fill('#passkey-name', 'هاتف المكتب');
-    await page.getByTestId('add-passkey-btn').click();
-    await expect(page.getByTestId('passkey-success-alert')).toBeVisible();
-    await expect(page.getByTestId('passkeys-list')).toContainText('هاتف المكتب');
-
-    // Rename passkey
-    await page.getByRole('button', { name: 'تعديل الاسم' }).first().click();
-    await page.fill('#edit-passkey-name', 'جهاز المالك الأساسي');
-    await page.getByRole('button', { name: 'حفظ الاسم' }).click();
-    await expect(page.getByTestId('passkeys-list')).toContainText('جهاز المالك الأساسي');
-
-    // Enroll a second passkey on a second virtual authenticator (cross-platform multi-device support)
-    const secondAuth = await cdp.send('WebAuthn.addVirtualAuthenticator', {
-      options: {
-        protocol: 'ctap2',
-        transport: 'usb',
-        hasResidentKey: true,
-        hasUserVerification: true,
-        isUserVerified: true,
-        automaticPresenceSimulation: true,
-      },
-    });
-    await page.fill('#passkey-name', 'جهاز احتياطي');
-    await page.getByTestId('add-passkey-btn').click();
-    await expect(page.getByTestId('passkeys-list')).toContainText('جهاز احتياطي');
-    await expect(page.getByTestId('passkeys-list')).toContainText('جهاز المالك الأساسي');
-    await cdp.send('WebAuthn.removeVirtualAuthenticator', {
-      authenticatorId: secondAuth.authenticatorId,
-    });
-
-    // 4. Sign out and test passkey sign-in with mandatory TOTP
-    await page.evaluate(async () => {
-      await fetch('/api/auth/sign-out', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-      });
-    });
-    await page.goto('/login');
-    await page.getByTestId('passkey-signin-btn').click();
-    await page.waitForURL('**/verify*');
-    await expect(page.locator('h1')).toContainText('التحقق الثنائي');
-
-    // Direct access to protected page BEFORE completing TOTP must redirect back to /login
-    await page.goto('/settings/security');
-    await page.waitForURL('**/login*');
-
-    // Sign in again with passkey, then complete TOTP
-    await page.getByTestId('passkey-signin-btn').click();
-    await page.waitForURL('**/verify*');
-    await page.fill('#totpCode', await generateTotpCode());
-    await page.click('button[type="submit"]');
-    await page.waitForURL((url) => !url.pathname.includes('/verify') && !url.pathname.includes('/login'));
-
-    // 5. Stale session step-up reauth before deleting passkey
-    const { pool } = createValidatedTestPool();
     try {
-      await pool.query(
-        `UPDATE "session" SET "createdAt" = NOW() - interval '15 minutes' WHERE "userId" = $1`,
-        [ownerId]
-      );
-    } finally {
-      await pool.end();
-    }
-    await page.goto('/settings/security');
-    // Delete the primary passkey (stale session triggers step-up modal)
-    const primaryRow = page.locator('[data-testid^="passkey-row-"]', {
-      hasText: 'جهاز المالك الأساسي',
-    });
-    await primaryRow.getByRole('button', { name: 'حذف' }).click();
-    await page.getByRole('button', { name: 'حذف المفتاح' }).click();
-    await expect(page.getByTestId('passkey-reauth-modal')).toBeVisible();
-    await page.fill('#reauth-password', TEST_PASSWORD);
-    await page.fill('#reauth-totp', await generateTotpCode());
-    await page.getByTestId('passkey-reauth-submit').click();
-    await expect(page.getByTestId('passkeys-list')).not.toContainText('جهاز المالك الأساسي');
-    await expect(page.getByTestId('passkeys-list')).toContainText('جهاز احتياطي');
+      // 1. Arabic RTL login check and keyboard reachability for Passkey button
+      await page.goto('/login');
+      await expect(page.locator('main')).toHaveAttribute('dir', 'rtl');
+      await expect(page.locator('main')).toHaveAttribute('lang', 'ar-EG');
+      const passkeySignInBtn = page.getByTestId('passkey-signin-btn');
+      await expect(passkeySignInBtn).toBeVisible();
+      await expect(passkeySignInBtn).toContainText('الدخول بمفتاح مرور');
+      await assertNoHorizontalOverflow(page);
 
-    // 6. Removed credential rejected on sign-in, failed UV rejected, cancelled prompt fallback, then password+TOTP recovery
-    await page.evaluate(async () => {
-      await fetch('/api/auth/sign-out', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-      });
-    });
-    await page.goto('/login');
-    await page.getByTestId('passkey-signin-btn').click();
-    await expect(page.locator('#login-error-alert')).toBeVisible();
-    await expect(page.locator('#login-error-alert')).toContainText('تعذر تسجيل الدخول بمفتاح المرور');
+      await page.locator('#password').focus();
+      await tabToLocator(page, passkeySignInBtn, 6);
+      await expect(passkeySignInBtn).toBeFocused();
+      await assertVisibleFocusIndicator(passkeySignInBtn);
 
-    // Failed user verification
-    await cdp.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: false });
-    await page.getByTestId('passkey-signin-btn').click();
-    await expect(page.locator('#login-error-alert')).toBeVisible();
-    await expect(page.locator('#email')).toBeVisible();
-    await expect(page.locator('#password')).toBeVisible();
+      // 2. Password + TOTP login still works and shows empty passkey state
+      await signInWithPasswordAndTotp(page, owner.email);
+      await page.goto('/settings/security');
+      await expect(page.locator('div[dir="rtl"][lang="ar-EG"]').first()).toBeVisible();
+      await expect(page.getByTestId('passkeys-empty-state')).toBeVisible();
+      await assertNoHorizontalOverflow(page);
 
-    // Simulated browser cancellation
-    await page.evaluate(() => {
-      Object.defineProperty(navigator.credentials, 'get', {
-        configurable: true,
-        value: async () => {
-          throw new DOMException('Cancelled', 'NotAllowedError');
+      // 3. Enroll first passkey
+      await page.fill('#passkey-name', 'هاتف المكتب');
+      await page.getByTestId('add-passkey-btn').click();
+      await expect(page.getByTestId('passkey-success-alert')).toBeVisible();
+      await expect(page.getByTestId('passkeys-list')).toContainText('هاتف المكتب');
+
+      // Open rename dialog, verify visibility/non-clipping & keyboard operation, save new name
+      await page.getByRole('button', { name: 'تعديل الاسم' }).first().click();
+      const renameModal = page.getByTestId('rename-passkey-modal');
+      await assertInsideViewport(page, renameModal);
+      const editInput = page.locator('#edit-passkey-name');
+      await expect(editInput).toBeFocused();
+      await editInput.fill('جهاز المالك الأساسي');
+      await page.keyboard.press('Enter');
+      await expect(renameModal).toBeHidden();
+      await expect(page.getByTestId('passkeys-list')).toContainText('جهاز المالك الأساسي');
+
+      // Enroll a second passkey on a second virtual authenticator (cross-platform multi-device)
+      const secondAuth = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+        options: {
+          protocol: 'ctap2',
+          transport: 'usb',
+          hasResidentKey: true,
+          hasUserVerification: true,
+          isUserVerified: true,
+          automaticPresenceSimulation: true,
         },
       });
-    });
-    await page.getByTestId('passkey-signin-btn').click();
-    await expect(page.locator('#login-error-alert')).toContainText('تم إلغاء التحقق بمفتاح المرور');
+      await page.fill('#passkey-name', 'جهاز احتياطي');
+      await page.getByTestId('add-passkey-btn').click();
+      await expect(page.getByTestId('passkeys-list')).toContainText('جهاز احتياطي');
+      await expect(page.getByTestId('passkeys-list')).toContainText('جهاز المالك الأساسي');
+      await cdp.send('WebAuthn.removeVirtualAuthenticator', {
+        authenticatorId: secondAuth.authenticatorId,
+      });
 
-    // Recover through existing password + TOTP sign-in flow
-    await signInWithPasswordAndTotp(page);
-    await page.goto('/settings/security');
-    await expect(page.getByTestId('passkeys-list')).toContainText('جهاز احتياطي');
+      // 4. Sign out and verify deterministic loading state + passkey sign-in with mandatory TOTP
+      await signOutFromBrowser(page);
+      await page.goto('/login');
+
+      let releaseAuthOptions!: () => void;
+      const authOptionsGate = new Promise<void>((resolve) => {
+        releaseAuthOptions = resolve;
+      });
+      let markAuthOptionsIntercepted!: () => void;
+      const authOptionsIntercepted = new Promise<void>((resolve) => {
+        markAuthOptionsIntercepted = resolve;
+      });
+      const authOptionsPattern = (url: URL) =>
+        url.pathname === '/api/auth/passkey/generate-authenticate-options';
+      await page.route(
+        authOptionsPattern,
+        async (route) => {
+          markAuthOptionsIntercepted();
+          await authOptionsGate;
+          await route.continue();
+        },
+        { times: 1 }
+      );
+      await passkeySignInBtn.click();
+      await authOptionsIntercepted;
+      try {
+        await expect(passkeySignInBtn).toBeDisabled();
+        await expect(passkeySignInBtn).toContainText('جارٍ التحقق بمفتاح المرور...');
+      } finally {
+        releaseAuthOptions();
+      }
+
+      await page.waitForURL('**/verify*');
+      await expect(page.locator('h1')).toContainText('التحقق الثنائي');
+
+      // Direct access to protected page BEFORE completing TOTP must redirect back to /login
+      await page.goto('/settings/security');
+      await page.waitForURL('**/login*');
+
+      // Sign in again with passkey, then complete TOTP
+      await passkeySignInBtn.click();
+      await page.waitForURL('**/verify*');
+      await page.fill('#totpCode', await generateTotpCode());
+      await page.click('button[type="submit"]');
+      await page.waitForURL(
+        (url) => !url.pathname.includes('/verify') && !url.pathname.includes('/login')
+      );
+
+      // 5. Stale session (>10 min) triggers step-up reauth modal on delete
+      await makeUserSessionsStale(owner.id);
+      await page.goto('/settings/security');
+      const primaryRow = page.locator('[data-testid^="passkey-row-"]', {
+        hasText: 'جهاز المالك الأساسي',
+      });
+      await primaryRow.getByRole('button', { name: 'حذف' }).click();
+      await page.getByTestId('confirm-modal-confirm').click();
+      const reauthModal = page.getByTestId('passkey-reauth-modal');
+      await assertInsideViewport(page, reauthModal);
+      await page.fill('#reauth-password', TEST_PASSWORD);
+      await page.fill('#reauth-totp', await generateTotpCode());
+      await page.getByTestId('passkey-reauth-submit').click();
+      await expect(page.getByTestId('passkeys-list')).not.toContainText('جهاز المالك الأساسي');
+      await expect(page.getByTestId('passkeys-list')).toContainText('جهاز احتياطي');
+
+      // 6. Removed credential rejected with focused Arabic error alert
+      await signOutFromBrowser(page);
+      await page.goto('/login');
+      await passkeySignInBtn.click();
+      const loginError = page.locator('#login-error-alert');
+      await expect(loginError).toBeVisible();
+      await expect(loginError).toContainText('تعذر تسجيل الدخول بمفتاح المرور');
+      await expect(loginError).toBeFocused();
+
+      // Failed user verification (isUserVerified: false) rejected with Arabic error & password fallback visible
+      await cdp.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: false });
+      await passkeySignInBtn.click();
+      await expect(loginError).toBeVisible();
+      await expect(loginError).toContainText(/تعذر|إلغاء|خطأ|المحاولة/);
+      await expect(page.locator('#email')).toBeVisible();
+      await expect(page.locator('#password')).toBeVisible();
+
+      // Simulated browser cancellation (NotAllowedError) shows Arabic cancellation message
+      await page.evaluate(() => {
+        Object.defineProperty(navigator.credentials, 'get', {
+          configurable: true,
+          value: async () => {
+            throw new DOMException('Cancelled', 'NotAllowedError');
+          },
+        });
+      });
+      await passkeySignInBtn.click();
+      await expect(loginError).toContainText('تم إلغاء التحقق بمفتاح المرور');
+
+      // Recover via Password + TOTP sign-in
+      await signInWithPasswordAndTotp(page, owner.email);
+      await page.goto('/settings/security');
+      await expect(page.getByTestId('passkeys-list')).toContainText('جهاز احتياطي');
+    } finally {
+      await cdp.detach().catch(() => {});
+      await cleanupOwnerById(owner.id);
+    }
+  });
+
+  test('falls back cleanly to password and TOTP when WebAuthn is unsupported', async ({ page }) => {
+    const owner = await seedSyntheticOwner('unsupported');
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'PublicKeyCredential', {
+        configurable: true,
+        value: undefined,
+      });
+      try {
+        delete (window as { PublicKeyCredential?: unknown }).PublicKeyCredential;
+      } catch {
+        // Ignore non-configurable property
+      }
+    });
+
+    try {
+      await page.goto('/login');
+      const loginNotice = page.getByTestId('passkey-unsupported-notice');
+      await expect(loginNotice).toBeVisible();
+      await expect(loginNotice).toContainText('متصفحك الحالي لا يدعم مفاتيح المرور');
+      await expect(page.getByTestId('passkey-signin-btn')).toHaveCount(0);
+
+      await signInWithPasswordAndTotp(page, owner.email);
+      await page.goto('/settings/security');
+      const settingsNotice = page.getByTestId('passkey-settings-unsupported');
+      await expect(settingsNotice).toBeVisible();
+      await expect(settingsNotice).toContainText(
+        'متصفحك الحالي أو اتصال الصفحة لا يدعم تسجيل مفاتيح المرور'
+      );
+      await expect(page.getByTestId('add-passkey-btn')).toHaveCount(0);
+    } finally {
+      await cleanupOwnerById(owner.id);
+    }
+  });
+
+  test('renders RTL login, settings, rename dialog, and step-up modal without overflow or clipping @responsive @tablet @mobile', async ({
+    page,
+  }) => {
+    const owner = await seedSyntheticOwner('responsive');
+    const { cdp } = await enableVirtualAuthenticator(page);
+
+    try {
+      // Login page responsive RTL, non-clipping, and keyboard focus checks
+      await page.goto('/login');
+      await expect(page.locator('main')).toHaveAttribute('dir', 'rtl');
+      await expect(page.locator('main')).toHaveAttribute('lang', 'ar-EG');
+      await assertNoHorizontalOverflow(page);
+
+      const passkeySignInBtn = page.getByTestId('passkey-signin-btn');
+      await assertInsideViewport(page, passkeySignInBtn);
+      await page.locator('#password').focus();
+      await tabToLocator(page, passkeySignInBtn, 6);
+      await expect(passkeySignInBtn).toBeFocused();
+      await assertVisibleFocusIndicator(passkeySignInBtn);
+
+      // Security settings page responsive RTL checks
+      await signInWithPasswordAndTotp(page, owner.email);
+      await page.goto('/settings/security');
+      await expect(page.locator('div[dir="rtl"][lang="ar-EG"]').first()).toBeVisible();
+      await assertNoHorizontalOverflow(page);
+
+      const addPasskeyBtn = page.getByTestId('add-passkey-btn');
+      await addPasskeyBtn.scrollIntoViewIfNeeded();
+      await assertInsideViewport(page, addPasskeyBtn);
+      await page.locator('#passkey-name').focus();
+      await tabToLocator(page, addPasskeyBtn, 4);
+      await expect(addPasskeyBtn).toBeFocused();
+      await assertVisibleFocusIndicator(addPasskeyBtn);
+
+      // Enroll a synthetic passkey so both rename and step-up dialogs can be inspected
+      await page.fill('#passkey-name', 'جهاز التحقق التجاوبي');
+      await addPasskeyBtn.click();
+      await expect(page.getByTestId('passkeys-list')).toContainText('جهاز التحقق التجاوبي');
+      await assertNoHorizontalOverflow(page);
+
+      // Open rename dialog and verify bounds + keyboard Escape dismissal
+      await page.getByRole('button', { name: 'تعديل الاسم' }).first().click();
+      const renameModal = page.getByTestId('rename-passkey-modal');
+      await assertInsideViewport(page, renameModal);
+      await assertInsideViewport(page, renameModal.getByRole('button', { name: 'حفظ الاسم' }));
+      await assertNoHorizontalOverflow(page);
+      await expect(page.locator('#edit-passkey-name')).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(renameModal).toBeHidden();
+
+      // Make session stale and inspect delete confirmation + step-up reauth modal bounds
+      await makeUserSessionsStale(owner.id);
+      await page.goto('/settings/security');
+      await page
+        .locator('[data-testid^="passkey-row-"]', { hasText: 'جهاز التحقق التجاوبي' })
+        .getByRole('button', { name: 'حذف' })
+        .click();
+      const confirmModal = page.getByTestId('confirm-modal');
+      await assertInsideViewport(page, confirmModal);
+      await page.getByTestId('confirm-modal-confirm').click();
+
+      const reauthModal = page.getByTestId('passkey-reauth-modal');
+      await assertInsideViewport(page, reauthModal);
+      await assertInsideViewport(page, page.getByTestId('passkey-reauth-submit'));
+      await assertNoHorizontalOverflow(page);
+      await expect(page.locator('#reauth-password')).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(reauthModal).toBeHidden();
+    } finally {
+      await cdp.detach().catch(() => {});
+      await cleanupOwnerById(owner.id);
+    }
   });
 });

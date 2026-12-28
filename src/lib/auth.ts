@@ -326,9 +326,7 @@ function createAuthInstance() {
 
                 const evictTransientSession = async () => {
                   deleteSessionCookie(ctx, true);
-                  await ctx.context.internalAdapter
-                    .deleteSession(data.session.token)
-                    .catch(() => {});
+                  await ctx.context.internalAdapter.deleteSession(data.session.token);
                   ctx.context.setNewSession(null);
                 };
 

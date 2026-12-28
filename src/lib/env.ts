@@ -731,6 +731,29 @@ const baseEnvSchema = z.object({
         }
       }
     }
+  } else if (
+    env.PASSKEY_RP_ID !== undefined &&
+    isValidPasskeyRpId(env.PASSKEY_RP_ID) &&
+    parsedAuthUrl !== null
+  ) {
+    const host = parsedAuthUrl.hostname.toLowerCase();
+    const portStr = parsedAuthUrl.port ? `:${parsedAuthUrl.port}` : '';
+    const defaultOrigin =
+      host === '127.0.0.1' || host === '[::1]' || host === '::1'
+        ? `${parsedAuthUrl.protocol}//localhost${portStr}`
+        : parsedAuthUrl.origin;
+    const check = validatePasskeyOriginEntry(
+      defaultOrigin,
+      effectiveRpId,
+      isProdNonLoopbackHttps
+    );
+    if (!check.valid) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['PASSKEY_RP_ID'],
+        message: check.error!,
+      });
+    }
   }
 });
 

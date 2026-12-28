@@ -120,6 +120,30 @@ describe('Passkey configuration, audit redaction, and auth plugin policy', () =>
         })
       ).toThrowError(EnvironmentValidationError);
     });
+
+    it('rejects explicit PASSKEY_RP_ID that does not match derived BETTER_AUTH_URL origin when PASSKEY_ALLOWED_ORIGINS is omitted', () => {
+      expect(() =>
+        validateEnv({
+          ...baseValidEnv,
+          NODE_ENV: 'production',
+          BETTER_AUTH_URL: 'https://diwan.pp.ua',
+          PASSKEY_RP_ID: 'other.example.com',
+        })
+      ).toThrowError(EnvironmentValidationError);
+
+      // Subdomain of explicit PASSKEY_RP_ID remains valid
+      const subdomainValidated = validateEnv({
+        ...baseValidEnv,
+        NODE_ENV: 'production',
+        BETTER_AUTH_URL: 'https://app.diwan.pp.ua',
+        PASSKEY_RP_ID: 'diwan.pp.ua',
+      });
+      expect(getPasskeyConfig(subdomainValidated)).toEqual({
+        rpID: 'diwan.pp.ua',
+        rpName: 'ديوان — LawOffice OS',
+        origins: ['https://app.diwan.pp.ua'],
+      });
+    });
   });
 
   describe('Audit redaction for WebAuthn material', () => {

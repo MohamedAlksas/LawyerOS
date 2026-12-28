@@ -1,15 +1,37 @@
 import { defineConfig, devices } from '@playwright/test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+if (!process.env.TEST_DATABASE_URL) {
+  const envTestPath = path.resolve(process.cwd(), '.env.test');
+  if (fs.existsSync(envTestPath) && typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile(envTestPath);
+  }
+}
+
 import { validateTestEnvironment } from './tests/helpers/test-db';
 
 const PORT = Number(process.env.PLAYWRIGHT_PASSKEY_PORT || 3190);
-const BASE_URL = `http://localhost:${PORT}`;
+const HOST = 'localhost';
+const BASE_URL = `http://${HOST}:${PORT}`;
+const PASSKEY_E2E_STORAGE_ROOT = (process.env.PASSKEY_E2E_STORAGE_ROOT ??= path.join(
+  os.tmpdir(),
+  `lawoffice-passkey-e2e-${process.pid}-${Date.now()}`
+));
+fs.mkdirSync(PASSKEY_E2E_STORAGE_ROOT, { recursive: true });
+process.env.LAWOFFICE_E2E_STORAGE_ROOT = PASSKEY_E2E_STORAGE_ROOT;
 
 const env = validateTestEnvironment();
-Object.assign(process.env, { NODE_ENV: 'test' });
+Object.assign(process.env, {
+  NODE_ENV: 'test',
+  DOCUMENTS_STORAGE_ROOT: PASSKEY_E2E_STORAGE_ROOT,
+});
 
 export default defineConfig({
   testDir: './tests/e2e',
   testMatch: ['**/passkey.spec.ts'],
+  globalTeardown: './tests/helpers/playwright-storage-teardown.ts',
   fullyParallel: false,
   forbidOnly: true,
   retries: 0,
@@ -33,15 +55,29 @@ export default defineConfig({
         viewport: { width: 1440, height: 900 },
       },
     },
+    {
+      name: 'tablet-768',
+      use: {
+        viewport: { width: 768, height: 1024 },
+      },
+      grep: /@(?:responsive|a11y|tablet)\b/,
+    },
+    {
+      name: 'mobile-390',
+      use: {
+        viewport: { width: 390, height: 844 },
+      },
+      grep: /@(?:responsive|a11y|mobile)\b/,
+    },
   ],
   webServer: {
-    command: `npx.cmd next start -H localhost -p ${PORT}`,
+    command: `npx next start -H ${HOST} -p ${PORT}`,
     url: `${BASE_URL}/login`,
     reuseExistingServer: false,
     timeout: 120_000,
     env: {
       PORT: String(PORT),
-      HOST: 'localhost',
+      HOST,
       NODE_ENV: 'test',
       TEST_DATABASE_URL: env.TEST_DATABASE_URL!,
       BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET,
@@ -52,8 +88,7 @@ export default defineConfig({
         process.env.PARTY_IDENTITY_ENCRYPTION_KEY ||
         '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       PARTY_IDENTITY_KEY_ID: process.env.PARTY_IDENTITY_KEY_ID || 'k2026_01',
-      DOCUMENTS_STORAGE_ROOT:
-        process.env.DOCUMENTS_STORAGE_ROOT || `${process.cwd()}\\.tmp-passkey-storage`,
+      DOCUMENTS_STORAGE_ROOT: PASSKEY_E2E_STORAGE_ROOT,
     },
   },
 });
