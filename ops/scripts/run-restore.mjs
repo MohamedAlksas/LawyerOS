@@ -27,6 +27,7 @@ import {
 } from './backup-lib.mjs';
 import { decryptKeyEscrowBundle, readEscrowBundleFile } from './key-escrow.mjs';
 import {
+  computeGitBlobSha1,
   REVIEWED_FORWARD_SAFE_MIGRATIONS,
   verifyAdditiveForwardSafeSql,
 } from './release-baseline.mjs';
@@ -149,7 +150,6 @@ const NON_NEGATIVE_INT_STRING_RE = /^(?:0|[1-9][0-9]*)$/;
 const LEGACY_52_MIGRATION_COUNT = 52;
 const LEGACY_52_LATEST_MIGRATION = '20261221010000_t19_restore_drill_evidence';
 const STAGE_METRICS_MIGRATION_NAME = '20261222000000_t19_restore_stage_metrics';
-const EXPECTED_UPGRADED_MIGRATION_COUNT = 53;
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const FORBIDDEN_RESTORE_SECRET_FLAGS = new Set([
   'target-database-url',
@@ -316,9 +316,9 @@ function verifyLegacy52UpgradePlan({
     throw new Error('UNSUPPORTED_LEGACY_SCHEMA_HISTORY: prisma/migrations directory is missing or unsafe');
   }
   const repoMigrations = readRepoMigrationNames(migrationsDir);
-  if (repoMigrations.length !== EXPECTED_UPGRADED_MIGRATION_COUNT) {
+  if (repoMigrations.length <= LEGACY_52_MIGRATION_COUNT) {
     throw new Error(
-      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: expected ${EXPECTED_UPGRADED_MIGRATION_COUNT} repository migrations, found ${repoMigrations.length}`
+      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: expected at least ${LEGACY_52_MIGRATION_COUNT + 1} repository migrations, found ${repoMigrations.length}`
     );
   }
   for (let i = 0; i < LEGACY_52_MIGRATION_COUNT; i += 1) {
@@ -328,30 +328,45 @@ function verifyLegacy52UpgradePlan({
       );
     }
   }
-  const pendingMigration = repoMigrations[LEGACY_52_MIGRATION_COUNT];
-  if (pendingMigration !== STAGE_METRICS_MIGRATION_NAME) {
+  const pendingMigrations = repoMigrations.slice(LEGACY_52_MIGRATION_COUNT);
+  if (pendingMigrations.length < 1 || pendingMigrations[0] !== STAGE_METRICS_MIGRATION_NAME) {
     throw new Error(
-      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: unexpected pending migration "${pendingMigration}" (expected "${STAGE_METRICS_MIGRATION_NAME}")`
+      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: unexpected pending migration "${pendingMigrations[0] ?? null}" (expected "${STAGE_METRICS_MIGRATION_NAME}")`
     );
   }
-  const pin = REVIEWED_FORWARD_SAFE_MIGRATIONS[STAGE_METRICS_MIGRATION_NAME];
-  if (!pin) {
-    throw new Error(
-      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: missing reviewed pin for "${STAGE_METRICS_MIGRATION_NAME}"`
-    );
+  for (const migName of pendingMigrations) {
+    if (!Object.hasOwn(REVIEWED_FORWARD_SAFE_MIGRATIONS, migName)) {
+      throw new Error(
+        `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: missing reviewed pin for "${migName}"`
+      );
+    }
+    const pin = REVIEWED_FORWARD_SAFE_MIGRATIONS[migName];
+    const pendingSqlPath = path.join(migrationsDir, migName, 'migration.sql');
+    const sqlStat = fs.lstatSync(pendingSqlPath);
+    if (sqlStat.isSymbolicLink() || !sqlStat.isFile()) {
+      throw new Error(
+        `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: "${migName}" migration.sql must be a regular non-symlink file`
+      );
+    }
+    const pendingSqlBytes = fs.readFileSync(pendingSqlPath);
+    const actualSha256 = crypto.createHash('sha256').update(pendingSqlBytes).digest('hex');
+    if (actualSha256 !== pin.sha256) {
+      throw new Error(
+        `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: "${migName}" SHA-256 mismatch (expected ${pin.sha256}, got ${actualSha256})`
+      );
+    }
+    const actualGitBlobSha = computeGitBlobSha1(pendingSqlBytes);
+    if (actualGitBlobSha !== pin.gitBlobSha) {
+      throw new Error(
+        `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: "${migName}" git blob SHA mismatch (expected ${pin.gitBlobSha}, got ${actualGitBlobSha})`
+      );
+    }
+    verifyAdditiveForwardSafeSql(pendingSqlBytes.toString('utf8'), pin);
   }
-  const pendingSqlPath = path.join(migrationsDir, STAGE_METRICS_MIGRATION_NAME, 'migration.sql');
-  const pendingSqlBytes = fs.readFileSync(pendingSqlPath);
-  const actualSha256 = crypto.createHash('sha256').update(pendingSqlBytes).digest('hex');
-  if (actualSha256 !== pin.sha256) {
-    throw new Error(
-      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: "${STAGE_METRICS_MIGRATION_NAME}" SHA-256 mismatch (expected ${pin.sha256}, got ${actualSha256})`
-    );
-  }
-  verifyAdditiveForwardSafeSql(pendingSqlBytes.toString('utf8'), pin);
   return {
-    pendingMigrationName: STAGE_METRICS_MIGRATION_NAME,
-    pendingMigrationSha256: actualSha256,
+    pendingMigrations,
+    expectedUpgradedCount: LEGACY_52_MIGRATION_COUNT + pendingMigrations.length,
+    expectedLatestMigrationName: pendingMigrations[pendingMigrations.length - 1],
   };
 }
 
@@ -858,6 +873,7 @@ export async function runCleanRestore(opts) {
     let destinationSchemaUpgraded = false;
     const destinationAppliedMigrations = [];
     let needsLegacyTimingUpgrade = false;
+    let legacyUpgradePlan = null;
     try {
       // 5a. Verify restored schema migration provenance & unfinished-migration absence BEFORE any destination DDL
       const initialMigs = await queryMigrationState(client);
@@ -896,7 +912,7 @@ export async function runCleanRestore(opts) {
         }
       } else if (!timingTbl) {
         // Validate recognized 52-migration upgrade plan now, but DO NOT migrate until Steps 5b-5g pass on the untouched dump
-        verifyLegacy52UpgradePlan({
+        legacyUpgradePlan = verifyLegacy52UpgradePlan({
           allowLegacyMissingReleaseMetadata: opts.allowLegacyMissingReleaseMetadata === true,
           appliedMigrationNames,
           recTbl,
@@ -1121,27 +1137,37 @@ export async function runCleanRestore(opts) {
       await client.query(`UPDATE "user" SET "credentialVersion" = "credentialVersion" + 1`);
 
       // 5h. Only AFTER all original 52-migration validations pass, run bounded destination-only forward-safe upgrade
-      if (needsLegacyTimingUpgrade) {
+      if (needsLegacyTimingUpgrade && legacyUpgradePlan) {
         runBoundedDestinationMigration(targetDbUrl, opts.sourceDbUrl);
         const postUpgradeMigs = await queryMigrationState(client);
         const postTblRes = await client.query(
           `SELECT to_regclass('public.restore_drill_stage_timing') AS timing_tbl`
         );
         const postTimingTbl = postTblRes.rows[0]?.timing_tbl ?? null;
+        const expectedAppliedMigrationNames = [
+          ...appliedMigrationNames,
+          ...legacyUpgradePlan.pendingMigrations,
+        ];
+        const exactListMatches =
+          postUpgradeMigs.appliedMigrationNames.length === expectedAppliedMigrationNames.length &&
+          postUpgradeMigs.appliedMigrationNames.every(
+            (name, idx) => name === expectedAppliedMigrationNames[idx]
+          );
         if (
           postUpgradeMigs.incompleteCount > 0 ||
-          postUpgradeMigs.appliedMigrationNames.length !== EXPECTED_UPGRADED_MIGRATION_COUNT ||
-          postUpgradeMigs.latestMigrationName !== STAGE_METRICS_MIGRATION_NAME ||
+          postUpgradeMigs.appliedMigrationNames.length !== legacyUpgradePlan.expectedUpgradedCount ||
+          postUpgradeMigs.latestMigrationName !== legacyUpgradePlan.expectedLatestMigrationName ||
+          !exactListMatches ||
           !postTimingTbl
         ) {
           throw new Error(
-            `LEGACY_UPGRADE_FAILED: post-upgrade verification failed (count=${postUpgradeMigs.appliedMigrationNames.length}, latest=${postUpgradeMigs.latestMigrationName}, incomplete=${postUpgradeMigs.incompleteCount}, timingTable=${Boolean(postTimingTbl)})`
+            `LEGACY_UPGRADE_FAILED: post-upgrade verification failed (count=${postUpgradeMigs.appliedMigrationNames.length}, expectedCount=${legacyUpgradePlan.expectedUpgradedCount}, latest=${postUpgradeMigs.latestMigrationName}, expectedLatest=${legacyUpgradePlan.expectedLatestMigrationName}, exactListMatches=${exactListMatches}, incomplete=${postUpgradeMigs.incompleteCount}, timingTable=${Boolean(postTimingTbl)})`
           );
         }
         destinationSchemaMigrationCount = postUpgradeMigs.appliedMigrationNames.length;
         destinationLatestMigrationName = postUpgradeMigs.latestMigrationName;
         destinationSchemaUpgraded = true;
-        destinationAppliedMigrations.push(STAGE_METRICS_MIGRATION_NAME);
+        destinationAppliedMigrations.push(...legacyUpgradePlan.pendingMigrations);
       }
 
       // 6. Stage 1 record ONLY: status remains 'STARTED' until certifyRestoredEnvironment verifies observed runtime proof!

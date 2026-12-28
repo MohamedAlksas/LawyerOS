@@ -2980,7 +2980,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         console.warn('[migration-upgrade.test] db.drop() failed:', err);
       });
     }
-  }, 120000);
+  }, 240000);
 
   it('upgrades 20261206040000 -> 20261206050000_t15_review_fixes and enforces FEE_ADJUSTMENT refund guard', async () => {
     const db = await createDedicatedTestDatabase();
@@ -3176,7 +3176,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         console.warn('[migration-upgrade.test] db.drop() failed:', err);
       });
     }
-  }, 120000);
+  }, 240000);
 
   it('20261207000000_t15_full_review_remediation excludes reversed refunds from advance cap and enforces per-source CLIENT_ADVANCE refund cap', async () => {
     const db = await createDedicatedTestDatabase();

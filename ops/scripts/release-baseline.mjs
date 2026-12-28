@@ -56,6 +56,16 @@ export const REVIEWED_FORWARD_SAFE_MIGRATIONS = Object.freeze({
     ]),
     allowedTypes: Object.freeze([]),
   }),
+  '20261227000000_add_passkey': Object.freeze({
+    name: '20261227000000_add_passkey',
+    path: 'prisma/migrations/20261227000000_add_passkey/migration.sql',
+    sha256: '6a207a36cfb95932e94b4f3eb580a981dadf66b954dc93388729144e779d9cce',
+    gitBlobSha: 'de08a330419cb01a62b45414247554b64e1217dd',
+    allowedTables: Object.freeze([
+      'passkey',
+    ]),
+    allowedTypes: Object.freeze([]),
+  }),
 });
 
 const HEX_40_RE = /^[0-9a-f]{40}$/;
@@ -801,8 +811,21 @@ export function verifyAdditiveForwardSafeSql(sqlText, spec = {}) {
     throw new Error('FORWARD_SAFE_SQL_INVALID: no SQL statements found');
   }
 
+  const createdTables = new Set();
+
   for (const stmt of statements) {
     const normalized = stmt.replace(/\s+/g, ' ');
+    const alterFkMatch =
+      /^ALTER\s+TABLE\s+"?([A-Za-z0-9_]+)"?\s+ADD\s+CONSTRAINT\s+"?[A-Za-z0-9_]+"?\s+FOREIGN\s+KEY\s*\(\s*"?[A-Za-z0-9_]+"?(?:\s*,\s*"?[A-Za-z0-9_]+"?)*\s*\)\s+REFERENCES\s+"?[A-Za-z0-9_]+"?\s*\(\s*"?[A-Za-z0-9_]+"?(?:\s*,\s*"?[A-Za-z0-9_]+"?)*\s*\)\s+ON\s+DELETE\s+CASCADE(?:\s+ON\s+UPDATE\s+(?:CASCADE|NO\s+ACTION))?$/i.exec(
+        normalized
+      );
+    if (alterFkMatch) {
+      const tableName = alterFkMatch[1];
+      if (allowedTables.size > 0 && allowedTables.has(tableName) && createdTables.has(tableName)) {
+        continue;
+      }
+      throw new Error(`FORWARD_SAFE_SQL_REJECTED: ALTER TABLE not allowed in additive-only migration (${normalized.slice(0, 80)})`);
+    }
     if (/\b(?:DROP|TRUNCATE|DELETE|UPDATE|INSERT)\b/i.test(normalized)) {
       throw new Error(`FORWARD_SAFE_SQL_REJECTED: destructive or DML statement not allowed (${normalized.slice(0, 80)})`);
     }
@@ -822,6 +845,9 @@ export function verifyAdditiveForwardSafeSql(sqlText, spec = {}) {
       const tableName = createTableMatch[1];
       if (allowedTables.size > 0 && !allowedTables.has(tableName)) {
         throw new Error(`FORWARD_SAFE_SQL_REJECTED: unexpected table "${tableName}"`);
+      }
+      if (allowedTables.size > 0 && allowedTables.has(tableName)) {
+        createdTables.add(tableName);
       }
       continue;
     }

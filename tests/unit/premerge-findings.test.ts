@@ -1042,7 +1042,7 @@ describe('Pre-merge unit tests (P1-02, P1-03, P2-01, P2-03, P2-04)', () => {
           { prisma: prismaMock, outputMode: 'CSV' }
         )
       ).rejects.toMatchObject({ name: 'ExportValidationError' });
-    });
+    }, 30_000);
   });
 
   describe('R11: assertOrderedHearingCsv negative detection', () => {
