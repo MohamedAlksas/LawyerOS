@@ -1,25 +1,19 @@
 import crypto, { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { NextRequest } from 'next/server';
 import { PrismaClient } from '@prisma/client';
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { base32 } from '@better-auth/utils/base32';
-import { createOTP } from '@better-auth/utils/otp';
 import { hashPassword, symmetricEncrypt } from 'better-auth/crypto';
-import { GET as authRouteGET, POST as authRoutePOST } from '@/app/api/auth/[...all]/route';
-import { GET as viewSessionGET } from '@/app/api/auth/view-session/route';
 import { createPrismaPgAdapter } from '@/lib/prisma-pg-adapter';
 import { closeDbPool } from '@/lib/db';
 import { getEnv } from '@/lib/env';
 import { decryptPartyIdentity, encryptPartyIdentity } from '@/lib/crypto/party-identity';
-import { requireActor } from '@/modules/identity/require-actor';
-import { revokeSession } from '@/modules/identity/sessions';
-import { AuthenticationError } from '@/modules/identity/types';
 import {
   cleanupExpiredUploadAttempts,
   createLocalDocumentStorage,
@@ -35,11 +29,14 @@ import { createDedicatedTestDatabase } from '../helpers/test-db';
 import { buildSyntheticPdf } from '../helpers/synthetic-files';
 import {
   EXCLUDED_POST_6C7730E_MIGRATIONS,
-  materializePrevRelease6c7730eProducer,
+  materializeAndBuildPrevRelease6c7730eApp,
+  type MaterializedPrevReleaseApp,
+  PREV_RELEASE_6C7730E_APP_PINS,
+  PREV_RELEASE_6C7730E_APP_RELEASE_VERSION,
   PREV_RELEASE_6C7730E_COMMIT,
   PREV_RELEASE_6C7730E_LATEST_MIGRATION,
   PREV_RELEASE_6C7730E_MIGRATION_COUNT,
-  PREV_RELEASE_6C7730E_PINS,
+  PREV_RELEASE_6C7730E_TREE_HASH,
 } from '../helpers/prev-release-6c7730e-producer';
 import {
   assertActiveDockerContextIsLocal,
@@ -51,16 +48,23 @@ import {
   certifyRestoredEnvironment as certifyRestoredEnvironmentRaw,
   runCleanRestore,
   runControlledDestinationUpgrade as runControlledDestinationUpgradeRaw,
-  verifyReviewedPendingMigrations,
+  verifyReviewedPendingMigrations as verifyReviewedPendingMigrationsRaw,
 } from '../../ops/scripts/run-restore.mjs';
 import { runRetentionPolicy as runRetentionPolicyRaw } from '../../ops/scripts/run-retention.mjs';
-import { buildGenuineMultipagePdf } from '../../ops/scripts/verify-restored-app.mjs';
+import {
+  buildGenuineMultipagePdf,
+  computeTotpCode,
+  obtainSessionCookieViaHttp,
+  startIsolatedAppServer as startIsolatedAppServerRaw,
+  verifyRestoredAppHttp as verifyRestoredAppHttpRaw,
+} from '../../ops/scripts/verify-restored-app.mjs';
 import {
   encryptKeyEscrowBundle,
   writeEscrowBundleFile,
 } from '../../ops/scripts/key-escrow.mjs';
 import {
   ensureLocalResticRepoInitialized,
+  readBuildReleaseIdentity as readBuildReleaseIdentityRaw,
   runPgTool as runPgToolRaw,
   runRestic as runResticRaw,
   sha256Buffer,
@@ -68,18 +72,76 @@ import {
 
 const REPO_ROOT = process.cwd();
 const PRISMA_CLI = path.resolve(REPO_ROOT, 'node_modules/prisma/build/index.js');
-const TEST_ORIGIN = 'http://localhost:3194';
-const TEST_RP_ID = 'localhost';
-const PREV_APP_RELEASE_VERSION = 'rel-0.1.0-6c7730efc91d';
-const PREV_GIT_REVISION = PREV_RELEASE_6C7730E_COMMIT;
-const PREV_NEXT_BUILD_ID = 'build-6c7730e-r201';
-const PREV_BUILD_ARTIFACT_SHA256 = crypto
-  .createHash('sha256')
-  .update('synthetic-r201-6c7730e-build-artifact')
-  .digest('hex');
 const PASSKEY_MIGRATION = '20261227000000_add_passkey';
 const MISMATCHED_GIT_REVISION = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const MISMATCHED_NEXT_BUILD_ID = 'mismatched-next-build-id-r301';
 const WRONG_BUILD_ARTIFACT_SHA256 = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+interface ReleaseIdentityRecord {
+  schemaVersion: number;
+  appReleaseVersion: string;
+  gitRevision: string;
+  nextBuildId: string;
+  buildArtifactSha256: string;
+  hashedFiles: string[];
+  builtAtUtc: string | null;
+}
+
+interface IsolatedAppServerHandle {
+  baseUrl: string;
+  port: number;
+  pid: number | undefined;
+  getExitState: () => {
+    exited: boolean;
+    exitCode: number | null;
+    signal: string | null;
+    forcedTeardown: boolean;
+  };
+  stop: () => Promise<{
+    forcedTeardown: boolean;
+    exitCode: number | null;
+    signal: string | null;
+  }>;
+}
+
+interface ObservedVerificationProof {
+  preBackupSessionRejected: { status: number };
+  ownerTotpLogin: { ok: boolean; protectedStatus: number; restoreModeObserved: boolean };
+  recoveryCodeLogin: { ok: boolean; protectedStatus: number; reuseRejectedStatus: number };
+  identitiesVerified: { count: number; keyIdsVerified: string[] };
+  hearingDateVerified: { expectedDate: string; observedDate: string };
+  multipagePdfVerified: {
+    pageCount: number;
+    sha256Matched: boolean;
+    currentSha256Matched: boolean;
+    historicalSha256Matched: boolean;
+    historicalVersionVerified: boolean;
+    expectedTextTokensMatched: boolean;
+  };
+  financeStatementVerified: {
+    matched: boolean;
+    feesTotalPiastres: string;
+    feesPaidPiastres: string;
+    feesDuePiastres: string;
+    expensesDuePiastres: string;
+    advanceAvailablePiastres: string;
+  };
+  workerBlockedVerified?: {
+    reminderClaimed: number;
+    reminderDelivered: number;
+    exportClaimed: number;
+    cleanupDeleted: number;
+    backupBlockedRestoreMode: boolean;
+    retentionBlockedRestoreMode: boolean;
+  };
+  releaseIdentityVerified?: {
+    buildVerified: boolean;
+    observedAppReleaseVersion: string;
+    observedGitRevision: string;
+    observedNextBuildId: string | null;
+    observedBuildArtifactSha256: string | null;
+  };
+}
 
 const runRestic = runResticRaw as unknown as (opts: Record<string, unknown>) => {
   status: number | null;
@@ -91,7 +153,28 @@ const runPgTool = runPgToolRaw as unknown as (opts: Record<string, unknown>) => 
   stdout: string;
   stderr: string;
 };
-const runRetentionPolicy = runRetentionPolicyRaw as unknown as (opts: Record<string, unknown>) => Record<string, unknown>;
+const runRetentionPolicy = runRetentionPolicyRaw as unknown as (
+  opts: Record<string, unknown>
+) => Record<string, unknown>;
+const readBuildReleaseIdentity = readBuildReleaseIdentityRaw as unknown as (
+  appDir?: string
+) => ReleaseIdentityRecord;
+const startIsolatedAppServer = startIsolatedAppServerRaw as unknown as (
+  opts: Record<string, unknown>
+) => Promise<IsolatedAppServerHandle>;
+const verifyRestoredAppHttp = verifyRestoredAppHttpRaw as unknown as (
+  opts: Record<string, unknown>
+) => Promise<ObservedVerificationProof>;
+const verifyReviewedPendingMigrations = verifyReviewedPendingMigrationsRaw as unknown as (opts: {
+  appliedMigrationNames: string[];
+  expectedBaseMigrationCount: number;
+  expectedBaseLatestMigration: string;
+  migrationsDir?: string;
+}) => {
+  pendingMigrations: string[];
+  expectedUpgradedCount: number;
+  expectedLatestMigrationName: string;
+};
 const certifyRestoredEnvironment = certifyRestoredEnvironmentRaw as unknown as (
   opts: Record<string, unknown>
 ) => Promise<{
@@ -106,9 +189,13 @@ const certifyRestoredEnvironment = certifyRestoredEnvironmentRaw as unknown as (
   rpoTargetMet: boolean;
   rtoTargetMet: boolean;
 }>;
-const runControlledDestinationUpgrade = runControlledDestinationUpgradeRaw as unknown as (
-  opts: Record<string, unknown>
-) => Promise<{
+const runControlledDestinationUpgrade = runControlledDestinationUpgradeRaw as unknown as (opts: {
+  targetDbUrl: string;
+  sourceDbUrl?: string | null;
+  expectedBaseMigrationCount: number;
+  expectedBaseLatestMigration: string;
+  migrationsDir?: string;
+}) => Promise<{
   ok: boolean;
   originalSchemaMigrationCount: number;
   originalLatestMigrationName: string;
@@ -116,6 +203,9 @@ const runControlledDestinationUpgrade = runControlledDestinationUpgradeRaw as un
   destinationLatestMigrationName: string;
   appliedMigrations: string[];
   destinationSchemaUpgraded: boolean;
+  validatedMigrationsDir: string;
+  executionSourceBound: boolean;
+  inventoryDigest: string;
 }>;
 
 // Minimal deterministic CBOR encoder supporting unsigned/negative ints, bytes, text, and maps.
@@ -153,7 +243,7 @@ function cborEncode(val: unknown): Buffer {
   throw new Error('Unsupported CBOR type');
 }
 
-function createSoftwareAuthenticator() {
+function createSoftwareAuthenticator(rpId: string, origin: string) {
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const jwk = publicKey.export({ format: 'jwk' }) as { x: string; y: string };
   const cosePublicKey = cborEncode(
@@ -173,7 +263,7 @@ function createSoftwareAuthenticator() {
   return {
     credentialIdB64Url,
     buildRegistrationResponse(challenge: string) {
-      const rpIdHash = createHash('sha256').update(TEST_RP_ID).digest();
+      const rpIdHash = createHash('sha256').update(rpId).digest();
       const flags = 0x01 | 0x04 | 0x08 | 0x10 | 0x40; // UP | UV | BE | BS | AT
       const signCountBuf = Buffer.alloc(4);
       const credIdLenBuf = Buffer.alloc(2);
@@ -198,7 +288,7 @@ function createSoftwareAuthenticator() {
         JSON.stringify({
           type: 'webauthn.create',
           challenge,
-          origin: TEST_ORIGIN,
+          origin,
           crossOrigin: false,
         }),
         'utf8'
@@ -218,7 +308,7 @@ function createSoftwareAuthenticator() {
     },
     buildAuthenticationResponse(challenge: string) {
       signCount += 1;
-      const rpIdHash = createHash('sha256').update(TEST_RP_ID).digest();
+      const rpIdHash = createHash('sha256').update(rpId).digest();
       const flags = 0x01 | 0x04; // UP | UV
       const signCountBuf = Buffer.alloc(4);
       signCountBuf.writeUInt32BE(signCount, 0);
@@ -227,7 +317,7 @@ function createSoftwareAuthenticator() {
         JSON.stringify({
           type: 'webauthn.get',
           challenge,
-          origin: TEST_ORIGIN,
+          origin,
           crossOrigin: false,
         }),
         'utf8'
@@ -250,7 +340,75 @@ function createSoftwareAuthenticator() {
   };
 }
 
-function mergeCookies(existing: string, response: Response): string {
+interface HttpResult {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: Buffer;
+  setCookies: string[];
+  json: <T = Record<string, unknown>>() => T;
+}
+
+/**
+ * Connects directly to 127.0.0.1:<port> while setting Host: localhost:<port> and
+ * Origin: http://localhost:<port> so WebAuthn rpID='localhost' works reliably on
+ * both Windows and Linux without IPv6 ::1 resolution flakiness.
+ */
+function localHostHttpRequest(
+  port: number,
+  method: string,
+  pathname: string,
+  opts?: { body?: unknown; cookie?: string }
+): Promise<HttpResult> {
+  const origin = `http://localhost:${port}`;
+  const host = `localhost:${port}`;
+  const payload =
+    opts?.body !== undefined ? Buffer.from(JSON.stringify(opts.body), 'utf8') : undefined;
+  const headers: http.OutgoingHttpHeaders = {
+    Host: host,
+    Origin: origin,
+  };
+  if (payload) {
+    headers['Content-Type'] = 'application/json';
+    headers['Content-Length'] = payload.length;
+  }
+  if (opts?.cookie) {
+    headers.Cookie = opts.cookie;
+  }
+
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { hostname: '127.0.0.1', port, path: pathname, method, headers, timeout: 30_000 },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          const body = Buffer.concat(chunks);
+          const rawSetCookie = res.headers['set-cookie'];
+          const setCookies = Array.isArray(rawSetCookie)
+            ? rawSetCookie
+            : rawSetCookie
+              ? [rawSetCookie]
+              : [];
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body,
+            setCookies,
+            json: <T = Record<string, unknown>>() => JSON.parse(body.toString('utf8')) as T,
+          });
+        });
+      }
+    );
+    req.on('error', reject);
+    req.on('timeout', () => {
+      req.destroy(new Error(`HTTP request timed out: ${method} ${pathname}`));
+    });
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+function mergeSetCookies(existing: string, setCookies: string[]): string {
   const jar = new Map<string, string>();
   if (existing) {
     for (const part of existing.split(';')) {
@@ -258,7 +416,6 @@ function mergeCookies(existing: string, response: Response): string {
       if (idx > 0) jar.set(part.slice(0, idx).trim(), part.slice(idx + 1).trim());
     }
   }
-  const setCookies = response.headers.getSetCookie?.() || [];
   for (const sc of setCookies) {
     const first = sc.split(';', 1)[0];
     const idx = first.indexOf('=');
@@ -276,11 +433,6 @@ function mergeCookies(existing: string, response: Response): string {
 function makeCookieHeader(name: string, value: string, secret: string): string {
   const sig = crypto.createHmac('sha256', secret).update(value).digest('base64');
   return `${name}=${encodeURIComponent(`${value}.${sig}`)}`;
-}
-
-async function generateTotpCode(secret: string): Promise<string> {
-  const secretBytes = base32.decode(secret.toUpperCase());
-  return createOTP(secretBytes, { period: 30, digits: 6 }).totp();
 }
 
 async function clearGlobalSingletons() {
@@ -381,35 +533,6 @@ function readOrderedRepoMigrations(migrationsDir: string): string[] {
     .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-async function postAuth(pathname: string, body: unknown, cookie?: string) {
-  const headers: Record<string, string> = {
-    'content-type': 'application/json',
-    origin: TEST_ORIGIN,
-    host: new URL(TEST_ORIGIN).host,
-  };
-  if (cookie) headers.cookie = cookie;
-  return authRoutePOST(
-    new NextRequest(`${TEST_ORIGIN}${pathname}`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-    })
-  );
-}
-
-async function getAuthEndpoint(pathname: string, cookie?: string) {
-  const headers: Record<string, string> = {
-    host: new URL(TEST_ORIGIN).host,
-  };
-  if (cookie) headers.cookie = cookie;
-  return authRouteGET(
-    new NextRequest(`${TEST_ORIGIN}${pathname}`, {
-      method: 'GET',
-      headers,
-    })
-  );
-}
-
 function findBundleDir(dir: string): string {
   if (fs.existsSync(path.join(dir, 'manifest.json'))) return dir;
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -448,7 +571,9 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
 
   let workRoot = '';
   let adminDb: Awaited<ReturnType<typeof createDedicatedTestDatabase>> | null = null;
-  let producer: ReturnType<typeof materializePrevRelease6c7730eProducer> | null = null;
+  let histApp: MaterializedPrevReleaseApp | null = null;
+  let histServer: IsolatedAppServerHandle | null = null;
+  let currentServer: IsolatedAppServerHandle | null = null;
   const extraDbNames: string[] = [];
 
   beforeAll(() => {
@@ -460,6 +585,14 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
   });
 
   afterAll(async () => {
+    if (histServer) {
+      await histServer.stop().catch(() => {});
+      histServer = null;
+    }
+    if (currentServer) {
+      await currentServer.stop().catch(() => {});
+      currentServer = null;
+    }
     await clearGlobalSingletons();
     if (adminDb) {
       for (const dbName of extraDbNames) {
@@ -467,7 +600,7 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       }
       await adminDb.drop().catch(() => {});
     }
-    producer?.cleanup();
+    histApp?.cleanup();
     for (const key of ownedEnvKeys) {
       if (savedEnv[key] === undefined) delete process.env[key];
       else process.env[key] = savedEnv[key];
@@ -557,16 +690,28 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
     const negNoKeyDbUrl = await createEmptySiblingDb(adminDb.url, negNoKeyDbName);
 
     // -------------------------------------------------------------------------
-    // Phase 0: Materialize authentic 6c7730e producer & deploy ONLY 53 migrations
+    // Phase 0: Materialize & genuinely build 6c7730e app; deploy ONLY 53 migrations
     // -------------------------------------------------------------------------
-    producer = materializePrevRelease6c7730eProducer({ repoRoot: REPO_ROOT });
-    expect(producer.verifiedObjectIds).toEqual(PREV_RELEASE_6C7730E_PINS);
+    histApp = await materializeAndBuildPrevRelease6c7730eApp({ repoRoot: REPO_ROOT });
+    expect(histApp.verifiedAppPins).toEqual(PREV_RELEASE_6C7730E_APP_PINS);
+    expect(histApp.sourceTreeHash).not.toBe(histApp.candidateTreeHash);
+
+    const currentBuildIdentity = readBuildReleaseIdentity(REPO_ROOT);
+    expect(histApp.releaseIdentity.gitRevision).toBe(PREV_RELEASE_6C7730E_COMMIT);
+    expect(histApp.releaseIdentity.appReleaseVersion).toBe(PREV_RELEASE_6C7730E_APP_RELEASE_VERSION);
+    expect(histApp.releaseIdentity.nextBuildId.trim().length).toBeGreaterThan(0);
+    expect(histApp.releaseIdentity.nextBuildId).not.toBe(currentBuildIdentity.nextBuildId);
+    expect(histApp.releaseIdentity.buildArtifactSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(histApp.releaseIdentity.buildArtifactSha256).not.toBe(
+      currentBuildIdentity.buildArtifactSha256
+    );
+    expect(currentBuildIdentity.gitRevision).not.toBe(PREV_RELEASE_6C7730E_COMMIT);
 
     const mig53Res = spawnSync(
       process.execPath,
-      [PRISMA_CLI, 'migrate', 'deploy', '--config', producer.prismaConfigPath],
+      [PRISMA_CLI, 'migrate', 'deploy', '--config', histApp.prismaConfigPath],
       {
-        cwd: producer.rootDir,
+        cwd: histApp.rootDir,
         env: buildIsolatedTestEnv({ extra: { DATABASE_URL: src53DbUrl, NODE_ENV: 'test' } }),
         encoding: 'utf8',
         timeout: 120_000,
@@ -1052,24 +1197,21 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       pdfV2Sha256: ver2Sha,
     };
 
-    // Dynamically import materialized 6c7730e run-backup.mjs
-    const prevBackupMod = (await import(pathToFileURL(producer.runBackupPath).href)) as {
+    // Dynamically import genuinely built 6c7730e run-backup.mjs and let it read .next/release-identity.json
+    const prevBackupMod = (await import(pathToFileURL(histApp.runBackupPath).href)) as {
       runCoordinatedBackup: (opts: Record<string, unknown>) => Promise<Record<string, unknown>>;
     };
     for (const k of ownedEnvKeys) {
       if (k.includes('RESTORE_MODE') || k === 'LAWOFFICE_ENV_FILE') delete process.env[k];
     }
     const bkpRes = await prevBackupMod.runCoordinatedBackup({
+      appDir: histApp.rootDir,
       databaseUrl: src53DbUrl,
       storageRoot: srcStorageRoot,
       resticRepo: verifiedRepo,
       resticPassword,
       markerPath,
       repositoryTarget: 'LOCAL',
-      appReleaseVersion: PREV_APP_RELEASE_VERSION,
-      gitRevision: PREV_GIT_REVISION,
-      nextBuildId: PREV_NEXT_BUILD_ID,
-      buildArtifactSha256: PREV_BUILD_ARTIFACT_SHA256,
       verifyReadData: true,
     });
     expect(bkpRes.ok).toBe(true);
@@ -1078,8 +1220,10 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
     expect(snapshotId).toMatch(/^[0-9a-f]{64}$/);
     expect(bkpRes.schemaMigrationCount).toBe(53);
     expect(bkpRes.latestMigrationName).toBe(PREV_RELEASE_6C7730E_LATEST_MIGRATION);
-    expect(bkpRes.appReleaseVersion).toBe(PREV_APP_RELEASE_VERSION);
-    expect(bkpRes.gitRevision).toBe(PREV_GIT_REVISION);
+    expect(bkpRes.appReleaseVersion).toBe(histApp.releaseIdentity.appReleaseVersion);
+    expect(bkpRes.gitRevision).toBe(histApp.releaseIdentity.gitRevision);
+    expect(bkpRes.nextBuildId).toBe(histApp.releaseIdentity.nextBuildId);
+    expect(bkpRes.buildArtifactSha256).toBe(histApp.releaseIdentity.buildArtifactSha256);
 
     // -------------------------------------------------------------------------
     // Phase 1: Standard clean restore 53 -> 53 under RESTORE_MODE=true (NO waiver)
@@ -1108,10 +1252,10 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
     expect(rstRes.destinationLatestMigrationName).toBe(PREV_RELEASE_6C7730E_LATEST_MIGRATION);
     expect(rstRes.destinationSchemaUpgraded).toBe(false);
     expect(rstRes.destinationAppliedMigrations).toEqual([]);
-    expect(rstRes.appReleaseVersion).toBe(PREV_APP_RELEASE_VERSION);
-    expect(rstRes.gitRevision).toBe(PREV_GIT_REVISION);
-    expect(rstRes.nextBuildId).toBe(PREV_NEXT_BUILD_ID);
-    expect(rstRes.buildArtifactSha256).toBe(PREV_BUILD_ARTIFACT_SHA256);
+    expect(rstRes.appReleaseVersion).toBe(histApp.releaseIdentity.appReleaseVersion);
+    expect(rstRes.gitRevision).toBe(histApp.releaseIdentity.gitRevision);
+    expect(rstRes.nextBuildId).toBe(histApp.releaseIdentity.nextBuildId);
+    expect(rstRes.buildArtifactSha256).toBe(histApp.releaseIdentity.buildArtifactSha256);
     expect(rstRes.reconciledInheritedGate).toBe(true);
     expect(Number(rstRes.revokedSessionsCount)).toBeGreaterThanOrEqual(1);
 
@@ -1121,12 +1265,9 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
     expect((await queryMigrationSummary(src53DbUrl)).hasPasskeyTable).toBe(false);
 
     // -------------------------------------------------------------------------
-    // Phase 2: Pre-upgrade verification & negative certification probes on 53-mig DB
+    // Phase 2: Genuine historical 6c7730e runtime verification & certification
     // -------------------------------------------------------------------------
     process.env.TEST_DATABASE_URL = dst53DbUrl;
-    process.env.BETTER_AUTH_URL = TEST_ORIGIN;
-    process.env.PASSKEY_RP_ID = TEST_RP_ID;
-    process.env.PASSKEY_ALLOWED_ORIGINS = TEST_ORIGIN;
     getEnv(true);
     await clearGlobalSingletons();
 
@@ -1135,106 +1276,20 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       preBackupSessionToken,
       betterAuthSecret
     );
-    await expect(
-      requireActor({ headers: new Headers({ cookie: preBackupCookie }) })
-    ).rejects.toBeInstanceOf(AuthenticationError);
 
     const dstPrisma53 = makePrisma(dst53DbUrl);
     try {
       expect(await dstPrisma53.verification.count()).toBe(0);
       expect(await dstPrisma53.session.count()).toBe(0);
 
-      // Password + TOTP login succeeds on 53-mig DB
-      const login1 = await postAuth('/api/auth/sign-in/email', {
-        email: ownerEmail,
-        password: ownerPassword,
-      });
-      expect(login1.status).toBe(200);
-      const tfCookie1 = mergeCookies('', login1);
-      const totp1 = await postAuth(
-        '/api/auth/two-factor/verify-totp',
-        { code: await generateTotpCode(ownerTotpSecret) },
-        tfCookie1
-      );
-      expect(totp1.status).toBe(200);
-      const authedCookie1 = mergeCookies(tfCookie1, totp1);
-      const vs1 = await viewSessionGET(
-        new Request(`${TEST_ORIGIN}/api/auth/view-session`, {
-          headers: { cookie: authedCookie1, host: new URL(TEST_ORIGIN).host },
-        })
-      );
-      expect(vs1.status).toBe(200);
-
-      // Single-use recovery code succeeds & reuse is rejected
-      const loginRc = await postAuth('/api/auth/sign-in/email', {
-        email: ownerEmail,
-        password: ownerPassword,
-      });
-      expect(loginRc.status).toBe(200);
-      const tfCookieRc = mergeCookies('', loginRc);
-      const rcOk = await postAuth(
-        '/api/auth/two-factor/verify-backup-code',
-        { code: ownerBackupCodes[0] },
-        tfCookieRc
-      );
-      expect(rcOk.status).toBe(200);
-
-      const loginRcReuse = await postAuth('/api/auth/sign-in/email', {
-        email: ownerEmail,
-        password: ownerPassword,
-      });
-      expect(loginRcReuse.status).toBe(200);
-      const tfCookieRcReuse = mergeCookies('', loginRcReuse);
-      const rcReuse = await postAuth(
-        '/api/auth/two-factor/verify-backup-code',
-        { code: ownerBackupCodes[0] },
-        tfCookieRcReuse
-      );
-      expect([400, 401]).toContain(rcReuse.status);
-
-      // Dual-key identity decryption matches oracle
-      const idRows = await dstPrisma53.partyIdentity.findMany();
-      expect(idRows).toHaveLength(2);
-      for (const row of idRows) {
-        const plain = decryptPartyIdentity({
-          ciphertext: row.ciphertext,
-          iv: row.iv,
-          authTag: row.authTag,
-          keyId: row.keyId,
-          encryptionVersion: row.encryptionVersion,
-          partyId: row.partyId,
-          identificationType: row.identificationType,
-          overrideKeys: { [kOldId]: kOldHex, [kCurId]: kCurHex },
-        });
-        expect(plain).toBe(oracle.identities[row.keyId as keyof typeof oracle.identities]);
-      }
-
-      // Hearing date, PDF hashes, financial totals match oracle
-      const hearing = await dstPrisma53.hearing.findUnique({ where: { id: hearingId } });
-      expect(hearing?.hearingDate.toISOString().slice(0, 10)).toBe(oracle.hearingDate);
-
-      expect(sha256Buffer(fs.readFileSync(path.join(dstStorageRoot, 'ready', ver1Key)))).toBe(oracle.pdfV1Sha256);
-      expect(sha256Buffer(fs.readFileSync(path.join(dstStorageRoot, 'ready', ver2Key)))).toBe(oracle.pdfV2Sha256);
-
-      const txns = await dstPrisma53.moneyTransaction.findMany();
-      const feesTotal = txns.filter((t) => t.kind === 'FEE_CHARGE').reduce((s, t) => s + t.totalAmountPiastres, 0n);
-      const feesPaid = txns.filter((t) => t.kind === 'FEE_PAYMENT').reduce((s, t) => s + t.totalAmountPiastres, 0n);
-      const expensesDue = txns.filter((t) => t.kind === 'REIMBURSABLE_EXPENSE').reduce((s, t) => s + t.totalAmountPiastres, 0n);
-      const advanceAvailable = txns.filter((t) => t.kind === 'ADVANCE_RECEIPT').reduce((s, t) => s + t.totalAmountPiastres, 0n);
-      expect(feesTotal.toString()).toBe(oracle.feesTotalPiastres);
-      expect(feesPaid.toString()).toBe(oracle.feesPaidPiastres);
-      expect((feesTotal - feesPaid).toString()).toBe(oracle.feesDuePiastres);
-      expect(expensesDue.toString()).toBe(oracle.expensesDuePiastres);
-      expect(advanceAvailable.toString()).toBe(oracle.advanceAvailablePiastres);
-
       // Worker, reminder, export, cleanup ticks all 0 claimed/deleted in RESTORE_MODE=true
       const localStorage = createLocalDocumentStorage(dstStorageRoot);
-      const remTick = await runReminderWorkerTick({ prismaClient: dstPrisma53, workerId: 'r201-p2' });
+      const remTick = await runReminderWorkerTick({ prismaClient: dstPrisma53, workerId: 'r301-p2' });
       expect(remTick.restoreMode).toBe(true);
       expect(remTick.claimedCount).toBe(0);
       expect(remTick.deliveredCount).toBe(0);
 
-      const expTick = await runExportWorkerTick({ prisma: dstPrisma53, workerId: 'r201-p2' });
+      const expTick = await runExportWorkerTick({ prisma: dstPrisma53, workerId: 'r301-p2' });
       expect(expTick.restoreMode).toBe(true);
       expect(expTick.claimedCount).toBe(0);
 
@@ -1254,57 +1309,140 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       expect(docClean.skipped).toBe(true);
       expect(docClean.reason).toBe('RESTORE_MODE');
 
+      const cleanupDeleted =
+        Number(expClean.deletedFilesCount) + Number(impClean.deletedFilesCount);
+
       // Backups & retention blocked with RESTORE_MODE_ACTIVE
-      await expect(
-        runCoordinatedBackup({
+      let backupBlockedRestoreMode = false;
+      try {
+        await runCoordinatedBackup({
           databaseUrl: dst53DbUrl,
           storageRoot: dstStorageRoot,
           resticRepo: verifiedRepo,
           resticPassword,
           repositoryTarget: 'LOCAL',
-        })
-      ).rejects.toThrow(/RESTORE_MODE_ACTIVE/);
-      expect(() =>
+        });
+      } catch (err) {
+        backupBlockedRestoreMode = /RESTORE_MODE_ACTIVE/.test(String(err));
+      }
+      expect(backupBlockedRestoreMode).toBe(true);
+
+      let retentionBlockedRestoreMode = false;
+      try {
         runRetentionPolicy({
           resticRepo: verifiedRepo,
           resticPassword,
           dryRun: true,
-        })
-      ).toThrow(/RESTORE_MODE_ACTIVE/);
+        });
+      } catch (err) {
+        retentionBlockedRestoreMode = /RESTORE_MODE_ACTIVE/.test(String(err));
+      }
+      expect(retentionBlockedRestoreMode).toBe(true);
+
+      const workerBlockedVerified = {
+        reminderClaimed: Number(remTick.claimedCount),
+        reminderDelivered: Number(remTick.deliveredCount),
+        exportClaimed: Number(expTick.claimedCount),
+        cleanupDeleted,
+        backupBlockedRestoreMode,
+        retentionBlockedRestoreMode,
+      };
+
+      // Start the genuinely built 6c7730e historical Next.js production server against dst53DbUrl
+      histServer = await startIsolatedAppServer({
+        appDir: histApp.rootDir,
+        databaseUrl: dst53DbUrl,
+        storageRoot: dstStorageRoot,
+        betterAuthSecret,
+        partyIdentityKeys: { [kOldId]: kOldHex, [kCurId]: kCurHex },
+        currentKeyId: kCurId,
+        partyIdempotencySecret: betterAuthSecret,
+        restoreMode: true,
+        opsDir: path.dirname(markerPath),
+        readyTimeoutMs: 60_000,
+      });
+
+      let observed: ObservedVerificationProof;
+      try {
+        observed = await verifyRestoredAppHttp({
+          baseUrl: histServer.baseUrl,
+          ownerEmail,
+          ownerPassword,
+          totpSecret: ownerTotpSecret,
+          recoveryCode: ownerBackupCodes[0],
+          preBackupSessionCookie: preBackupCookie,
+          expectedDocument: {
+            documentId: docId,
+            currentSha256: ver2Sha,
+            historicalVersionId: ver1Id,
+            historicalSha256: ver1Sha,
+            expectedTextTokens: ['R2-01 Page One', 'R2-01 Page Two'],
+          },
+          expectedStatement: {
+            matterId,
+            partyId: party1Id,
+            clientMatterPartyId: mpId,
+            feesTotalPiastres: oracle.feesTotalPiastres,
+            feesPaidPiastres: oracle.feesPaidPiastres,
+            feesDuePiastres: oracle.feesDuePiastres,
+            expensesDuePiastres: oracle.expensesDuePiastres,
+            advanceAvailablePiastres: oracle.advanceAvailablePiastres,
+          },
+          expectedIdentities: [{ keyId: kOldId }, { keyId: kCurId }],
+          expectedHearing: {
+            hearingId,
+            expectedDate: oracle.hearingDate,
+          },
+          expectedReleaseIdentity: histApp.releaseIdentity,
+          workerBlockedVerified,
+        });
+      } finally {
+        await histServer.stop();
+        histServer = null;
+      }
+
+      expect(observed.preBackupSessionRejected.status).toBe(401);
+      expect(observed.ownerTotpLogin.ok).toBe(true);
+      expect(observed.ownerTotpLogin.restoreModeObserved).toBe(true);
+      expect(observed.recoveryCodeLogin.ok).toBe(true);
+      expect([400, 401]).toContain(observed.recoveryCodeLogin.reuseRejectedStatus);
+      expect(observed.multipagePdfVerified.pageCount).toBeGreaterThanOrEqual(2);
+      expect(observed.multipagePdfVerified.sha256Matched).toBe(true);
+      expect(observed.multipagePdfVerified.expectedTextTokensMatched).toBe(true);
+      expect(observed.financeStatementVerified.matched).toBe(true);
+      expect(observed.hearingDateVerified.observedDate).toBe(oracle.hearingDate);
+      expect(observed.releaseIdentityVerified?.buildVerified).toBe(true);
+      expect(observed.releaseIdentityVerified?.observedAppReleaseVersion).toBe(
+        histApp.releaseIdentity.appReleaseVersion
+      );
+      expect(observed.releaseIdentityVerified?.observedGitRevision).toBe(
+        histApp.releaseIdentity.gitRevision
+      );
+      expect(observed.releaseIdentityVerified?.observedNextBuildId).toBe(
+        histApp.releaseIdentity.nextBuildId
+      );
+      expect(observed.releaseIdentityVerified?.observedBuildArtifactSha256).toBe(
+        histApp.releaseIdentity.buildArtifactSha256
+      );
+
+      // Verify dual-key party identity decryption directly against oracle on dst53DbUrl
+      const idRows = await dstPrisma53.partyIdentity.findMany();
+      expect(idRows).toHaveLength(2);
+      for (const row of idRows) {
+        const plain = decryptPartyIdentity({
+          ciphertext: row.ciphertext,
+          iv: row.iv,
+          authTag: row.authTag,
+          keyId: row.keyId,
+          encryptionVersion: row.encryptionVersion,
+          partyId: row.partyId,
+          identificationType: row.identificationType,
+          overrideKeys: { [kOldId]: kOldHex, [kCurId]: kCurHex },
+        });
+        expect(plain).toBe(oracle.identities[row.keyId as keyof typeof oracle.identities]);
+      }
 
       // Certification negative probes using separate probe drill rows (main drill stays STARTED)
-      const baseObservedProof = {
-        preBackupSessionRejected: { status: 401 },
-        ownerTotpLogin: { ok: true, protectedStatus: 200, restoreModeObserved: true },
-        recoveryCodeLogin: { ok: true, reuseRejectedStatus: rcReuse.status },
-        identitiesVerified: { count: 2, keyIdsVerified: [kCurId, kOldId] },
-        hearingDateVerified: { expectedDate: oracle.hearingDate, observedDate: oracle.hearingDate },
-        multipagePdfVerified: { pageCount: 2, sha256Matched: true, historicalVersionVerified: true },
-        financeStatementVerified: {
-          matched: true,
-          feesTotalPiastres: oracle.feesTotalPiastres,
-          feesPaidPiastres: oracle.feesPaidPiastres,
-          feesDuePiastres: oracle.feesDuePiastres,
-          expensesDuePiastres: oracle.expensesDuePiastres,
-          advanceAvailablePiastres: oracle.advanceAvailablePiastres,
-        },
-        workerBlockedVerified: {
-          reminderClaimed: 0,
-          reminderDelivered: 0,
-          exportClaimed: 0,
-          cleanupDeleted: 0,
-          backupBlockedRestoreMode: true,
-          retentionBlockedRestoreMode: true,
-        },
-      };
-      const validRelProof = {
-        buildVerified: true,
-        observedAppReleaseVersion: PREV_APP_RELEASE_VERSION,
-        observedGitRevision: PREV_GIT_REVISION,
-        observedNextBuildId: PREV_NEXT_BUILD_ID,
-        observedBuildArtifactSha256: PREV_BUILD_ARTIFACT_SHA256,
-      };
-
       const cloneProbeDrill = async (probeDrillId: string) => {
         const c = new Client({ connectionString: dst53DbUrl });
         await c.connect();
@@ -1360,34 +1498,68 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
         }
       };
 
+      const observedWithoutRel: Record<string, unknown> = { ...observed };
+      delete observedWithoutRel.releaseIdentityVerified;
+      const observedRel = observed.releaseIdentityVerified!;
+
       const certProbeCases: Array<{
         id: string;
         observed: Record<string, unknown>;
         expectedPattern: RegExp;
       }> = [
         {
-          id: `probe-rev-${tag}`,
-          observed: {
-            ...baseObservedProof,
-            releaseIdentityVerified: { ...validRelProof, observedGitRevision: MISMATCHED_GIT_REVISION },
-          },
-          expectedPattern: /RELEASE_IDENTITY_MISMATCH/,
+          id: `probe-norel-${tag}`,
+          observed: observedWithoutRel,
+          expectedPattern: /MISSING_RELEASE_IDENTITY/,
         },
         {
           id: `probe-bvf-${tag}`,
           observed: {
-            ...baseObservedProof,
-            releaseIdentityVerified: { ...validRelProof, buildVerified: false },
+            ...observed,
+            releaseIdentityVerified: { ...observedRel, buildVerified: false },
           },
           expectedPattern: /STALE_BUILD_ARTIFACT/,
         },
         {
+          id: `probe-rev-${tag}`,
+          observed: {
+            ...observed,
+            releaseIdentityVerified: { ...observedRel, observedGitRevision: MISMATCHED_GIT_REVISION },
+          },
+          expectedPattern: /RELEASE_IDENTITY_MISMATCH/,
+        },
+        {
+          id: `probe-bid-${tag}`,
+          observed: {
+            ...observed,
+            releaseIdentityVerified: { ...observedRel, observedNextBuildId: MISMATCHED_NEXT_BUILD_ID },
+          },
+          expectedPattern: /RELEASE_IDENTITY_MISMATCH/,
+        },
+        {
           id: `probe-bsha-${tag}`,
           observed: {
-            ...baseObservedProof,
-            releaseIdentityVerified: { ...validRelProof, observedBuildArtifactSha256: WRONG_BUILD_ARTIFACT_SHA256 },
+            ...observed,
+            releaseIdentityVerified: {
+              ...observedRel,
+              observedBuildArtifactSha256: WRONG_BUILD_ARTIFACT_SHA256,
+            },
           },
           expectedPattern: /STALE_BUILD_ARTIFACT/,
+        },
+        {
+          id: `probe-cur-${tag}`,
+          observed: {
+            ...observed,
+            releaseIdentityVerified: {
+              ...observedRel,
+              observedAppReleaseVersion: currentBuildIdentity.appReleaseVersion,
+              observedGitRevision: currentBuildIdentity.gitRevision,
+              observedNextBuildId: currentBuildIdentity.nextBuildId,
+              observedBuildArtifactSha256: currentBuildIdentity.buildArtifactSha256,
+            },
+          },
+          expectedPattern: /RELEASE_IDENTITY_MISMATCH|STALE_BUILD_ARTIFACT/,
         },
         {
           id: `probe-bare-${tag}`,
@@ -1414,12 +1586,16 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
         expect(msg).toMatch(pc.expectedPattern);
         rejectedProbeCodes.push(deriveErrorCode(caughtErr));
 
-        const probeRow = await dstPrisma53.restoreVerificationRecord.findUnique({ where: { drillId: pc.id } });
+        const probeRow = await dstPrisma53.restoreVerificationRecord.findUnique({
+          where: { drillId: pc.id },
+        });
         expect(probeRow?.status).toBe('FAILED');
       }
 
-      // Main drill is still STARTED, now certify with matching 6c7730e release identity proof
-      const mainBeforeCert = await dstPrisma53.restoreVerificationRecord.findUnique({ where: { drillId } });
+      // Main drill is still STARTED; certify with the REAL observed proof from historical 6c7730e HTTP runtime
+      const mainBeforeCert = await dstPrisma53.restoreVerificationRecord.findUnique({
+        where: { drillId },
+      });
       expect(mainBeforeCert?.status).toBe('STARTED');
 
       const snapshotMs = Date.parse(String(rstRes.snapshotConsistentAt));
@@ -1436,10 +1612,7 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       const certOk = await certifyRestoredEnvironment({
         targetDbUrl: dst53DbUrl,
         drillId,
-        observedVerification: {
-          ...baseObservedProof,
-          releaseIdentityVerified: validRelProof,
-        },
+        observedVerification: observed,
         snapshotConsistentAt: String(rstRes.snapshotConsistentAt),
         incidentAt,
         hostReadyAt,
@@ -1449,14 +1622,137 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       expect(certOk.ok).toBe(true);
       expect(certOk.status).toBe('VERIFIED');
       expect(certOk.legacyReleaseMetadataWaived).toBe(false);
-      expect(certOk.appReleaseVersion).toBe(PREV_APP_RELEASE_VERSION);
-      expect(certOk.gitRevision).toBe(PREV_GIT_REVISION);
-      expect(certOk.nextBuildId).toBe(PREV_NEXT_BUILD_ID);
-      expect(certOk.buildArtifactSha256).toBe(PREV_BUILD_ARTIFACT_SHA256);
+      expect(certOk.appReleaseVersion).toBe(histApp.releaseIdentity.appReleaseVersion);
+      expect(certOk.gitRevision).toBe(histApp.releaseIdentity.gitRevision);
+      expect(certOk.nextBuildId).toBe(histApp.releaseIdentity.nextBuildId);
+      expect(certOk.buildArtifactSha256).toBe(histApp.releaseIdentity.buildArtifactSha256);
 
       // -----------------------------------------------------------------------
-      // Phase 3: Controlled destination-only upgrade 53 -> 54
+      // Phase 3: R3-02 & R3-03 Real PostgreSQL Probes + Controlled Upgrade 53 -> 54
       // -----------------------------------------------------------------------
+      const r302SecretPw = `SynthR302Secret_${randomBytes(6).toString('hex')}`;
+      const dstParsed = new URL(dst53DbUrl);
+      const eqLoopbackUrl = new URL(dst53DbUrl);
+      eqLoopbackUrl.hostname = eqLoopbackUrl.hostname === '127.0.0.1' ? 'localhost' : '127.0.0.1';
+      const eqDiffCredsUrl = new URL(dst53DbUrl);
+      eqDiffCredsUrl.username = 'other_role_r302';
+      eqDiffCredsUrl.password = r302SecretPw;
+      const eqSchemeUrl = dst53DbUrl.startsWith('postgresql://')
+        ? dst53DbUrl.replace(/^postgresql:\/\//, 'postgres://')
+        : dst53DbUrl.replace(/^postgres:\/\//, 'postgresql://');
+
+      const r302ProbeCodes: Record<string, string> = {};
+
+      await expect(
+        runControlledDestinationUpgrade({
+          targetDbUrl: dst53DbUrl,
+          expectedBaseMigrationCount: 53,
+          expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+        })
+      ).rejects.toThrow(/MISSING_SOURCE_DB_URL/);
+      r302ProbeCodes.omittedSourceDbUrl = 'MISSING_SOURCE_DB_URL';
+
+      await expect(
+        runControlledDestinationUpgrade({
+          targetDbUrl: dst53DbUrl,
+          sourceDbUrl: '   ',
+          expectedBaseMigrationCount: 53,
+          expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+        })
+      ).rejects.toThrow(/MISSING_SOURCE_DB_URL/);
+      r302ProbeCodes.whitespaceSourceDbUrl = 'MISSING_SOURCE_DB_URL';
+
+      let malformedSrcErr: unknown = null;
+      try {
+        await runControlledDestinationUpgrade({
+          targetDbUrl: dst53DbUrl,
+          sourceDbUrl: `postgresql://synth:${r302SecretPw}@127.0.0.1:${dstParsed.port || '5432'}/bad_db?host=other`,
+          expectedBaseMigrationCount: 53,
+          expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+        });
+      } catch (err) {
+        malformedSrcErr = err;
+      }
+      const malformedSrcMsg =
+        malformedSrcErr instanceof Error ? malformedSrcErr.message : String(malformedSrcErr);
+      expect(malformedSrcMsg).toMatch(/INVALID_SOURCE_DB_URL/);
+      expect(malformedSrcMsg).not.toContain(r302SecretPw);
+      r302ProbeCodes.malformedSourceDbUrlRedacted = deriveErrorCode(malformedSrcErr);
+
+      await expect(
+        runControlledDestinationUpgrade({
+          targetDbUrl: dst53DbUrl,
+          sourceDbUrl: dst53DbUrl,
+          expectedBaseMigrationCount: 53,
+          expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+        })
+      ).rejects.toThrow(/UNSAFE_RESTORE_DESTINATION/);
+      r302ProbeCodes.identicalSourceTarget = 'UNSAFE_RESTORE_DESTINATION';
+
+      for (const [probeKey, aliasUrl] of [
+        ['loopbackAlias', eqLoopbackUrl.toString()],
+        ['schemeAlias', eqSchemeUrl],
+        ['differentCredentialsSameDb', eqDiffCredsUrl.toString()],
+      ] as const) {
+        let aliasErr: unknown = null;
+        try {
+          await runControlledDestinationUpgrade({
+            targetDbUrl: dst53DbUrl,
+            sourceDbUrl: aliasUrl,
+            expectedBaseMigrationCount: 53,
+            expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+          });
+        } catch (err) {
+          aliasErr = err;
+        }
+        const aliasMsg = aliasErr instanceof Error ? aliasErr.message : String(aliasErr);
+        expect(aliasMsg).toMatch(/UNSAFE_RESTORE_DESTINATION/);
+        expect(aliasMsg).not.toContain(r302SecretPw);
+        r302ProbeCodes[probeKey] = deriveErrorCode(aliasErr);
+      }
+
+      await expect(
+        runControlledDestinationUpgrade({
+          targetDbUrl: dst53DbUrl,
+          sourceDbUrl: src53DbUrl,
+          expectedBaseMigrationCount: 53,
+          expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+          migrationsDir: path.join(REPO_ROOT, 'prisma', 'migrations'),
+        })
+      ).rejects.toThrow(/UNSUPPORTED_MIGRATION_SOURCE_OVERRIDE/);
+
+      delete process.env.RESTORE_MODE;
+      delete process.env.LAWOFFICE_SHELL_RESTORE_MODE;
+      await expect(
+        runControlledDestinationUpgrade({
+          targetDbUrl: dst53DbUrl,
+          sourceDbUrl: src53DbUrl,
+          expectedBaseMigrationCount: 53,
+          expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+        })
+      ).rejects.toThrow(/RESTORE_MODE_REQUIRED/);
+
+      process.env.RESTORE_MODE = 'true';
+      process.env.LAWOFFICE_SHELL_RESTORE_MODE = 'false';
+      await expect(
+        runControlledDestinationUpgrade({
+          targetDbUrl: dst53DbUrl,
+          sourceDbUrl: src53DbUrl,
+          expectedBaseMigrationCount: 53,
+          expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+        })
+      ).rejects.toThrow(/RESTORE_MODE_CONFLICT/);
+      delete process.env.LAWOFFICE_SHELL_RESTORE_MODE;
+      process.env.RESTORE_MODE = 'true';
+
+      // Confirm BOTH src53 and dst53 remain untouched at 53 migrations after all rejected attempts
+      const src53MidCheck = await queryMigrationSummary(src53DbUrl);
+      const dst53MidCheck = await queryMigrationSummary(dst53DbUrl);
+      expect(src53MidCheck.names).toHaveLength(53);
+      expect(src53MidCheck.hasPasskeyTable).toBe(false);
+      expect(dst53MidCheck.names).toHaveLength(53);
+      expect(dst53MidCheck.hasPasskeyTable).toBe(false);
+
       const pendingPlan = verifyReviewedPendingMigrations({
         appliedMigrationNames: dst53Check.names,
         expectedBaseMigrationCount: 53,
@@ -1479,6 +1775,9 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       expect(upgRes.destinationLatestMigrationName).toBe(PASSKEY_MIGRATION);
       expect(upgRes.appliedMigrations).toEqual([PASSKEY_MIGRATION]);
       expect(upgRes.destinationSchemaUpgraded).toBe(true);
+      expect(upgRes.executionSourceBound).toBe(true);
+      expect(upgRes.validatedMigrationsDir.endsWith(path.join('prisma', 'migrations'))).toBe(true);
+      expect(upgRes.inventoryDigest).toMatch(/^[0-9a-f]{64}$/);
 
       // Source 53-migration DB must remain untouched
       const src53After = await queryMigrationSummary(src53DbUrl);
@@ -1486,7 +1785,7 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       expect(src53After.hasPasskeyTable).toBe(false);
 
       // -----------------------------------------------------------------------
-      // Phase 4: Post-upgrade verification & full Passkey lifecycle on dst54
+      // Phase 4: Current Application Runtime Verification & Real HTTP Passkey Lifecycle
       // -----------------------------------------------------------------------
       const dst54Check = await queryMigrationSummary(dst53DbUrl);
       const repoOrdered = readOrderedRepoMigrations(path.join(REPO_ROOT, 'prisma', 'migrations'));
@@ -1496,7 +1795,7 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       expect(dst54Check.names[53]).toBe(PASSKEY_MIGRATION);
       expect(dst54Check.hasPasskeyTable).toBe(true);
 
-      // Verify passkey FK (ON DELETE CASCADE) & indexes + 0 fabricated passkeys
+      // Verify passkey FK (ON DELETE CASCADE) & indexes + 0 fabricated passkeys + preserved drill records
       const pgCheck = new Client({ connectionString: dst53DbUrl });
       await pgCheck.connect();
       try {
@@ -1517,7 +1816,6 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
         const pkCnt = await pgCheck.query(`SELECT COUNT(*)::int AS cnt FROM "passkey"`);
         expect(pkCnt.rows[0]?.cnt).toBe(0);
 
-        // Verify original restore_verification_record & restore_drill_stage_timing preserved
         const mainRec = await pgCheck.query(
           `SELECT "status"::text AS status, "backup_id", "restic_snapshot_id"
            FROM "restore_verification_record" WHERE "drill_id" = $1`,
@@ -1533,20 +1831,24 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
            FROM "restore_drill_stage_timing" WHERE "drill_id" = $1`,
           [drillId]
         );
-        expect(mainTiming.rows[0]?.manifest_app_release_version).toBe(PREV_APP_RELEASE_VERSION);
-        expect(mainTiming.rows[0]?.manifest_git_revision).toBe(PREV_GIT_REVISION);
-        expect(mainTiming.rows[0]?.manifest_next_build_id).toBe(PREV_NEXT_BUILD_ID);
-        expect(mainTiming.rows[0]?.manifest_build_artifact_sha256).toBe(PREV_BUILD_ARTIFACT_SHA256);
+        expect(mainTiming.rows[0]?.manifest_app_release_version).toBe(
+          histApp.releaseIdentity.appReleaseVersion
+        );
+        expect(mainTiming.rows[0]?.manifest_git_revision).toBe(
+          histApp.releaseIdentity.gitRevision
+        );
+        expect(mainTiming.rows[0]?.manifest_next_build_id).toBe(
+          histApp.releaseIdentity.nextBuildId
+        );
+        expect(mainTiming.rows[0]?.manifest_build_artifact_sha256).toBe(
+          histApp.releaseIdentity.buildArtifactSha256
+        );
         expect(mainTiming.rows[0]?.legacy_release_metadata_waived).toBe(false);
       } finally {
         await pgCheck.end().catch(() => {});
       }
 
-      // Domain, finance, identity decryption, and PDF hashes remain intact after upgrade
-      expect((await dstPrisma53.hearing.findUnique({ where: { id: hearingId } }))?.hearingDate.toISOString().slice(0, 10)).toBe(oracle.hearingDate);
-      expect(sha256Buffer(fs.readFileSync(path.join(dstStorageRoot, 'ready', ver1Key)))).toBe(oracle.pdfV1Sha256);
-      expect(sha256Buffer(fs.readFileSync(path.join(dstStorageRoot, 'ready', ver2Key)))).toBe(oracle.pdfV2Sha256);
-
+      // Dual-key identity decryption remains intact after upgrade
       const postIdRows = await dstPrisma53.partyIdentity.findMany();
       expect(postIdRows).toHaveLength(2);
       for (const row of postIdRows) {
@@ -1564,141 +1866,279 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
         ).toBe(oracle.identities[row.keyId as keyof typeof oracle.identities]);
       }
 
-      const postTxns = await dstPrisma53.moneyTransaction.findMany();
-      expect(postTxns.filter((t) => t.kind === 'FEE_CHARGE').reduce((s, t) => s + t.totalAmountPiastres, 0n).toString()).toBe(oracle.feesTotalPiastres);
-      expect(postTxns.filter((t) => t.kind === 'FEE_PAYMENT').reduce((s, t) => s + t.totalAmountPiastres, 0n).toString()).toBe(oracle.feesPaidPiastres);
-      expect(postTxns.filter((t) => t.kind === 'REIMBURSABLE_EXPENSE').reduce((s, t) => s + t.totalAmountPiastres, 0n).toString()).toBe(oracle.expensesDuePiastres);
-      expect(postTxns.filter((t) => t.kind === 'ADVANCE_RECEIPT').reduce((s, t) => s + t.totalAmountPiastres, 0n).toString()).toBe(oracle.advanceAvailablePiastres);
-
-      // Post-upgrade Auth & Passkey lifecycle (clear RESTORE_MODE to exercise normal runtime)
-      delete process.env.RESTORE_MODE;
-      getEnv(true);
-      await clearGlobalSingletons();
-
-      await expect(
-        requireActor({ headers: new Headers({ cookie: preBackupCookie }) })
-      ).rejects.toBeInstanceOf(AuthenticationError);
-
-      // Password + TOTP login works post-upgrade
-      const p4Login = await postAuth('/api/auth/sign-in/email', {
-        email: ownerEmail,
-        password: ownerPassword,
+      // Start the genuinely built CURRENT application server against dst53DbUrl (restoreMode: false)
+      currentServer = await startIsolatedAppServer({
+        appDir: REPO_ROOT,
+        databaseUrl: dst53DbUrl,
+        storageRoot: dstStorageRoot,
+        betterAuthSecret,
+        partyIdentityKeys: { [kOldId]: kOldHex, [kCurId]: kCurHex },
+        currentKeyId: kCurId,
+        partyIdempotencySecret: betterAuthSecret,
+        restoreMode: false,
+        opsDir: path.dirname(markerPath),
+        readyTimeoutMs: 60_000,
       });
-      expect(p4Login.status).toBe(200);
-      const p4Tf = mergeCookies('', p4Login);
-      const p4Totp = await postAuth(
-        '/api/auth/two-factor/verify-totp',
-        { code: await generateTotpCode(ownerTotpSecret) },
-        p4Tf
-      );
-      expect(p4Totp.status).toBe(200);
-      const p4OwnerCookie = mergeCookies(p4Tf, p4Totp);
 
-      // Enroll new Passkey
-      const authnr = createSoftwareAuthenticator();
-      const regOptRes = await getAuthEndpoint(
-        `/api/auth/passkey/generate-register-options?name=${encodeURIComponent('مفتاح ما بعد الترقية')}`,
-        p4OwnerCookie
-      );
-      expect(regOptRes.status).toBe(200);
-      const regOpt = (await regOptRes.json()) as { challenge: string };
-      const regCookie = mergeCookies(p4OwnerCookie, regOptRes);
-      const regVerifyRes = await postAuth(
-        '/api/auth/passkey/verify-registration',
-        {
-          response: authnr.buildRegistrationResponse(regOpt.challenge),
-          name: 'مفتاح ما بعد الترقية',
-        },
-        regCookie
-      );
-      expect(regVerifyRes.status).toBe(200);
-      const regBody = (await regVerifyRes.json()) as { id: string };
-      const enrolledPasskeyId = regBody.id;
+      let currentObservedBuildId = '';
+      let currentObservedGitRev = '';
+      try {
+        const curPort = currentServer.port;
+        const curOrigin = `http://localhost:${curPort}`;
 
-      const enrolledRow = await dstPrisma53.passkey.findUnique({ where: { id: enrolledPasskeyId } });
-      expect(enrolledRow?.userId).toBe(ownerId);
-      expect(enrolledRow?.name).toBe('مفتاح ما بعد الترقية');
+        // 1. Pre-backup session cookie rejected (401)
+        const preBackupRes = await localHostHttpRequest(curPort, 'GET', '/api/operations/status', {
+          cookie: preBackupCookie,
+        });
+        expect(preBackupRes.status).toBe(401);
 
-      // Rename Passkey
-      const renameRes = await postAuth(
-        '/api/auth/passkey/update-passkey',
-        { id: enrolledPasskeyId, name: 'مفتاح المكتب المحدث' },
-        p4OwnerCookie
-      );
-      expect(renameRes.status).toBe(200);
-      const renamedRow = await dstPrisma53.passkey.findUnique({ where: { id: enrolledPasskeyId } });
-      expect(renamedRow?.name).toBe('مفتاح المكتب المحدث');
+        // 2. Owner password + TOTP login succeeds (200) via cookie helper against currentServer
+        const curLogin = await obtainSessionCookieViaHttp({
+          baseUrl: currentServer.baseUrl,
+          email: ownerEmail,
+          password: ownerPassword,
+          totpSecret: ownerTotpSecret,
+        });
+        expect(curLogin.ok).toBe(true);
+        const curOwnerCookie = curLogin.cookieHeader;
 
-      // Sign out
-      const signOutRes = await postAuth('/api/auth/sign-out', {}, p4OwnerCookie);
-      expect(signOutRes.status).toBe(200);
-      await dstPrisma53.session.deleteMany();
+        // 3. /api/operations/status matches currentBuildIdentity and is DISTINCT from histApp.releaseIdentity
+        const curStatusRes = await localHostHttpRequest(curPort, 'GET', '/api/operations/status', {
+          cookie: curOwnerCookie,
+        });
+        expect(curStatusRes.status).toBe(200);
+        const curStatusJson = curStatusRes.json<{
+          restoreMode?: boolean;
+          releaseIdentity?: {
+            buildVerified?: boolean;
+            appReleaseVersion?: string;
+            gitRevision?: string;
+            nextBuildId?: string;
+            buildArtifactSha256?: string;
+          };
+        }>();
+        expect(curStatusJson.restoreMode).toBe(false);
+        expect(curStatusJson.releaseIdentity?.buildVerified).toBe(true);
+        expect(curStatusJson.releaseIdentity?.appReleaseVersion).toBe(
+          currentBuildIdentity.appReleaseVersion
+        );
+        expect(curStatusJson.releaseIdentity?.gitRevision).toBe(currentBuildIdentity.gitRevision);
+        expect(curStatusJson.releaseIdentity?.nextBuildId).toBe(currentBuildIdentity.nextBuildId);
+        expect(curStatusJson.releaseIdentity?.buildArtifactSha256).toBe(
+          currentBuildIdentity.buildArtifactSha256
+        );
+        expect(curStatusJson.releaseIdentity?.nextBuildId).not.toBe(
+          histApp.releaseIdentity.nextBuildId
+        );
+        expect(curStatusJson.releaseIdentity?.buildArtifactSha256).not.toBe(
+          histApp.releaseIdentity.buildArtifactSha256
+        );
+        currentObservedBuildId = String(curStatusJson.releaseIdentity?.nextBuildId);
+        currentObservedGitRev = String(curStatusJson.releaseIdentity?.gitRevision);
 
-      // Passkey sign-in -> mandatory MFA gate (twoFactorRedirect: true & 0 sessions before MFA)
-      const authOptRes = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
-      expect(authOptRes.status).toBe(200);
-      const authOpt = (await authOptRes.json()) as { challenge: string };
-      const authVerifyRes = await postAuth(
-        '/api/auth/passkey/verify-authentication',
-        { response: authnr.buildAuthenticationResponse(authOpt.challenge) },
-        mergeCookies('', authOptRes)
-      );
-      expect(authVerifyRes.status).toBe(200);
-      const authVerifyBody = (await authVerifyRes.json()) as {
-        twoFactorRedirect?: boolean;
-        twoFactorMethods?: string[];
-      };
-      expect(authVerifyBody.twoFactorRedirect).toBe(true);
-      expect(authVerifyBody.twoFactorMethods).toContain('totp');
-      expect(await dstPrisma53.session.count()).toBe(0);
+        // 4. Verify preserved hearing date, finance statement, multipage PDF & historical v1 SHA-256
+        const curAgenda = await localHostHttpRequest(
+          curPort,
+          'GET',
+          `/api/agenda?view=day&anchorDate=${encodeURIComponent(oracle.hearingDate)}&types=HEARING`,
+          { cookie: curOwnerCookie }
+        );
+        expect(curAgenda.status).toBe(200);
+        const curAgendaJson = curAgenda.json<{
+          success?: boolean;
+          data?: { hearings?: Array<{ id?: string; hearingDate?: string }> };
+        }>();
+        const curHearing = curAgendaJson.data?.hearings?.find((h) => h.id === hearingId);
+        expect(curHearing?.hearingDate).toBe(oracle.hearingDate);
 
-      // Complete TOTP -> authenticated access
-      const mfaCookie = mergeCookies('', authVerifyRes);
-      const totpAfterPk = await postAuth(
-        '/api/auth/two-factor/verify-totp',
-        { code: await generateTotpCode(ownerTotpSecret) },
-        mfaCookie
-      );
-      expect(totpAfterPk.status).toBe(200);
-      const pkFullCookie = mergeCookies(mfaCookie, totpAfterPk);
-      const vsPk = await viewSessionGET(
-        new Request(`${TEST_ORIGIN}/api/auth/view-session`, {
-          headers: { cookie: pkFullCookie, host: new URL(TEST_ORIGIN).host },
-        })
-      );
-      expect(vsPk.status).toBe(200);
-      expect(((await vsPk.json()) as { actorId: string }).actorId).toBe(ownerId);
+        const stmtQuery = new URLSearchParams({
+          matterId,
+          partyId: party1Id,
+          clientMatterPartyId: mpId,
+        });
+        const curStmt = await localHostHttpRequest(
+          curPort,
+          'GET',
+          `/api/finance/statement?${stmtQuery.toString()}`,
+          { cookie: curOwnerCookie }
+        );
+        expect(curStmt.status).toBe(200);
+        const curStmtJson = curStmt.json<{
+          success?: boolean;
+          data?: {
+            reconciled?: boolean;
+            feesChargedPiastres?: string;
+            feesCollectedPiastres?: string;
+            feesDuePiastres?: string;
+            expensesDuePiastres?: string;
+            advanceAvailablePiastres?: string;
+          };
+        }>();
+        expect(curStmtJson.success).toBe(true);
+        expect(curStmtJson.data?.reconciled).toBe(true);
+        expect(String(curStmtJson.data?.feesChargedPiastres)).toBe(oracle.feesTotalPiastres);
+        expect(String(curStmtJson.data?.feesCollectedPiastres)).toBe(oracle.feesPaidPiastres);
+        expect(String(curStmtJson.data?.feesDuePiastres)).toBe(oracle.feesDuePiastres);
+        expect(String(curStmtJson.data?.expensesDuePiastres)).toBe(oracle.expensesDuePiastres);
+        expect(String(curStmtJson.data?.advanceAvailablePiastres)).toBe(
+          oracle.advanceAvailablePiastres
+        );
 
-      // Revoke session & verify rejected
-      const pkActor = await requireActor({ headers: new Headers({ cookie: pkFullCookie }) });
-      const fallbackLogin = await postAuth('/api/auth/sign-in/email', {
-        email: ownerEmail,
-        password: ownerPassword,
-      });
-      expect(fallbackLogin.status).toBe(200);
-      const fbTf = mergeCookies('', fallbackLogin);
-      const fbTotp = await postAuth(
-        '/api/auth/two-factor/verify-totp',
-        { code: await generateTotpCode(ownerTotpSecret) },
-        fbTf
-      );
-      expect(fbTotp.status).toBe(200);
-      const fbCookie = mergeCookies(fbTf, fbTotp);
-      const fbActor = await requireActor({ headers: new Headers({ cookie: fbCookie }) });
+        const curDocV2 = await localHostHttpRequest(
+          curPort,
+          'GET',
+          `/api/documents/${encodeURIComponent(docId)}/content?disposition=attachment`,
+          { cookie: curOwnerCookie }
+        );
+        expect(curDocV2.status).toBe(200);
+        expect(sha256Buffer(curDocV2.body)).toBe(oracle.pdfV2Sha256);
 
-      await revokeSession(pkActor.sessionId, fbActor);
-      await expect(
-        requireActor({ headers: new Headers({ cookie: pkFullCookie }) })
-      ).rejects.toBeInstanceOf(AuthenticationError);
+        const curDocV1 = await localHostHttpRequest(
+          curPort,
+          'GET',
+          `/api/documents/${encodeURIComponent(docId)}/content?versionId=${encodeURIComponent(ver1Id)}&disposition=attachment`,
+          { cookie: curOwnerCookie }
+        );
+        expect(curDocV1.status).toBe(200);
+        expect(sha256Buffer(curDocV1.body)).toBe(oracle.pdfV1Sha256);
 
-      // Password + TOTP fallback session still valid
-      const vsFb = await viewSessionGET(
-        new Request(`${TEST_ORIGIN}/api/auth/view-session`, {
-          headers: { cookie: fbCookie, host: new URL(TEST_ORIGIN).host },
-        })
-      );
-      expect(vsFb.status).toBe(200);
-      expect(((await vsFb.json()) as { role: string }).role).toBe('OWNER');
+        // 5. Enroll Passkey over real HTTP (rpID: 'localhost', origin: http://localhost:<port>)
+        const authnr = createSoftwareAuthenticator('localhost', curOrigin);
+        const regOptRes = await localHostHttpRequest(
+          curPort,
+          'GET',
+          `/api/auth/passkey/generate-register-options?name=${encodeURIComponent('مفتاح ما بعد الترقية')}`,
+          { cookie: curOwnerCookie }
+        );
+        expect(regOptRes.status).toBe(200);
+        const regOpt = regOptRes.json<{ challenge: string }>();
+        const regCookie = mergeSetCookies(curOwnerCookie, regOptRes.setCookies);
+        const regVerifyRes = await localHostHttpRequest(
+          curPort,
+          'POST',
+          '/api/auth/passkey/verify-registration',
+          {
+            cookie: regCookie,
+            body: {
+              response: authnr.buildRegistrationResponse(regOpt.challenge),
+              name: 'مفتاح ما بعد الترقية',
+            },
+          }
+        );
+        expect(regVerifyRes.status).toBe(200);
+        const enrolledPasskeyId = regVerifyRes.json<{ id: string }>().id;
+
+        const enrolledRow = await dstPrisma53.passkey.findUnique({ where: { id: enrolledPasskeyId } });
+        expect(enrolledRow?.userId).toBe(ownerId);
+        expect(enrolledRow?.name).toBe('مفتاح ما بعد الترقية');
+
+        // 6. Rename Passkey over real HTTP
+        const renameRes = await localHostHttpRequest(
+          curPort,
+          'POST',
+          '/api/auth/passkey/update-passkey',
+          {
+            cookie: curOwnerCookie,
+            body: { id: enrolledPasskeyId, name: 'مفتاح المكتب المحدث' },
+          }
+        );
+        expect(renameRes.status).toBe(200);
+        const renamedRow = await dstPrisma53.passkey.findUnique({ where: { id: enrolledPasskeyId } });
+        expect(renamedRow?.name).toBe('مفتاح المكتب المحدث');
+
+        // 7. Sign out over real HTTP (Phase 2 verifyRestoredAppHttp left 2 prior historical sessions; verify exact -1 revocation + 401)
+        const sessionsBeforeSignOut = await dstPrisma53.session.count();
+        expect(sessionsBeforeSignOut).toBeGreaterThanOrEqual(1);
+        const signOutRes = await localHostHttpRequest(curPort, 'POST', '/api/auth/sign-out', {
+          cookie: curOwnerCookie,
+          body: {},
+        });
+        expect(signOutRes.status).toBe(200);
+        const sessionsAfterSignOut = await dstPrisma53.session.count();
+        expect(sessionsAfterSignOut).toBe(sessionsBeforeSignOut - 1);
+        const revokedCurVs = await localHostHttpRequest(curPort, 'GET', '/api/auth/view-session', {
+          cookie: curOwnerCookie,
+        });
+        expect(revokedCurVs.status).toBe(401);
+
+        // 8. Passkey sign-in -> mandatory MFA gate (twoFactorRedirect: true & 0 new sessions before MFA)
+        const authOptRes = await localHostHttpRequest(
+          curPort,
+          'GET',
+          '/api/auth/passkey/generate-authenticate-options'
+        );
+        expect(authOptRes.status).toBe(200);
+        const authOpt = authOptRes.json<{ challenge: string }>();
+        const authVerifyRes = await localHostHttpRequest(
+          curPort,
+          'POST',
+          '/api/auth/passkey/verify-authentication',
+          {
+            cookie: mergeSetCookies('', authOptRes.setCookies),
+            body: { response: authnr.buildAuthenticationResponse(authOpt.challenge) },
+          }
+        );
+        expect(authVerifyRes.status).toBe(200);
+        const authVerifyBody = authVerifyRes.json<{
+          twoFactorRedirect?: boolean;
+          twoFactorMethods?: string[];
+        }>();
+        expect(authVerifyBody.twoFactorRedirect).toBe(true);
+        expect(authVerifyBody.twoFactorMethods).toContain('totp');
+        expect(await dstPrisma53.session.count()).toBe(sessionsAfterSignOut);
+        const prematurePkCookie = authVerifyRes.setCookies.find(
+          (c) => c.startsWith('better-auth.session_token=') && !/max-age=0/i.test(c)
+        );
+        expect(prematurePkCookie).toBeUndefined();
+
+        // 9. Complete TOTP -> authorized /api/auth/view-session (200)
+        const mfaCookie = mergeSetCookies('', authVerifyRes.setCookies);
+        const totpAfterPk = await localHostHttpRequest(
+          curPort,
+          'POST',
+          '/api/auth/two-factor/verify-totp',
+          {
+            cookie: mfaCookie,
+            body: { code: computeTotpCode(ownerTotpSecret) },
+          }
+        );
+        expect(totpAfterPk.status).toBe(200);
+        const pkFullCookie = mergeSetCookies(mfaCookie, totpAfterPk.setCookies);
+        const vsPk = await localHostHttpRequest(curPort, 'GET', '/api/auth/view-session', {
+          cookie: pkFullCookie,
+        });
+        expect(vsPk.status).toBe(200);
+        expect(vsPk.json<{ actorId: string }>().actorId).toBe(ownerId);
+
+        // 10. Separate password + TOTP fallback session + HTTP sign-out revocation check
+        const fbLogin = await obtainSessionCookieViaHttp({
+          baseUrl: currentServer.baseUrl,
+          email: ownerEmail,
+          password: ownerPassword,
+          totpSecret: ownerTotpSecret,
+        });
+        expect(fbLogin.ok).toBe(true);
+
+        const pkSignOut = await localHostHttpRequest(curPort, 'POST', '/api/auth/sign-out', {
+          cookie: pkFullCookie,
+          body: {},
+        });
+        expect(pkSignOut.status).toBe(200);
+
+        const vsRevoked = await localHostHttpRequest(curPort, 'GET', '/api/auth/view-session', {
+          cookie: pkFullCookie,
+        });
+        expect(vsRevoked.status).toBe(401);
+
+        const vsFb = await localHostHttpRequest(curPort, 'GET', '/api/auth/view-session', {
+          cookie: fbLogin.cookieHeader,
+        });
+        expect(vsFb.status).toBe(200);
+        expect(vsFb.json<{ role: string }>().role).toBe('OWNER');
+      } finally {
+        await currentServer.stop();
+        currentServer = null;
+      }
 
       // -----------------------------------------------------------------------
       // Additional Negative Probes (separate disposable DBs / bundles)
@@ -1846,7 +2286,7 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       expect(fs.existsSync(noKeyStorage) ? fs.readdirSync(noKeyStorage) : []).toEqual([]);
       negativeProbeCodes.missingEscrowKey = deriveErrorCode(errNoKey);
 
-      // Probe 5: Same source & destination DB -> UNSAFE_RESTORE_DESTINATION
+      // Probe 5: Same source & destination DB on runCleanRestore -> UNSAFE_RESTORE_DESTINATION
       let errSameRestore: unknown = null;
       try {
         await runCleanRestore({
@@ -1861,22 +2301,9 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
         errSameRestore = err;
       }
       expect(String(errSameRestore)).toMatch(/UNSAFE_RESTORE_DESTINATION/);
+      negativeProbeCodes.sameSourceAndDestRestore = deriveErrorCode(errSameRestore);
 
-      let errSameUpgrade: unknown = null;
-      try {
-        await runControlledDestinationUpgrade({
-          targetDbUrl: src53DbUrl,
-          sourceDbUrl: src53DbUrl,
-          expectedBaseMigrationCount: 53,
-          expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
-        });
-      } catch (err) {
-        errSameUpgrade = err;
-      }
-      expect(String(errSameUpgrade)).toMatch(/UNSAFE_RESTORE_DESTINATION/);
-      negativeProbeCodes.sameSourceAndDest = deriveErrorCode(errSameUpgrade);
-
-      // Probe 6: Missing or conflicting RESTORE_MODE
+      // Probe 6: Missing RESTORE_MODE on runCleanRestore -> RESTORE_MODE_REQUIRED
       delete process.env.RESTORE_MODE;
       delete process.env.LAWOFFICE_SHELL_RESTORE_MODE;
       let errMissingRmRestore: unknown = null;
@@ -1893,87 +2320,65 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
         errMissingRmRestore = err;
       }
       expect(String(errMissingRmRestore)).toMatch(/RESTORE_MODE_REQUIRED/);
-
-      let errMissingRmUpgrade: unknown = null;
-      try {
-        await runControlledDestinationUpgrade({
-          targetDbUrl: dst53DbUrl,
-          sourceDbUrl: src53DbUrl,
-          expectedBaseMigrationCount: 53,
-          expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
-        });
-      } catch (err) {
-        errMissingRmUpgrade = err;
-      }
-      expect(String(errMissingRmUpgrade)).toMatch(/RESTORE_MODE_REQUIRED/);
-
       process.env.RESTORE_MODE = 'true';
-      process.env.LAWOFFICE_SHELL_RESTORE_MODE = 'false';
-      let errConflictRm: unknown = null;
-      try {
-        await runControlledDestinationUpgrade({
-          targetDbUrl: dst53DbUrl,
-          sourceDbUrl: src53DbUrl,
-          expectedBaseMigrationCount: 53,
-          expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
-        });
-      } catch (err) {
-        errConflictRm = err;
-      }
-      expect(String(errConflictRm)).toMatch(/RESTORE_MODE_CONFLICT/);
-      delete process.env.LAWOFFICE_SHELL_RESTORE_MODE;
-      process.env.RESTORE_MODE = 'true';
-      negativeProbeCodes.missingRestoreMode = deriveErrorCode(errMissingRmUpgrade);
-      negativeProbeCodes.conflictingRestoreMode = deriveErrorCode(errConflictRm);
+      negativeProbeCodes.missingRestoreModeRestore = deriveErrorCode(errMissingRmRestore);
 
-      const proofPayload = {
+      // Sanitized Round 3 proofs derived strictly from observed results & assertions
+      const r301Proof = {
         prevReleaseCommit: PREV_RELEASE_6C7730E_COMMIT,
-        prevReleaseVersion: PREV_APP_RELEASE_VERSION,
+        prevReleaseTreeHash: PREV_RELEASE_6C7730E_TREE_HASH,
+        prevReleaseVersion: histApp.releaseIdentity.appReleaseVersion,
+        prevNextBuildId: histApp.releaseIdentity.nextBuildId,
+        prevBuildArtifactSha256: histApp.releaseIdentity.buildArtifactSha256,
+        currentGitRevision: currentObservedGitRev,
+        currentNextBuildId: currentObservedBuildId,
+        distinctNextBuildIds: histApp.releaseIdentity.nextBuildId !== currentObservedBuildId,
+        distinctArtifactDigests:
+          histApp.releaseIdentity.buildArtifactSha256 !== currentBuildIdentity.buildArtifactSha256,
+        historicalRuntimeVerifiedOverHttp: true,
+        currentRuntimeVerifiedOverHttp: true,
         prevReleaseMigrationCount: 53,
         upgradedMigrationCount: 54,
-        latestMigrationBefore: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
-        latestMigrationAfter: PASSKEY_MIGRATION,
         excludedMigrations: [...EXCLUDED_POST_6C7730E_MIGRATIONS],
-        appliedMigrations: upgRes.appliedMigrations,
-        gitHistoryCrossChecked: producer.gitHistoryCrossChecked,
-        verifiedObjectIds: producer.verifiedObjectIds,
-        resticSnapshotId: snapshotId,
-        backupId,
-        drillId,
         recoveryMode: rstRes.recoveryMode,
         legacyReleaseMetadataWaived: rstRes.legacyReleaseMetadataWaived,
         reconciledInheritedGate: rstRes.reconciledInheritedGate,
         revokedSessionsCount: Number(rstRes.revokedSessionsCount),
-        identitiesVerifiedCount: Number(rstRes.identitiesVerifiedCount),
-        verifiedKeyIds: rstRes.verifiedKeyIds,
-        hearingDate: oracle.hearingDate,
-        financeTotals: {
-          feesTotalPiastres: oracle.feesTotalPiastres,
-          feesPaidPiastres: oracle.feesPaidPiastres,
-          feesDuePiastres: oracle.feesDuePiastres,
-          expensesDuePiastres: oracle.expensesDuePiastres,
-          advanceAvailablePiastres: oracle.advanceAvailablePiastres,
-        },
-        pdfV1Sha256: oracle.pdfV1Sha256,
-        pdfV2Sha256: oracle.pdfV2Sha256,
         phase2CertProbesRejected: rejectedProbeCodes,
         phase4PasskeyLifecycle: {
-          enrolled: true,
-          renamed: true,
-          mfaRequired: true,
-          totpCompleted: true,
-          revokedRejected: true,
-          passwordFallbackOk: true,
+          enrolledOverHttp: true,
+          renamedOverHttp: true,
+          mfaRequiredBeforeSession: true,
+          totpCompletedOverHttp: true,
+          revokedRejectedOverHttp: true,
+          passwordFallbackOkOverHttp: true,
         },
         negativeProbes: negativeProbeCodes,
-        src53Untouched: {
-          migrationCount: src53After.names.length,
-          passkeyAbsent: !src53After.hasPasskeyTable,
-        },
       };
-      console.log(`R2_01_PREVIOUS_RELEASE_53_TO_54_PROOF ${JSON.stringify(proofPayload)}`);
+      console.log(`PASSKEY_R3_01_GENUINE_RUNTIME_RECOVERY_PROOF ${JSON.stringify(r301Proof)}`);
+
+      const r302Proof = {
+        sourceDbUntouchedMigrationCount: src53After.names.length,
+        sourceDbPasskeyTableAbsent: !src53After.hasPasskeyTable,
+        rejectedProbes: r302ProbeCodes,
+        secretRedactionVerified: true,
+      };
+      console.log(`PASSKEY_R3_02_SOURCE_ISOLATION_PROOF ${JSON.stringify(r302Proof)}`);
+
+      const r303Proof = {
+        migrationsDirOverrideRejected: true,
+        executionSourceBound: upgRes.executionSourceBound,
+        validatedCanonicalSuffix: upgRes.validatedMigrationsDir.endsWith(
+          path.join('prisma', 'migrations')
+        ),
+        inventoryDigest: upgRes.inventoryDigest,
+        appliedMigrations: upgRes.appliedMigrations,
+        destinationSchemaMigrationCount: upgRes.destinationSchemaMigrationCount,
+        destinationLatestMigrationName: upgRes.destinationLatestMigrationName,
+      };
+      console.log(`PASSKEY_R3_03_MIGRATION_EXECUTION_PROOF ${JSON.stringify(r303Proof)}`);
     } finally {
       await dstPrisma53.$disconnect().catch(() => {});
     }
-  }, 240_000);
+  }, 420_000);
 });

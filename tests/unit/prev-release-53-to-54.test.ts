@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   EXCLUDED_POST_6C7730E_MIGRATIONS,
@@ -17,15 +18,46 @@ import {
   verifyAdditiveForwardSafeSql,
 } from '../../ops/scripts/release-baseline.mjs';
 import {
+  assertMigrationPlanUnchanged as assertMigrationPlanUnchangedRaw,
+  captureReviewedMigrationPlan as captureReviewedMigrationPlanRaw,
+  materializeVerifiedMigrationSnapshot as materializeVerifiedMigrationSnapshotRaw,
   runControlledDestinationUpgrade as runControlledDestinationUpgradeRaw,
   verifyReviewedPendingMigrations as verifyReviewedPendingMigrationsRaw,
 } from '../../ops/scripts/run-restore.mjs';
 
 const REPO_ROOT = process.cwd();
 const FIXTURE_DIR = path.join(REPO_ROOT, 'tests', 'fixtures', 'prev-release-6c7730e');
-const MIGRATIONS_DIR = path.join(REPO_ROOT, 'prisma', 'migrations');
+const PRISMA_DIR = path.join(REPO_ROOT, 'prisma');
+const MIGRATIONS_DIR = path.join(PRISMA_DIR, 'migrations');
+const SCHEMA_PATH = path.join(PRISMA_DIR, 'schema.prisma');
+const PRISMA_CONFIG_PATH = path.join(REPO_ROOT, 'prisma.config.ts');
 const PASSKEY_MIGRATION = '20261227000000_add_passkey';
 const UNREACHABLE_DB_URL = 'postgresql://invalid:invalid@127.0.0.1:1/nonexistent_test';
+
+interface ReviewedMigrationPlan {
+  pendingMigrations: string[];
+  expectedUpgradedCount: number;
+  expectedLatestMigrationName: string;
+  appliedMigrationNames: string[];
+  migrationsDir: string;
+  schemaPath: string;
+  prismaConfigPath: string | null;
+  inventoryDigest: string;
+  schemaSha256: string;
+  migrationLockSha256: string | null;
+  migrationFiles: Array<{ name: string; sha256: string; bytes: Buffer }>;
+  migrationLockBytes: Buffer | null;
+  schemaBytes: Buffer;
+}
+
+interface MaterializedMigrationSnapshot {
+  rootDir: string;
+  schemaPath: string;
+  migrationsDir: string;
+  prismaConfigPath: string;
+  inventoryDigest: string;
+  cleanup: () => void;
+}
 
 const verifyReviewedPendingMigrations = verifyReviewedPendingMigrationsRaw as unknown as (opts: {
   appliedMigrationNames: string[];
@@ -38,13 +70,48 @@ const verifyReviewedPendingMigrations = verifyReviewedPendingMigrationsRaw as un
   expectedLatestMigrationName: string;
 };
 
-const runControlledDestinationUpgrade = runControlledDestinationUpgradeRaw as unknown as (opts: {
-  targetDbUrl: string;
-  sourceDbUrl?: string;
+const captureReviewedMigrationPlan = captureReviewedMigrationPlanRaw as unknown as (opts: {
+  appliedMigrationNames: string[];
   expectedBaseMigrationCount: number;
   expectedBaseLatestMigration: string;
   migrationsDir?: string;
-}) => Promise<unknown>;
+  schemaPath?: string;
+  prismaConfigPath?: string | null;
+  errorPrefix?: string;
+}) => ReviewedMigrationPlan;
+
+const assertMigrationPlanUnchanged = assertMigrationPlanUnchangedRaw as unknown as (
+  plan: ReviewedMigrationPlan
+) => void;
+
+const materializeVerifiedMigrationSnapshot = materializeVerifiedMigrationSnapshotRaw as unknown as (
+  plan: ReviewedMigrationPlan
+) => MaterializedMigrationSnapshot;
+
+const runControlledDestinationUpgrade = runControlledDestinationUpgradeRaw as unknown as (opts: {
+  targetDbUrl: string;
+  sourceDbUrl?: string | null;
+  expectedBaseMigrationCount: number;
+  expectedBaseLatestMigration: string;
+  migrationsDir?: string;
+  allowDbNames?: string[];
+  _beforeExecuteMigrationHook?: (ctx: {
+    plan: ReviewedMigrationPlan;
+    targetDbUrl: string;
+    sourceDbUrl: string;
+  }) => Promise<void> | void;
+}) => Promise<{
+  ok: boolean;
+  originalSchemaMigrationCount: number;
+  originalLatestMigrationName: string;
+  destinationSchemaMigrationCount: number;
+  destinationLatestMigrationName: string;
+  appliedMigrations: string[];
+  destinationSchemaUpgraded: boolean;
+  validatedMigrationsDir: string;
+  executionSourceBound: boolean;
+  inventoryDigest: string;
+}>;
 
 const RESTORE_MODE_ENV_KEYS = [
   'RESTORE_MODE',
@@ -79,6 +146,29 @@ function copyMigrationsToTemp(excludeNames: string[] = []): string {
     });
   }
   return tempMigDir;
+}
+
+function copyPrismaWorkspaceToTemp(): {
+  rootDir: string;
+  prismaDir: string;
+  migrationsDir: string;
+  schemaPath: string;
+  prismaConfigPath: string;
+} {
+  const rootDir = makeTempDir('lawoffice-r303-prisma-');
+  const prismaDir = path.join(rootDir, 'prisma');
+  const migrationsDir = path.join(prismaDir, 'migrations');
+  const schemaPath = path.join(prismaDir, 'schema.prisma');
+  const prismaConfigPath = path.join(rootDir, 'prisma.config.ts');
+  fs.mkdirSync(migrationsDir, { recursive: true });
+  fs.copyFileSync(SCHEMA_PATH, schemaPath);
+  fs.copyFileSync(PRISMA_CONFIG_PATH, prismaConfigPath);
+  for (const entry of fs.readdirSync(MIGRATIONS_DIR, { withFileTypes: true })) {
+    fs.cpSync(path.join(MIGRATIONS_DIR, entry.name), path.join(migrationsDir, entry.name), {
+      recursive: true,
+    });
+  }
+  return { rootDir, prismaDir, migrationsDir, schemaPath, prismaConfigPath };
 }
 
 function readOrderedMigrations(migrationsDir: string): string[] {
@@ -492,6 +582,410 @@ describe('R2-01 unit: verifyReviewedPendingMigrations & runControlledDestination
   });
 });
 
+describe('R3-02 unit: mandatory sourceDbUrl, URL validation & credential redaction', () => {
+  const savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    for (const key of RESTORE_MODE_ENV_KEYS) {
+      savedEnv[key] = Object.hasOwn(process.env, key) ? process.env[key] : undefined;
+      delete process.env[key];
+    }
+    process.env.RESTORE_MODE = 'true';
+  });
+
+  afterEach(() => {
+    for (const key of RESTORE_MODE_ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+  });
+
+  it('rejects omitted, undefined, null, empty, and whitespace-only sourceDbUrl with MISSING_SOURCE_DB_URL before connecting', async () => {
+    const baseOpts = {
+      targetDbUrl: UNREACHABLE_DB_URL,
+      expectedBaseMigrationCount: 53,
+      expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+    };
+
+    await expect(runControlledDestinationUpgrade(baseOpts)).rejects.toThrow(/MISSING_SOURCE_DB_URL/);
+    await expect(
+      runControlledDestinationUpgrade({ ...baseOpts, sourceDbUrl: undefined })
+    ).rejects.toThrow(/MISSING_SOURCE_DB_URL/);
+    await expect(
+      runControlledDestinationUpgrade({ ...baseOpts, sourceDbUrl: null })
+    ).rejects.toThrow(/MISSING_SOURCE_DB_URL/);
+    await expect(
+      runControlledDestinationUpgrade({ ...baseOpts, sourceDbUrl: '' })
+    ).rejects.toThrow(/MISSING_SOURCE_DB_URL/);
+    await expect(
+      runControlledDestinationUpgrade({ ...baseOpts, sourceDbUrl: '   \t  ' })
+    ).rejects.toThrow(/MISSING_SOURCE_DB_URL/);
+  });
+
+  it('rejects malformed sourceDbUrl and targetDbUrl with secret redaction', async () => {
+    const secretPw = 'TopSecretSynthPass_R302_9f8e7d6c';
+    const malformedCases = [
+      { label: 'raw spaces', url: `postgresql://user:${secretPw}@127.0.0.1:5432/db name_test` },
+      { label: 'control char', url: `postgresql://user:${secretPw}@127.0.0.1:5432/db\nname_test` },
+      { label: 'malformed percent-encoding', url: `postgresql://user:${secretPw}@127.0.0.1:5432/db%ZZ_test` },
+      { label: 'bad protocol', url: `mysql://user:${secretPw}@127.0.0.1:3306/db_test` },
+      {
+        label: 'percent-encoded non-IPv6 host',
+        url: `postgresql://user:${secretPw}@local%68ost:5432/db_test`,
+      },
+      { label: 'query override host', url: `postgresql://user:${secretPw}@127.0.0.1:5432/db_test?host=other` },
+      { label: 'query override HOST', url: `postgresql://user:${secretPw}@127.0.0.1:5432/db_test?HOST=other` },
+      { label: 'query override port', url: `postgresql://user:${secretPw}@127.0.0.1:5432/db_test?port=5433` },
+      {
+        label: 'query override hostaddr',
+        url: `postgresql://user:${secretPw}@127.0.0.1:5432/db_test?hostaddr=127.0.0.1`,
+      },
+      { label: 'port 0', url: `postgresql://user:${secretPw}@127.0.0.1:0/db_test` },
+      { label: 'port 65536', url: `postgresql://user:${secretPw}@127.0.0.1:65536/db_test` },
+      { label: 'port abc', url: `postgresql://user:${secretPw}@127.0.0.1:abc/db_test` },
+      { label: 'missing db name slash', url: `postgresql://user:${secretPw}@127.0.0.1:5432/` },
+      { label: 'missing db name bare', url: `postgresql://user:${secretPw}@127.0.0.1:5432` },
+    ];
+
+    const validOther = 'postgresql://other:other@127.0.0.1:2/other_test';
+    for (const tc of malformedCases) {
+      let srcErr: unknown = null;
+      try {
+        await runControlledDestinationUpgrade({
+          targetDbUrl: validOther,
+          sourceDbUrl: tc.url,
+          expectedBaseMigrationCount: 53,
+          expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+        });
+      } catch (err) {
+        srcErr = err;
+      }
+      const srcMsg = srcErr instanceof Error ? srcErr.message : String(srcErr);
+      expect(srcMsg, `sourceDbUrl case "${tc.label}" must fail with INVALID_SOURCE_DB_URL`).toMatch(
+        /INVALID_SOURCE_DB_URL/
+      );
+      expect(srcMsg, `sourceDbUrl case "${tc.label}" must redact secret password`).not.toContain(secretPw);
+
+      let dstErr: unknown = null;
+      try {
+        await runControlledDestinationUpgrade({
+          targetDbUrl: tc.url,
+          sourceDbUrl: validOther,
+          expectedBaseMigrationCount: 53,
+          expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+        });
+      } catch (err) {
+        dstErr = err;
+      }
+      const dstMsg = dstErr instanceof Error ? dstErr.message : String(dstErr);
+      expect(dstMsg, `targetDbUrl case "${tc.label}" must fail with INVALID_TARGET_DB_URL`).toMatch(
+        /INVALID_TARGET_DB_URL/
+      );
+      expect(dstMsg, `targetDbUrl case "${tc.label}" must redact secret password`).not.toContain(secretPw);
+    }
+  });
+
+  it('rejects loopback aliases, default/explicit port, scheme aliases, and different credentials targeting same DB', async () => {
+    const aliasPairs: Array<[string, string, string]> = [
+      [
+        'identical URLs',
+        'postgresql://userA:passA@127.0.0.1:5432/same_test',
+        'postgresql://userA:passA@127.0.0.1:5432/same_test',
+      ],
+      [
+        'localhost vs 127.0.0.1',
+        'postgresql://userA:passA@localhost:5432/same_test',
+        'postgresql://userA:passA@127.0.0.1:5432/same_test',
+      ],
+      [
+        '127.0.0.1 vs [::1]',
+        'postgresql://userA:passA@127.0.0.1:5432/same_test',
+        'postgresql://userA:passA@[::1]:5432/same_test',
+      ],
+      [
+        'default vs explicit port 5432',
+        'postgresql://userA:passA@127.0.0.1:5432/same_test',
+        'postgresql://userA:passA@127.0.0.1/same_test',
+      ],
+      [
+        'postgres:// vs postgresql://',
+        'postgres://userA:passA@127.0.0.1:5432/same_test',
+        'postgresql://userA:passA@127.0.0.1:5432/same_test',
+      ],
+      [
+        'different credentials same target DB',
+        'postgresql://userA:passA@127.0.0.1:5432/same_test',
+        'postgresql://userB:passB@127.0.0.1:5432/same_test',
+      ],
+    ];
+
+    for (const [label, targetDbUrl, sourceDbUrl] of aliasPairs) {
+      await expect(
+        runControlledDestinationUpgrade({
+          targetDbUrl,
+          sourceDbUrl,
+          expectedBaseMigrationCount: 53,
+          expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+        }),
+        label
+      ).rejects.toThrow(/UNSAFE_RESTORE_DESTINATION/);
+    }
+  });
+
+  it.each(['lawoffice_prod', 'lawoffice_dev', 'postgres'])(
+    'rejects protected destination DB name %s with UNSAFE_RESTORE_DESTINATION',
+    async (dbName) => {
+      await expect(
+        runControlledDestinationUpgrade({
+          targetDbUrl: `postgresql://invalid:invalid@127.0.0.1:1/${dbName}`,
+          sourceDbUrl: 'postgresql://invalid:invalid@127.0.0.1:2/other_source_test',
+          expectedBaseMigrationCount: 53,
+          expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+        })
+      ).rejects.toThrow(/UNSAFE_RESTORE_DESTINATION/);
+    }
+  );
+});
+
+describe('R3-03 unit: migrationsDir override rejection, drift detection & snapshot binding', () => {
+  const savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    for (const key of RESTORE_MODE_ENV_KEYS) {
+      savedEnv[key] = Object.hasOwn(process.env, key) ? process.env[key] : undefined;
+      delete process.env[key];
+    }
+    process.env.RESTORE_MODE = 'true';
+  });
+
+  afterEach(() => {
+    for (const key of RESTORE_MODE_ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+  });
+
+  it('rejects caller-supplied migrationsDir override on runControlledDestinationUpgrade before connecting', async () => {
+    const tempMigDir = copyMigrationsToTemp();
+    for (const overrideDir of [MIGRATIONS_DIR, tempMigDir]) {
+      await expect(
+        runControlledDestinationUpgrade({
+          targetDbUrl: UNREACHABLE_DB_URL,
+          sourceDbUrl: 'postgresql://invalid:invalid@127.0.0.1:2/other_test',
+          expectedBaseMigrationCount: 53,
+          expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+          migrationsDir: overrideDir,
+        })
+      ).rejects.toThrow(/UNSUPPORTED_MIGRATION_SOURCE_OVERRIDE/);
+    }
+  });
+
+  it('detects every form of post-planning drift via captureReviewedMigrationPlan + assertMigrationPlanUnchanged', () => {
+    const base53 = readOrderedMigrations(MIGRATIONS_DIR).slice(0, 53);
+    const copy = copyPrismaWorkspaceToTemp();
+
+    const plan = captureReviewedMigrationPlan({
+      appliedMigrationNames: base53,
+      expectedBaseMigrationCount: 53,
+      expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+      migrationsDir: copy.migrationsDir,
+      schemaPath: copy.schemaPath,
+      prismaConfigPath: copy.prismaConfigPath,
+    });
+    expect(plan.inventoryDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(() => assertMigrationPlanUnchanged(plan)).not.toThrow();
+
+    // 1. Post-planning SQL edit
+    const sqlEditCopy = copyPrismaWorkspaceToTemp();
+    const sqlEditPlan = captureReviewedMigrationPlan({
+      appliedMigrationNames: base53,
+      expectedBaseMigrationCount: 53,
+      expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+      migrationsDir: sqlEditCopy.migrationsDir,
+      schemaPath: sqlEditCopy.schemaPath,
+      prismaConfigPath: sqlEditCopy.prismaConfigPath,
+    });
+    fs.appendFileSync(path.join(sqlEditCopy.migrationsDir, PASSKEY_MIGRATION, 'migration.sql'), '\n-- drift\n');
+    expect(() => assertMigrationPlanUnchanged(sqlEditPlan)).toThrow(/MIGRATION_PLAN_DRIFT_DETECTED/);
+
+    // 2. Added unreviewed migration dir
+    const addCopy = copyPrismaWorkspaceToTemp();
+    const addPlan = captureReviewedMigrationPlan({
+      appliedMigrationNames: base53,
+      expectedBaseMigrationCount: 53,
+      expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+      migrationsDir: addCopy.migrationsDir,
+      schemaPath: addCopy.schemaPath,
+      prismaConfigPath: addCopy.prismaConfigPath,
+    });
+    const addedMig = path.join(addCopy.migrationsDir, '20990101000000_added');
+    fs.mkdirSync(addedMig, { recursive: true });
+    fs.writeFileSync(path.join(addedMig, 'migration.sql'), 'SELECT 1;\n', 'utf8');
+    expect(() => assertMigrationPlanUnchanged(addPlan)).toThrow(/MIGRATION_PLAN_DRIFT_DETECTED/);
+
+    // 3. Removed migration dir
+    const remCopy = copyPrismaWorkspaceToTemp();
+    const remPlan = captureReviewedMigrationPlan({
+      appliedMigrationNames: base53,
+      expectedBaseMigrationCount: 53,
+      expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+      migrationsDir: remCopy.migrationsDir,
+      schemaPath: remCopy.schemaPath,
+      prismaConfigPath: remCopy.prismaConfigPath,
+    });
+    fs.rmSync(path.join(remCopy.migrationsDir, PASSKEY_MIGRATION), { recursive: true, force: true });
+    expect(() => assertMigrationPlanUnchanged(remPlan)).toThrow(/MIGRATION_PLAN_DRIFT_DETECTED/);
+
+    // 4. Empty directory missing migration.sql
+    const emptyDirCopy = copyPrismaWorkspaceToTemp();
+    const emptyDirPlan = captureReviewedMigrationPlan({
+      appliedMigrationNames: base53,
+      expectedBaseMigrationCount: 53,
+      expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+      migrationsDir: emptyDirCopy.migrationsDir,
+      schemaPath: emptyDirCopy.schemaPath,
+      prismaConfigPath: emptyDirCopy.prismaConfigPath,
+    });
+    fs.mkdirSync(path.join(emptyDirCopy.migrationsDir, '20990202000000_empty'), { recursive: true });
+    expect(() => assertMigrationPlanUnchanged(emptyDirPlan)).toThrow(/MIGRATION_PLAN_DRIFT_DETECTED/);
+
+    // 5. Modified schema.prisma
+    const schemaCopy = copyPrismaWorkspaceToTemp();
+    const schemaPlan = captureReviewedMigrationPlan({
+      appliedMigrationNames: base53,
+      expectedBaseMigrationCount: 53,
+      expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+      migrationsDir: schemaCopy.migrationsDir,
+      schemaPath: schemaCopy.schemaPath,
+      prismaConfigPath: schemaCopy.prismaConfigPath,
+    });
+    fs.appendFileSync(schemaCopy.schemaPath, '\n// schema drift\n', 'utf8');
+    expect(() => assertMigrationPlanUnchanged(schemaPlan)).toThrow(/MIGRATION_PLAN_DRIFT_DETECTED/);
+
+    // 6. Modified migration_lock.toml
+    const lockCopy = copyPrismaWorkspaceToTemp();
+    const lockPath = path.join(lockCopy.migrationsDir, 'migration_lock.toml');
+    expect(fs.existsSync(lockPath)).toBe(true);
+    const lockPlan = captureReviewedMigrationPlan({
+      appliedMigrationNames: base53,
+      expectedBaseMigrationCount: 53,
+      expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+      migrationsDir: lockCopy.migrationsDir,
+      schemaPath: lockCopy.schemaPath,
+      prismaConfigPath: lockCopy.prismaConfigPath,
+    });
+    fs.appendFileSync(lockPath, '\n# lock drift\n', 'utf8');
+    expect(() => assertMigrationPlanUnchanged(lockPlan)).toThrow(/MIGRATION_PLAN_DRIFT_DETECTED/);
+
+    // 7. Unexpected stray file in migrations root
+    const strayCopy = copyPrismaWorkspaceToTemp();
+    const strayPlan = captureReviewedMigrationPlan({
+      appliedMigrationNames: base53,
+      expectedBaseMigrationCount: 53,
+      expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+      migrationsDir: strayCopy.migrationsDir,
+      schemaPath: strayCopy.schemaPath,
+      prismaConfigPath: strayCopy.prismaConfigPath,
+    });
+    fs.writeFileSync(path.join(strayCopy.migrationsDir, 'stray.txt'), 'unexpected', 'utf8');
+    expect(() => assertMigrationPlanUnchanged(strayPlan)).toThrow(/MIGRATION_PLAN_DRIFT_DETECTED/);
+  });
+
+  it('detects symlink replacement after planning via assertMigrationPlanUnchanged', (ctx) => {
+    const base53 = readOrderedMigrations(MIGRATIONS_DIR).slice(0, 53);
+    const symCopy = copyPrismaWorkspaceToTemp();
+    const symPlan = captureReviewedMigrationPlan({
+      appliedMigrationNames: base53,
+      expectedBaseMigrationCount: 53,
+      expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+      migrationsDir: symCopy.migrationsDir,
+      schemaPath: symCopy.schemaPath,
+      prismaConfigPath: symCopy.prismaConfigPath,
+    });
+    const extDir = makeTempDir('lawoffice-r303-symlink-ext-');
+    const extSql = path.join(extDir, 'migration.sql');
+    const targetSql = path.join(symCopy.migrationsDir, PASSKEY_MIGRATION, 'migration.sql');
+    fs.copyFileSync(targetSql, extSql);
+    fs.rmSync(targetSql);
+    try {
+      fs.symlinkSync(extSql, targetSql, 'file');
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+        ctx.skip();
+        return;
+      }
+      throw err;
+    }
+    expect(() => assertMigrationPlanUnchanged(symPlan)).toThrow(/MIGRATION_PLAN_DRIFT_DETECTED/);
+  });
+
+  it('materializeVerifiedMigrationSnapshot isolates all 54 migrations and binds prisma.config.mjs inside snapshot.rootDir', async () => {
+    const repoMigrations = readOrderedMigrations(MIGRATIONS_DIR);
+    expect(repoMigrations).toHaveLength(54);
+    const base53 = repoMigrations.slice(0, 53);
+
+    const plan = captureReviewedMigrationPlan({
+      appliedMigrationNames: base53,
+      expectedBaseMigrationCount: 53,
+      expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+      migrationsDir: MIGRATIONS_DIR,
+      schemaPath: SCHEMA_PATH,
+      prismaConfigPath: PRISMA_CONFIG_PATH,
+    });
+
+    const snapshot = materializeVerifiedMigrationSnapshot(plan);
+    const prevDatabaseUrl = process.env.DATABASE_URL;
+    try {
+      expect(path.basename(snapshot.rootDir)).toMatch(/^lawoffice-mig-exec-/);
+      expect(fs.existsSync(snapshot.schemaPath)).toBe(true);
+      expect(fs.existsSync(path.join(snapshot.migrationsDir, 'migration_lock.toml'))).toBe(true);
+      const snapMigrations = readOrderedMigrations(snapshot.migrationsDir);
+      expect(snapMigrations).toEqual(repoMigrations);
+
+      const sentinelDbUrl = 'postgresql://snap:snap@127.0.0.1:54399/snapshot_sentinel_test';
+      process.env.DATABASE_URL = sentinelDbUrl;
+      const cfgMod = (await import(pathToFileURL(snapshot.prismaConfigPath).href)) as {
+        default: {
+          schema?: string;
+          migrations?: { path?: string };
+          datasource?: { url?: string };
+        };
+      };
+      const cfg = cfgMod.default;
+      const normSnapRoot = path.resolve(snapshot.rootDir);
+      const normRepoRoot = path.resolve(REPO_ROOT);
+      expect(cfg.schema).toBe(snapshot.schemaPath);
+      expect(cfg.migrations?.path).toBe(snapshot.migrationsDir);
+      expect(path.resolve(cfg.schema ?? '').startsWith(normSnapRoot + path.sep)).toBe(true);
+      expect(path.resolve(cfg.migrations?.path ?? '').startsWith(normSnapRoot + path.sep)).toBe(true);
+      expect(path.resolve(cfg.schema ?? '').startsWith(normRepoRoot + path.sep)).toBe(false);
+      expect(path.resolve(cfg.migrations?.path ?? '').startsWith(normRepoRoot + path.sep)).toBe(false);
+      expect(cfg.datasource?.url).toBe(sentinelDbUrl);
+    } finally {
+      if (prevDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = prevDatabaseUrl;
+      snapshot.cleanup();
+    }
+    expect(fs.existsSync(snapshot.rootDir)).toBe(false);
+  });
+
+  it('verifyReviewedPendingMigrations rejects a migration directory missing migration.sql', () => {
+    const base53 = readOrderedMigrations(MIGRATIONS_DIR).slice(0, 53);
+    const tempMigDir = copyMigrationsToTemp();
+    fs.mkdirSync(path.join(tempMigDir, '20990303000000_no_sql'), { recursive: true });
+
+    expect(() =>
+      verifyReviewedPendingMigrations({
+        appliedMigrationNames: base53,
+        expectedBaseMigrationCount: 53,
+        expectedBaseLatestMigration: PREV_RELEASE_6C7730E_LATEST_MIGRATION,
+        migrationsDir: tempMigDir,
+      })
+    ).toThrow(/missing migration\.sql/);
+  });
+});
+
 describe('R2-01 unit: portability, cleanup & CI discovery audit', () => {
   it('ensures producer helper and integration test avoid Windows-only commands, personal paths, and leak-free cleanup', () => {
     const producerPath = path.join(REPO_ROOT, 'tests', 'helpers', 'prev-release-6c7730e-producer.ts');
@@ -518,7 +1012,9 @@ describe('R2-01 unit: portability, cleanup & CI discovery audit', () => {
 
     const integrationSrc = fs.readFileSync(integrationPath, 'utf8');
     expect(integrationSrc).toContain('afterAll(');
-    expect(integrationSrc).toContain('producer?.cleanup()');
+    expect(integrationSrc).toContain('histApp?.cleanup()');
+    expect(integrationSrc).toContain('histServer.stop()');
+    expect(integrationSrc).toContain('currentServer.stop()');
     expect(integrationSrc).toContain('fs.rmSync(workRoot, { recursive: true, force: true })');
   });
 

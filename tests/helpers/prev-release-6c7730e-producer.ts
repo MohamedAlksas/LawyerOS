@@ -1,9 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 export const PREV_RELEASE_6C7730E_COMMIT = '6c7730efc91d7426cde98342d5bc3320be066b2e';
+export const PREV_RELEASE_6C7730E_TREE_HASH = '5c92b12eb840801bbc3ba0e62e24790cf9c49aae';
+export const PREV_RELEASE_6C7730E_APP_RELEASE_VERSION = 'rel-0.1.0-6c7730efc91d';
 export const PREV_RELEASE_6C7730E_MIGRATION_COUNT = 53;
 export const PREV_RELEASE_6C7730E_LATEST_MIGRATION = '20261222000000_t19_restore_stage_metrics';
 export const EXCLUDED_POST_6C7730E_MIGRATIONS: readonly string[] = Object.freeze([
@@ -15,6 +19,18 @@ export const PREV_RELEASE_6C7730E_PINS = Object.freeze({
   'ops/scripts/backup-lib.mjs': '1a82be0e494f0a2a64003e20458f92b2c47bc6db',
   'prisma/migrations': 'b7611453d74b471c84013f663b07573f072fb390',
   'prisma/schema.prisma': 'cf202b02f0e953d92ec95e497c2c7bffdcb4ad2b',
+});
+
+export const PREV_RELEASE_6C7730E_APP_PINS = Object.freeze({
+  'prisma/migrations': 'b7611453d74b471c84013f663b07573f072fb390',
+  'prisma/schema.prisma': 'cf202b02f0e953d92ec95e497c2c7bffdcb4ad2b',
+  'ops/scripts/run-backup.mjs': '876eda60d85d5e769bd5348a8a270dc533a34360',
+  'ops/scripts/backup-lib.mjs': '1a82be0e494f0a2a64003e20458f92b2c47bc6db',
+  'ops/scripts/write-build-release-identity.mjs': 'd23640de10400d993739cc16eff9a34cdece83e6',
+  'src/lib/release-identity.ts': '9ea0efd70df1218c6681949bf78434a04c9fda33',
+  'src/app/api/operations/status/route.ts': 'ae7d089ca9a113aee0824821fe66cc0518bae7f5',
+  'package.json': 'd306fda04dc702ef1d87ad8ea036d8d5627c0013',
+  'package-lock.json': 'c00039643243a142385f182937ba6a2671ba35f0',
 });
 
 export interface PrevRelease6c7730eFixtureProvenance {
@@ -360,4 +376,417 @@ export function materializePrevRelease6c7730eProducer(opts?: {
       fs.rmSync(rootDir, { recursive: true, force: true });
     },
   };
+}
+
+export interface PrevReleaseBuildIdentity {
+  schemaVersion: number;
+  appReleaseVersion: string;
+  gitRevision: string;
+  nextBuildId: string;
+  buildArtifactSha256: string;
+  hashedFiles: string[];
+  builtAtUtc: string | null;
+}
+
+export interface MaterializedPrevReleaseApp {
+  rootDir: string;
+  runBackupPath: string;
+  backupLibPath: string;
+  prismaConfigPath: string;
+  schemaPath: string;
+  migrationsDir: string;
+  releaseIdentity: PrevReleaseBuildIdentity;
+  sourceTreeHash: string;
+  candidateTreeHash: string;
+  verifiedAppPins: Record<string, string>;
+  cleanup: () => void;
+}
+
+const GIT_OS_ALLOWLISTED_ENV_KEYS: readonly string[] = [
+  'PATH',
+  'HOME',
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'SystemRoot',
+  'WINDIR',
+  'ComSpec',
+  'PATHEXT',
+  'LANG',
+  'LC_ALL',
+];
+
+const NPM_ALLOWLISTED_ENV_KEYS: readonly string[] = [
+  ...GIT_OS_ALLOWLISTED_ENV_KEYS,
+  'npm_config_cache',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'NODE_EXTRA_CA_CERTS',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'CI',
+];
+
+function pickAllowlistedEnv(keys: readonly string[]): Record<string, string> {
+  const env: Record<string, string> = {};
+  const seenLower = new Set<string>();
+  for (const key of keys) {
+    const val = process.env[key];
+    if (typeof val === 'string' && val.length > 0) {
+      const lower = key.toLowerCase();
+      if (process.platform === 'win32' && seenLower.has(lower)) {
+        continue;
+      }
+      seenLower.add(lower);
+      env[key] = val;
+    }
+  }
+  return env;
+}
+
+function buildAllowlistedBuildEnv(): NodeJS.ProcessEnv {
+  return pickAllowlistedEnv(NPM_ALLOWLISTED_ENV_KEYS) as NodeJS.ProcessEnv;
+}
+
+function locatePortableNpmCli(): string {
+  const nodeDir = path.dirname(process.execPath);
+  const candidates = [
+    path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    path.resolve(nodeDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    path.resolve(nodeDir, '..', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error(
+    `PREV_RELEASE_NPM_CLI_NOT_FOUND: unable to locate npm-cli.js next to Node binary (checked ${candidates.join(', ')})`
+  );
+}
+
+function ensurePrevReleaseCommitAvailable(repoRoot: string, allowGitFetch: boolean): void {
+  if (hasPrevReleaseCommitInGit(repoRoot)) {
+    return;
+  }
+  if (!allowGitFetch) {
+    throw new Error(
+      `PREV_RELEASE_COMMIT_MISSING: commit ${PREV_RELEASE_6C7730E_COMMIT} is absent and allowGitFetch is false`
+    );
+  }
+  execFileSync(
+    'git',
+    ['fetch', '--no-tags', '--depth=1', 'origin', PREV_RELEASE_6C7730E_COMMIT],
+    {
+      cwd: repoRoot,
+      stdio: 'pipe',
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 120_000,
+    }
+  );
+  if (!hasPrevReleaseCommitInGit(repoRoot)) {
+    throw new Error(
+      `PREV_RELEASE_COMMIT_FETCH_FAILED: commit ${PREV_RELEASE_6C7730E_COMMIT} still absent after fetch`
+    );
+  }
+}
+
+function verifyPrevReleaseGitObjects(repoRoot: string): Record<string, string> {
+  const resolvedCommit = execFileSync(
+    'git',
+    ['rev-parse', '--verify', `${PREV_RELEASE_6C7730E_COMMIT}^{commit}`],
+    {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      windowsHide: true,
+    }
+  ).trim();
+  if (resolvedCommit !== PREV_RELEASE_6C7730E_COMMIT) {
+    throw new Error(
+      `PREV_RELEASE_COMMIT_MISMATCH: expected ${PREV_RELEASE_6C7730E_COMMIT}, got ${resolvedCommit}`
+    );
+  }
+
+  const resolvedTree = execFileSync(
+    'git',
+    ['rev-parse', `${PREV_RELEASE_6C7730E_COMMIT}^{tree}`],
+    {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      windowsHide: true,
+    }
+  ).trim();
+  if (resolvedTree !== PREV_RELEASE_6C7730E_TREE_HASH) {
+    throw new Error(
+      `PREV_RELEASE_TREE_MISMATCH: expected ${PREV_RELEASE_6C7730E_TREE_HASH}, got ${resolvedTree}`
+    );
+  }
+
+  const verified: Record<string, string> = {};
+  for (const [relPath, expectedId] of Object.entries(PREV_RELEASE_6C7730E_APP_PINS)) {
+    const gitId = execFileSync('git', ['rev-parse', `${PREV_RELEASE_6C7730E_COMMIT}:${relPath}`], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      windowsHide: true,
+    }).trim();
+    if (gitId !== expectedId) {
+      throw new Error(
+        `PREV_RELEASE_APP_GIT_OBJECT_MISMATCH: ${relPath} expected ${expectedId}, git returned ${gitId}`
+      );
+    }
+    verified[relPath] = gitId;
+  }
+
+  return verified;
+}
+
+function checkoutCommitToIsolatedDir(repoRoot: string, commitSha: string, targetDir: string): void {
+  const tempIndexDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lawoffice-r301-index-'));
+  const tempIndexPath = path.join(tempIndexDir, 'index');
+  const gitEnv: NodeJS.ProcessEnv = {
+    ...pickAllowlistedEnv(GIT_OS_ALLOWLISTED_ENV_KEYS),
+    GIT_INDEX_FILE: tempIndexPath,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0',
+  } as unknown as NodeJS.ProcessEnv;
+  const prefixPosix = `${path.resolve(targetDir).replace(/\\/g, '/').replace(/\/+$/, '')}/`;
+
+  try {
+    execFileSync('git', ['read-tree', commitSha], {
+      cwd: repoRoot,
+      env: gitEnv,
+      stdio: 'pipe',
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 60_000,
+    });
+    execFileSync(
+      'git',
+      ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', 'checkout-index', '-a', `--prefix=${prefixPosix}`],
+      {
+        cwd: repoRoot,
+        env: gitEnv,
+        stdio: 'pipe',
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 120_000,
+      }
+    );
+  } finally {
+    fs.rmSync(tempIndexDir, { recursive: true, force: true });
+  }
+}
+
+export async function materializeAndBuildPrevRelease6c7730eApp(opts?: {
+  repoRoot?: string;
+  allowGitFetch?: boolean;
+  targetParentDir?: string;
+}): Promise<MaterializedPrevReleaseApp> {
+  const repoRoot = path.resolve(opts?.repoRoot ?? process.cwd());
+  const allowGitFetch = opts?.allowGitFetch !== false;
+
+  ensurePrevReleaseCommitAvailable(repoRoot, allowGitFetch);
+  const verifiedAppPins = verifyPrevReleaseGitObjects(repoRoot);
+
+  const baseParent = path.resolve(opts?.targetParentDir ?? os.tmpdir());
+  fs.mkdirSync(baseParent, { recursive: true });
+  const rootDir = fs.mkdtempSync(path.join(baseParent, 'lawoffice-r301-6c7730e-app-'));
+
+  const runBackupPath = path.join(rootDir, 'ops', 'scripts', 'run-backup.mjs');
+  const backupLibPath = path.join(rootDir, 'ops', 'scripts', 'backup-lib.mjs');
+  const prismaConfigPath = path.join(rootDir, 'prisma.config.ts');
+  const schemaPath = path.join(rootDir, 'prisma', 'schema.prisma');
+  const migrationsDir = path.join(rootDir, 'prisma', 'migrations');
+  const writeIdentityScriptPath = path.join(
+    rootDir,
+    'ops',
+    'scripts',
+    'write-build-release-identity.mjs'
+  );
+
+  try {
+    checkoutCommitToIsolatedDir(repoRoot, PREV_RELEASE_6C7730E_COMMIT, rootDir);
+
+    // Verify extracted files on disk BEFORE installing dependencies or building.
+    const migrationNames = fs
+      .readdirSync(migrationsDir, { withFileTypes: true })
+      .filter(
+        (entry) =>
+          entry.isDirectory() &&
+          fs.existsSync(path.join(migrationsDir, entry.name, 'migration.sql'))
+      )
+      .map((entry) => entry.name)
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+    if (migrationNames.length !== PREV_RELEASE_6C7730E_MIGRATION_COUNT) {
+      throw new Error(
+        `PREV_RELEASE_APP_MIGRATION_COUNT_MISMATCH: expected ${PREV_RELEASE_6C7730E_MIGRATION_COUNT}, got ${migrationNames.length}`
+      );
+    }
+    const latestMigration = migrationNames[migrationNames.length - 1];
+    if (latestMigration !== PREV_RELEASE_6C7730E_LATEST_MIGRATION) {
+      throw new Error(
+        `PREV_RELEASE_APP_LATEST_MIGRATION_MISMATCH: expected ${PREV_RELEASE_6C7730E_LATEST_MIGRATION}, got ${latestMigration}`
+      );
+    }
+    for (const excludedMig of EXCLUDED_POST_6C7730E_MIGRATIONS) {
+      if (migrationNames.includes(excludedMig) || fs.existsSync(path.join(migrationsDir, excludedMig))) {
+        throw new Error(`PREV_RELEASE_APP_EXCLUDED_MIGRATION_PRESENT: ${excludedMig}`);
+      }
+    }
+
+    const actualMigrationsTree = computeGitTreeSha1(migrationsDir);
+    if (actualMigrationsTree !== PREV_RELEASE_6C7730E_APP_PINS['prisma/migrations']) {
+      throw new Error(
+        `PREV_RELEASE_APP_MIGRATIONS_TREE_MISMATCH: expected ${PREV_RELEASE_6C7730E_APP_PINS['prisma/migrations']}, got ${actualMigrationsTree}`
+      );
+    }
+
+    const pkgPath = path.join(rootDir, 'package.json');
+    const pkgJson = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    if (
+      (pkgJson.dependencies && Object.hasOwn(pkgJson.dependencies, '@better-auth/passkey')) ||
+      (pkgJson.devDependencies && Object.hasOwn(pkgJson.devDependencies, '@better-auth/passkey'))
+    ) {
+      throw new Error('PREV_RELEASE_APP_UNEXPECTED_PASSKEY_DEP: package.json must not depend on @better-auth/passkey');
+    }
+
+    const schemaText = fs.readFileSync(schemaPath, 'utf8');
+    if (/\bmodel\s+Passkey\b/.test(schemaText)) {
+      throw new Error('PREV_RELEASE_APP_UNEXPECTED_PASSKEY_MODEL: prisma/schema.prisma must not define model Passkey');
+    }
+
+    for (const [relPath, expectedId] of Object.entries(PREV_RELEASE_6C7730E_APP_PINS)) {
+      if (relPath === 'prisma/migrations') continue;
+      const fullPath = path.join(rootDir, relPath);
+      const stat = fs.lstatSync(fullPath);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        throw new Error(`PREV_RELEASE_APP_INVALID_FILE: ${relPath}`);
+      }
+      const actualBlob = computeGitBlobSha1(fs.readFileSync(fullPath));
+      if (actualBlob !== expectedId) {
+        throw new Error(
+          `PREV_RELEASE_APP_BLOB_MISMATCH: ${relPath} expected ${expectedId}, got ${actualBlob}`
+        );
+      }
+    }
+
+    const releaseBaselineMod = (await import(
+      pathToFileURL(path.join(repoRoot, 'ops', 'scripts', 'release-baseline.mjs')).href
+    )) as { computeDirectoryBuildHash: (dirPath: string) => string };
+
+    const sourceTreeHash = releaseBaselineMod.computeDirectoryBuildHash(rootDir);
+    const candidateTreeHash = releaseBaselineMod.computeDirectoryBuildHash(repoRoot);
+    if (sourceTreeHash === candidateTreeHash) {
+      throw new Error(
+        `PREV_RELEASE_APP_IDENTICAL_TREE_HASH: historical sourceTreeHash matches candidateTreeHash (${sourceTreeHash})`
+      );
+    }
+
+    // Install historical dependencies strictly from 6c7730e's package-lock.json.
+    const npmCliPath = locatePortableNpmCli();
+    const baseBuildEnv = buildAllowlistedBuildEnv();
+    execFileSync(
+      process.execPath,
+      [npmCliPath, 'ci', '--prefer-offline', '--no-audit', '--no-fund'],
+      {
+        cwd: rootDir,
+        env: baseBuildEnv,
+        stdio: 'pipe',
+        encoding: 'utf8',
+        maxBuffer: 20 * 1024 * 1024,
+        windowsHide: true,
+        timeout: 240_000,
+      }
+    );
+
+    // Run genuine historical Next.js production build.
+    const nextBinPath = path.join(rootDir, 'node_modules', 'next', 'dist', 'bin', 'next');
+    if (!fs.existsSync(nextBinPath)) {
+      throw new Error(`PREV_RELEASE_APP_NEXT_BIN_MISSING: ${nextBinPath}`);
+    }
+    execFileSync(process.execPath, [nextBinPath, 'build'], {
+      cwd: rootDir,
+      env: {
+        ...baseBuildEnv,
+        NODE_ENV: 'production',
+        NEXT_TELEMETRY_DISABLED: '1',
+        NEXT_PHASE: 'phase-production-build',
+      },
+      stdio: 'pipe',
+      encoding: 'utf8',
+      maxBuffer: 20 * 1024 * 1024,
+      windowsHide: true,
+      timeout: 300_000,
+    });
+
+    // Generate genuine historical release identity using 6c7730e's own script.
+    execFileSync(
+      process.execPath,
+      [writeIdentityScriptPath, '--app-dir', rootDir, '--git-revision', PREV_RELEASE_6C7730E_COMMIT],
+      {
+        cwd: rootDir,
+        env: {
+          ...baseBuildEnv,
+          NODE_ENV: 'production',
+        },
+        stdio: 'pipe',
+        encoding: 'utf8',
+        maxBuffer: 5 * 1024 * 1024,
+        windowsHide: true,
+        timeout: 30_000,
+      }
+    );
+
+    const backupLibMod = (await import(pathToFileURL(backupLibPath).href)) as {
+      readBuildReleaseIdentity: (appDir: string) => PrevReleaseBuildIdentity;
+    };
+    const releaseIdentity = backupLibMod.readBuildReleaseIdentity(rootDir);
+
+    if (releaseIdentity.gitRevision !== PREV_RELEASE_6C7730E_COMMIT) {
+      throw new Error(
+        `PREV_RELEASE_APP_GIT_REVISION_MISMATCH: expected ${PREV_RELEASE_6C7730E_COMMIT}, got ${releaseIdentity.gitRevision}`
+      );
+    }
+    if (releaseIdentity.appReleaseVersion !== PREV_RELEASE_6C7730E_APP_RELEASE_VERSION) {
+      throw new Error(
+        `PREV_RELEASE_APP_VERSION_MISMATCH: expected ${PREV_RELEASE_6C7730E_APP_RELEASE_VERSION}, got ${releaseIdentity.appReleaseVersion}`
+      );
+    }
+    if (typeof releaseIdentity.nextBuildId !== 'string' || !releaseIdentity.nextBuildId.trim()) {
+      throw new Error('PREV_RELEASE_APP_BUILD_ID_EMPTY');
+    }
+    if (!/^[0-9a-f]{64}$/.test(releaseIdentity.buildArtifactSha256)) {
+      throw new Error(
+        `PREV_RELEASE_APP_ARTIFACT_SHA256_INVALID: ${releaseIdentity.buildArtifactSha256}`
+      );
+    }
+
+    return {
+      rootDir,
+      runBackupPath,
+      backupLibPath,
+      prismaConfigPath,
+      schemaPath,
+      migrationsDir,
+      releaseIdentity,
+      sourceTreeHash,
+      candidateTreeHash,
+      verifiedAppPins,
+      cleanup: () => {
+        fs.rmSync(rootDir, { recursive: true, force: true });
+      },
+    };
+  } catch (err) {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+    throw err;
+  }
 }
