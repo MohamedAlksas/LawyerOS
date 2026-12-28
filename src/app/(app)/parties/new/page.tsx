@@ -6,7 +6,7 @@ import { AuthenticationError, AuthorizationError } from '@/modules/identity/type
 import { PartyForm } from '@/components/parties/party-form';
 
 export const metadata = {
-  title: 'إضافة طرف جديد — LawOffice OS',
+  title: 'إضافة طرف جديد',
 };
 
 export default async function NewPartyPage() {

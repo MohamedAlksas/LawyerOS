@@ -1,5 +1,5 @@
 ﻿// LawOffice OS Service Worker — Strict Public Assets Only Allowlist (T04)
-const CACHE_NAME = "lawoffice-public-v2";
+const CACHE_NAME = "lawoffice-public-v3";
 
 const STATIC_ALLOWLIST = [
   "/offline.html",
@@ -8,6 +8,10 @@ const STATIC_ALLOWLIST = [
   "/icons/icon-192.png",
   "/icons/icon-512.png",
   "/icons/icon-maskable.png",
+  "/icons/apple-touch-icon.png",
+  "/icons/favicon-32.png",
+  "/icons/favicon-16.png",
+  "/icons/favicon.ico",
   "/fonts/noto-sans-arabic-400.woff2",
   "/fonts/noto-sans-arabic-latin.woff2"
 ];

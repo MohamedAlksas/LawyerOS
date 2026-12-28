@@ -7,7 +7,7 @@ import type { TodayOverviewDTO } from '@/modules/productivity/productivity-types
 import { TodayView } from '@/components/productivity/today-view';
 
 export const metadata = {
-  title: 'أجندة اليوم — LawOffice OS',
+  title: 'أجندة اليوم',
 };
 
 export default async function TodayPage() {

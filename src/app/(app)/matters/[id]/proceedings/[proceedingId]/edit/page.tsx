@@ -17,7 +17,7 @@ interface EditProceedingPageProps {
   }>;
 }
 
-export const metadata = { title: 'تعديل القيد القضائي — LawOffice OS' };
+export const metadata = { title: 'تعديل القيد القضائي' };
 
 const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 

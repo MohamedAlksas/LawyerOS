@@ -12,7 +12,7 @@ import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { FinanceWorkspace } from '@/components/finance/finance-workspace';
 
 export const metadata = {
-  title: 'الحسابات والأتعاب — LawOffice OS',
+  title: 'الحسابات والأتعاب',
 };
 
 interface FinancePageProps {

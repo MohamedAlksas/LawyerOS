@@ -7,7 +7,7 @@ import { getImportTemplateSpec, listImportBatches } from '@/modules/operations';
 import { ImportsWorkspace } from '@/components/imports/imports-workspace';
 
 export const metadata = {
-  title: 'استيراد البيانات — LawOffice OS',
+  title: 'استيراد البيانات',
 };
 
 export default async function ImportsPage() {

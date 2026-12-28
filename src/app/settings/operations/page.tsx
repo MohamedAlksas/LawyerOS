@@ -8,7 +8,7 @@ import { OperationsStatusClient } from '@/components/settings/operations-status-
 export const dynamic = 'force-dynamic';
 
 export const metadata = {
-  title: 'حالة التشغيل والنظام — LawOffice OS',
+  title: 'حالة التشغيل والنظام',
 };
 
 export default async function OperationsStatusPage() {

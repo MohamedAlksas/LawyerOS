@@ -13,7 +13,7 @@ import { EmptyStateContainer } from '@/components/presentation-state';
 import { DocumentDetailView } from '@/components/documents/document-detail-view';
 
 export const metadata = {
-  title: 'تفاصيل المستند — LawOffice OS',
+  title: 'تفاصيل المستند',
 };
 
 const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;

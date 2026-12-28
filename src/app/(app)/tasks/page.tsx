@@ -15,7 +15,7 @@ import { TasksView } from '@/components/productivity/tasks-view';
 import { AgendaNavTabs } from '@/components/productivity/agenda-nav-tabs';
 
 export const metadata = {
-  title: 'المهام — LawOffice OS',
+  title: 'المهام',
 };
 
 interface TasksPageProps {

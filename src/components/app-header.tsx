@@ -7,7 +7,7 @@ import type { UserRole } from '@/modules/identity/types';
 import { useAppShellViewLocked } from './app-shell';
 import { GuardedLink as Link } from './navigation-guard';
 import { HeaderNotificationsMenu } from './reminders/header-notifications-menu';
-import { DiwanMark } from './diwan-artwork';
+import { DiwanCompactLockup, DiwanSmallEmblem } from './diwan-artwork';
 import { useDiwanPreferences } from './diwan-preferences';
 import { useDialogExitGhost } from './diwan-motion';
 import { useQuickAddMatterContext } from './quick-add-context';
@@ -278,12 +278,16 @@ export function AppHeader({
           href="/"
           className="min-[1031px]:hidden flex shrink-0 min-h-[44px] max-w-full items-center gap-2 max-[360px]:gap-1.5 text-[#15594B] max-[739px]:text-white hover:opacity-90 focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 max-[739px]:focus-visible:outline-[#FFDB91] rounded-[10px] px-1"
         >
-          <DiwanMark className="w-[32px] h-[36px] max-[739px]:w-[29px] max-[739px]:h-[32px] max-[360px]:w-[25px] max-[360px]:h-[28px] shrink-0 text-[#15594B] max-[739px]:text-[#EFCE89]" />
+          <DiwanCompactLockup
+            variant="light"
+            className="hidden min-[740px]:block h-[34px] w-auto shrink-0"
+          />
+          <DiwanSmallEmblem className="hidden max-[739px]:block w-[29px] h-[29px] max-[360px]:w-[25px] max-[360px]:h-[25px] shrink-0 text-[#EFCE89]" />
           <div className="flex shrink-0 flex-col" data-testid="office-wordmark">
             <span className="hidden max-[739px]:inline font-bold text-[1.45rem] max-[360px]:text-[1.25rem] text-white leading-none whitespace-nowrap shrink-0">
               ديوان
             </span>
-            <span className="sr-only">ديوان — مكتب المحامي</span>
+            <span className="sr-only">ديوان</span>
           </div>
         </Link>
 

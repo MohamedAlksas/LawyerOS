@@ -27,7 +27,7 @@ interface HearingDetailPageProps {
   }>;
 }
 
-export const metadata = { title: 'تفاصيل الجلسة — LawOffice OS' };
+export const metadata = { title: 'تفاصيل الجلسة' };
 
 export default async function HearingDetailPage({ params }: HearingDetailPageProps) {
   const { id } = await params;

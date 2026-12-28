@@ -27,7 +27,7 @@ interface MatterDetailPageProps {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }
 
-export const metadata = { title: 'ملف القضية — LawOffice OS' };
+export const metadata = { title: 'ملف القضية' };
 
 const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 const VALID_MATTER_TABS = new Set([

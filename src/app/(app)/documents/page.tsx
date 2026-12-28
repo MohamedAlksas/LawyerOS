@@ -15,7 +15,7 @@ import { DocumentsView } from '@/components/documents/documents-view';
 import type { SelectablePartyOption } from '@/components/documents/document-ui-helpers';
 
 export const metadata = {
-  title: 'المستندات — LawOffice OS',
+  title: 'المستندات',
 };
 
 const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;

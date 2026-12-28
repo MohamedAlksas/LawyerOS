@@ -10,7 +10,7 @@ import { MatterValidationError, SearchMattersResult } from '@/modules/matters/ma
 import { MatterListClient } from '@/components/matters/matter-list-client';
 
 export const metadata = {
-  title: 'ملفات القضايا والخدمات القانونية — LawOffice OS',
+  title: 'ملفات القضايا والخدمات القانونية',
 };
 
 interface MattersPageProps {

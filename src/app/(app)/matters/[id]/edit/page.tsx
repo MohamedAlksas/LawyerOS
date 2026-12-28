@@ -16,7 +16,7 @@ interface MatterEditPageProps {
   }>;
 }
 
-export const metadata = { title: 'تعديل الملف — LawOffice OS' };
+export const metadata = { title: 'تعديل الملف' };
 
 const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 

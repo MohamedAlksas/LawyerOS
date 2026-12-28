@@ -7,7 +7,7 @@ import type { InboxOverviewDTO } from '@/modules/reminders/reminder-types';
 import { InboxView } from '@/components/reminders/inbox-view';
 
 export const metadata = {
-  title: 'صندوق التنبيهات — LawOffice OS',
+  title: 'صندوق التنبيهات',
 };
 
 export default async function InboxPage() {

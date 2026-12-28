@@ -12,7 +12,7 @@ import {
   type DiwanNavIconKey,
 } from '@/lib/diwan-navigation';
 import { ConfirmModal } from './confirm-modal';
-import { DiwanMark } from './diwan-artwork';
+import { DiwanCompactLockup } from './diwan-artwork';
 import { useSlidingIndicator } from './diwan-motion';
 import {
   IconCalendar,
@@ -108,16 +108,15 @@ export function DesktopSidebar({
       <div className="min-w-0">
         <Link
           href="/"
-          className="flex items-center gap-3 mt-[26px] mb-8 mx-2 min-[1231px]:mx-3 min-w-0 rounded-[10px] text-white focus-visible:outline-[3px] focus-visible:outline-[#FFDB91] focus-visible:outline-offset-2"
+          className="flex flex-col items-start gap-1.5 mt-[26px] mb-8 mx-2 min-[1231px]:mx-3 min-w-0 rounded-[10px] text-white focus-visible:outline-[3px] focus-visible:outline-[#FFDB91] focus-visible:outline-offset-2"
         >
-          <DiwanMark className="w-[38px] h-[42px] min-[1231px]:w-[42px] min-[1231px]:h-[46px] shrink-0 text-[#EFCE89]" />
-          <div className="min-w-0 flex-1">
-            <div className="text-[1.6rem] min-[1231px]:text-[1.76rem] font-bold text-white leading-[1.2] whitespace-normal break-words">
-              ديوان
-            </div>
-            <div className="text-[11.5px] text-[#BFD3CA] leading-snug mt-0.5 whitespace-normal break-words">
-              لإدارة مكتب المحاماة
-            </div>
+          <DiwanCompactLockup
+            variant="reversed"
+            className="w-[152px] min-[1231px]:w-[168px] max-w-full h-auto"
+          />
+          <span className="sr-only">ديوان</span>
+          <div className="text-[11.5px] text-[#BFD3CA] leading-snug whitespace-normal break-words">
+            نظام إدارة مكاتب المحاماة
           </div>
         </Link>
 

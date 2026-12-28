@@ -13,7 +13,7 @@ import {
 import { UnifiedSearchClient } from '@/components/search/unified-search-client';
 
 export const metadata = {
-  title: 'البحث الموحد — LawOffice OS',
+  title: 'البحث الموحد',
 };
 
 interface SearchPageProps {
