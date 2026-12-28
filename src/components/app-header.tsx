@@ -258,9 +258,9 @@ export function AppHeader({
     <header
       role="banner"
       data-testid="app-header"
-      className="relative z-20 bg-white text-[#162E2A] border-b border-[#DFE6DF] max-[739px]:bg-[#102F2B] max-[739px]:text-white max-[739px]:border-white/10 px-4 min-[1031px]:px-[clamp(20px,2.55vw,46px)] max-[739px]:px-3 max-[360px]:px-2 py-2.5 flex flex-wrap items-center justify-between gap-2 min-[740px]:gap-3 min-h-[65px] max-[739px]:min-h-[62px] min-[1031px]:min-h-[75px] w-full max-w-full min-w-0 overflow-visible"
+      className="relative z-20 bg-white text-[#162E2A] border-b border-[#DFE6DF] max-[739px]:bg-[#102F2B] max-[739px]:text-white max-[739px]:border-white/10 px-[16px] min-[1031px]:px-[clamp(20px,2.55vw,46px)] max-[739px]:px-[12px] max-[360px]:px-[8px] py-2.5 flex flex-wrap items-center justify-between gap-[8px] min-[740px]:gap-[12px] min-h-[65px] max-[739px]:min-h-[62px] min-[1031px]:min-h-[75px] w-full max-w-full min-w-0 overflow-visible"
     >
-      <div className="flex flex-wrap min-[740px]:flex-nowrap items-center gap-1.5 min-[740px]:gap-3 min-w-0 min-[740px]:min-w-[min(100%,18rem)] max-w-full flex-1">
+      <div className="flex flex-wrap min-[740px]:flex-nowrap items-center gap-[6px] min-[740px]:gap-[12px] min-w-0 min-[740px]:min-w-[min(100%,20rem)] max-w-full flex-1">
         <button
           ref={drawerTriggerRef}
           type="button"
@@ -269,14 +269,14 @@ export function AppHeader({
           aria-controls="tablet-drawer"
           data-testid="drawer-toggle-button"
           onClick={onToggleDrawer}
-          className="min-[1031px]:hidden flex shrink-0 items-center justify-center w-11 h-11 min-w-[44px] min-h-[44px] rounded-[12px] text-[#36564D] hover:bg-[#EAF1EB] max-[739px]:text-white max-[739px]:hover:bg-white/10 focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 max-[739px]:focus-visible:outline-[#FFDB91] diwan-pressable"
+          className="min-[1031px]:hidden flex shrink-0 items-center justify-center w-[44px] h-[44px] min-w-[44px] min-h-[44px] rounded-[12px] text-[#36564D] hover:bg-[#EAF1EB] max-[739px]:text-white max-[739px]:hover:bg-white/10 focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 max-[739px]:focus-visible:outline-[#FFDB91] diwan-pressable"
         >
           <IconMenu className="w-[22px] h-[22px]" />
         </button>
 
         <Link
           href="/"
-          className="min-[1031px]:hidden flex shrink-0 min-h-[44px] max-w-full items-center gap-2 max-[360px]:gap-1.5 text-[#15594B] max-[739px]:text-white hover:opacity-90 focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 max-[739px]:focus-visible:outline-[#FFDB91] rounded-[10px] px-1"
+          className="min-[1031px]:hidden flex shrink-0 min-h-[44px] max-w-full items-center gap-[8px] min-[740px]:gap-0 max-[360px]:gap-[6px] text-[#15594B] max-[739px]:text-white hover:opacity-90 focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 max-[739px]:focus-visible:outline-[#FFDB91] rounded-[10px] px-[4px]"
         >
           <DiwanCompactLockup
             variant="light"
@@ -300,10 +300,10 @@ export function AppHeader({
             aria-haspopup="dialog"
             aria-expanded={isCommandPaletteOpen}
             onClick={onOpenCommandPalette}
-            className="inline-flex items-center justify-start gap-2.5 min-h-[44px] min-w-[44px] max-w-full min-[740px]:flex-1 min-[1031px]:max-w-[28rem] min-[740px]:px-3.5 py-1.5 rounded-[10px] bg-[#F5F6F2] border border-[#E6EAE5] text-[#586E68] hover:bg-[#EAF1EB] hover:text-[#15594B] max-[739px]:ms-auto max-[739px]:w-[44px] max-[739px]:px-0 max-[739px]:justify-center max-[739px]:bg-transparent max-[739px]:border-0 max-[739px]:text-white max-[739px]:hover:bg-white/10 text-[0.88rem] font-normal diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus-visible:ring-2 focus-visible:ring-[#15594B] max-[739px]:focus-visible:outline-[#FFDB91]"
+            className="inline-flex items-center justify-start gap-[10px] min-h-[44px] min-w-[44px] max-w-full min-[740px]:flex-1 min-[1031px]:max-w-[28rem] min-[740px]:px-[14px] py-1.5 rounded-[10px] bg-[#F5F6F2] border border-[#E6EAE5] text-[#586E68] hover:bg-[#EAF1EB] hover:text-[#15594B] max-[739px]:ms-auto max-[739px]:w-[44px] max-[739px]:px-0 max-[739px]:justify-center max-[739px]:bg-transparent max-[739px]:border-0 max-[739px]:text-white max-[739px]:hover:bg-white/10 text-[0.88rem] font-normal diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus-visible:ring-2 focus-visible:ring-[#15594B] max-[739px]:focus-visible:outline-[#FFDB91]"
           >
             <IconSearch className="w-[19px] h-[19px] max-[739px]:w-[21px] max-[739px]:h-[21px] shrink-0" />
-            <span className="hidden min-[740px]:flex flex-1 items-center justify-between gap-2 min-w-0">
+            <span className="hidden min-[740px]:flex flex-1 items-center justify-between gap-[8px] min-w-0">
               <span data-testid="command-palette-prompt" className="truncate">ابحث باسم الموكل أو رقم القضية...</span>
               <kbd
                 dir="ltr"
@@ -316,7 +316,7 @@ export function AppHeader({
         )}
       </div>
 
-      <div className="flex flex-wrap min-[740px]:flex-nowrap items-center justify-end gap-1 min-[740px]:gap-1.5 max-w-full min-w-0 shrink-0 ms-auto">
+      <div className="flex flex-wrap min-[740px]:flex-nowrap items-center justify-end gap-[4px] min-[740px]:gap-[6px] max-w-full min-w-0 shrink-0 ms-auto">
         {isOwner && (
           <button
             type="button"
@@ -325,7 +325,7 @@ export function AppHeader({
             aria-pressed={privacyMode}
             title={privacyMode ? 'إظهار المبالغ المالية' : 'إخفاء المبالغ المالية'}
             onClick={togglePrivacyMode}
-            className="inline-flex items-center justify-center w-11 h-11 min-w-[44px] min-h-[44px] rounded-[12px] text-[#36564D] hover:bg-[#EAF1EB] hover:text-[#15594B] max-[739px]:text-white max-[739px]:hover:bg-white/10 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 max-[739px]:focus-visible:outline-[#FFDB91]"
+            className="inline-flex items-center justify-center w-[44px] h-[44px] min-w-[44px] min-h-[44px] rounded-[12px] text-[#36564D] hover:bg-[#EAF1EB] hover:text-[#15594B] max-[739px]:text-white max-[739px]:hover:bg-white/10 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 max-[739px]:focus-visible:outline-[#FFDB91]"
           >
             {privacyMode ? (
               <IconEyeOff className="w-[21px] h-[21px]" />
