@@ -55,16 +55,21 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('better-auth/client', () => ({
   createAuthClient: () => ({
-    signIn: { email: mockSignInEmail },
+    signIn: { email: mockSignInEmail, passkey: vi.fn() },
     signOut: mockSignOut,
     useSession: vi.fn(),
     getSession: vi.fn(),
     twoFactor: {},
+    passkey: {},
   }),
 }));
 
 vi.mock('better-auth/client/plugins', () => ({
   twoFactorClient: () => ({}),
+}));
+
+vi.mock('@better-auth/passkey/client', () => ({
+  passkeyClient: () => ({}),
 }));
 
 import { regenerateRecoveryCodes } from '@/modules/identity/recovery-codes';

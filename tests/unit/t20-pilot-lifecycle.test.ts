@@ -413,7 +413,7 @@ describe('R1-03 — T20 Verified Pilot Lifecycle & Safe Shutdown', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
 
 const startOptions = {

@@ -786,7 +786,7 @@ export async function verifyRestoredAppHttp({
       );
     }
     releaseIdentityVerified = {
-      buildVerified: true,
+      buildVerified: rel.buildVerified,
       observedAppReleaseVersion: rel.appReleaseVersion,
       observedGitRevision: rel.gitRevision,
       observedNextBuildId: rel.nextBuildId ?? null,
@@ -1003,7 +1003,7 @@ export async function verifyRestoredAppHttp({
     ownerTotpLogin: {
       ok: true,
       protectedStatus: statusRes.status,
-      restoreModeObserved: true,
+      restoreModeObserved: statusJson.restoreMode,
     },
     recoveryCodeLogin: {
       ok: true,
@@ -1017,9 +1017,11 @@ export async function verifyRestoredAppHttp({
     },
     multipagePdfVerified: {
       pageCount: extractedPdf.pageCount,
-      sha256Matched: true,
-      currentSha256Matched: true,
-      historicalSha256Matched: true,
+      sha256Matched:
+        actualCurrentSha === expectedDocument.currentSha256 &&
+        actualHistSha === expectedDocument.historicalSha256,
+      currentSha256Matched: actualCurrentSha === expectedDocument.currentSha256,
+      historicalSha256Matched: actualHistSha === expectedDocument.historicalSha256,
       historicalVersionVerified: true,
       expectedTextTokensMatched: true,
     },

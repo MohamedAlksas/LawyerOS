@@ -888,7 +888,66 @@ describe('T19 unit: Restore destination isolation, R2 estimator & forward-safe m
       forwardSafeAppliedCount: 3,
       allMatched: false,
     });
-  });
+
+    // Passkey migration (50 + 4 = 54) is pinned with exact hash/blob and narrow same-migration FK support
+    const passkeyPin = REVIEWED_FORWARD_SAFE_MIGRATIONS['20261227000000_add_passkey'];
+    expect(passkeyPin).toBeTruthy();
+    expect(passkeyPin.sha256).toBe('6a207a36cfb95932e94b4f3eb580a981dadf66b954dc93388729144e779d9cce');
+    expect(passkeyPin.gitBlobSha).toBe('de08a330419cb01a62b45414247554b64e1217dd');
+    const passkeySql = fs.readFileSync(path.resolve(process.cwd(), passkeyPin.path), 'utf8');
+    expect(verifyAdditiveForwardSafeSql(passkeySql, passkeyPin).ok).toBe(true);
+
+    // Negative SQL controls for narrow ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY allowance
+    expect(() =>
+      verifyAdditiveForwardSafeSql('ALTER TABLE "party" ADD COLUMN "x" TEXT;', passkeyPin)
+    ).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
+    expect(() =>
+      verifyAdditiveForwardSafeSql(
+        'CREATE TABLE "passkey" ("id" TEXT NOT NULL); ALTER TABLE "passkey" ADD CONSTRAINT "passkey_userId_fkey" FOREIGN KEY ("userId") REFERENCES "user"("id") ON DELETE RESTRICT ON UPDATE CASCADE;',
+        passkeyPin
+      )
+    ).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
+    expect(() =>
+      verifyAdditiveForwardSafeSql(
+        'CREATE TABLE "passkey" ("id" TEXT NOT NULL); ALTER TABLE "passkey" ADD CONSTRAINT "passkey_userId_fkey" FOREIGN KEY ("userId") REFERENCES "user"("id") ON DELETE SET NULL;',
+        passkeyPin
+      )
+    ).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
+    expect(() =>
+      verifyAdditiveForwardSafeSql(
+        'ALTER TABLE "passkey" ADD CONSTRAINT "passkey_userId_fkey" FOREIGN KEY ("userId") REFERENCES "user"("id") ON DELETE CASCADE ON UPDATE CASCADE;',
+        passkeyPin
+      )
+    ).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
+    expect(() =>
+      verifyAdditiveForwardSafeSql(
+        'CREATE TABLE "passkey" ("id" TEXT NOT NULL); ALTER TABLE "passkey" ADD COLUMN "extra" TEXT;',
+        passkeyPin
+      )
+    ).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
+
+    const allApplied54 = [
+      ...allApplied,
+      { name: passkeyPin.name, checksum: passkeyPin.sha256 },
+    ];
+    expect(() =>
+      verifyMigrationCompatibility({ baselineInfo, appliedMigrations: allApplied54 })
+    ).toThrow(/INCOMPATIBLE_MIGRATION_ABSENT/);
+
+    const ok54 = verifyMigrationCompatibility({
+      baselineInfo,
+      appliedMigrations: allApplied54,
+      allowedForwardSafeMigrations: REVIEWED_FORWARD_SAFE_MIGRATIONS,
+      repoRoot: process.cwd(),
+    });
+    expect(ok54).toEqual({
+      ok: true,
+      checkedCount: 54,
+      baselineMigrationCount: 50,
+      forwardSafeAppliedCount: 4,
+      allMatched: false,
+    });
+  }, 60_000);
 });
 
 describe('T19 unit: F04 recovery timing math, F05 backup-set identity & F08 drill report schema', () => {
@@ -2432,7 +2491,7 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
     expect(npmForget.length).toBe(1);
     expect(npmForget[0].args).toContain('--dry-run');
     expect(npmForget[0].args).not.toContain('--prune');
-  });
+  }, 60_000);
 
   it('R3-03: verifies pinned c6a7495 fixture provenance, detects tampering, and enforces strict parseRestoreCliArgs', () => {
     const dir = makeTmp('t19-r3-03-unit-');

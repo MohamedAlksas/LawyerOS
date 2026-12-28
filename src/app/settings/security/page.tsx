@@ -2,6 +2,11 @@ import React from 'react';
 import SecurityClient from './security-client';
 import { requireActor } from '@/modules/identity/require-actor';
 import { listActiveSessions } from '@/modules/identity/sessions';
+import {
+  getSessionFreshnessInfo,
+  listUserPasskeys,
+  serializePasskeySummary,
+} from '@/modules/identity/passkeys';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 
@@ -30,7 +35,11 @@ export default async function SecuritySettingsPage() {
     throw error;
   }
 
-  const activeSessions = await listActiveSessions(actor.id, actor.sessionId);
+  const [activeSessions, userPasskeys, freshness] = await Promise.all([
+    listActiveSessions(actor.id, actor.sessionId),
+    listUserPasskeys(actor.id),
+    getSessionFreshnessInfo(actor.sessionId, actor.id),
+  ]);
   const sessions = activeSessions.map((s) => ({
     id: s.id,
     ipAddress: s.ipAddress || 'غير معروف',
@@ -39,6 +48,7 @@ export default async function SecuritySettingsPage() {
     updatedAt: s.updatedAt.toISOString(),
     isCurrent: s.isCurrent,
   }));
+  const passkeys = userPasskeys.map(serializePasskeySummary);
 
   return (
     <div className="max-w-4xl mx-auto space-y-6" dir="rtl" lang="ar-EG">
@@ -57,6 +67,8 @@ export default async function SecuritySettingsPage() {
       <SecurityClient
         key={`${actor.id}:${actor.sessionId}`}
         initialSessions={sessions}
+        initialPasskeys={passkeys}
+        initialSessionFreshUntil={freshness?.freshUntil.toISOString() ?? null}
         actor={{
           name: actor.name,
           email: actor.email,

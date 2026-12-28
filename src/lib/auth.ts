@@ -1,11 +1,14 @@
 import { betterAuth } from 'better-auth';
 import { prismaAdapter } from '@better-auth/prisma-adapter';
+import { passkey } from '@better-auth/passkey';
 import { twoFactor } from 'better-auth/plugins';
-import { createAuthMiddleware } from 'better-auth/api';
+import { APIError, createAuthMiddleware } from 'better-auth/api';
+import { deleteSessionCookie } from 'better-auth/cookies';
+import { generateRandomString } from 'better-auth/crypto';
 import { PrismaClient } from '@prisma/client';
 import { createPrismaPgAdapter } from './prisma-pg-adapter';
 import { getDbPool, registerDbPoolCloseHook } from './db';
-import { getEnv, parseTrustedProxyIps } from './env';
+import { getEnv, getPasskeyConfig, parseTrustedProxyIps } from './env';
 import { stripCookiesByName } from '@/modules/identity/cookie-header';
 
 declare global {
@@ -58,6 +61,10 @@ export function getTrustedOrigins(): Set<string> {
     origins.add(`${parsed.protocol}//localhost${portStr}`);
   } else if (parsed.hostname === 'localhost') {
     origins.add(`${parsed.protocol}//127.0.0.1${portStr}`);
+  }
+  const passkeyConfig = getPasskeyConfig(env);
+  for (const origin of passkeyConfig.origins) {
+    origins.add(origin);
   }
   return origins;
 }
@@ -145,6 +152,7 @@ function createAuthInstance() {
   const env = getEnv();
   const isProd = env.NODE_ENV === 'production';
   const prisma = getPrismaClient();
+  const passkeyConfig = getPasskeyConfig(env);
 
   return betterAuth({
     database: prismaAdapter(prisma, {
@@ -191,6 +199,7 @@ function createAuthInstance() {
     session: {
       expiresIn: 12 * 3600, // Maximum session lifetime: 12 hours
       updateAge: 300,       // Session timestamp updated every 5 minutes when active
+      freshAge: 10 * 60,    // Fresh-auth window (10 min) required for passkey registration
       disableSessionRefresh: true,
       cookieCache: {
         enabled: false,     // Authoritative server-side database session validation
@@ -231,6 +240,30 @@ function createAuthInstance() {
           window: 60,
           max: 10,
         },
+        '/passkey/generate-authenticate-options': {
+          window: 60,
+          max: 20,
+        },
+        '/passkey/verify-authentication': {
+          window: 60,
+          max: 10,
+        },
+        '/passkey/generate-register-options': {
+          window: 60,
+          max: 10,
+        },
+        '/passkey/verify-registration': {
+          window: 60,
+          max: 10,
+        },
+        '/passkey/delete-passkey': {
+          window: 60,
+          max: 10,
+        },
+        '/passkey/update-passkey': {
+          window: 60,
+          max: 20,
+        },
       },
     },
     plugins: [
@@ -240,7 +273,10 @@ function createAuthInstance() {
           before: [
             {
               matcher(context) {
-                return Boolean(context.path?.includes('/sign-in'));
+                return Boolean(
+                  context.path?.includes('/sign-in') ||
+                    context.path === '/passkey/verify-authentication'
+                );
               },
               handler: createAuthMiddleware(async (ctx) => {
                 const cookieHeader = ctx.headers?.get('cookie');
@@ -268,8 +304,101 @@ function createAuthInstance() {
               }),
             },
           ],
+          after: [
+            {
+              // Mandatory MFA gate for passkey sign-in: mirrors Better Auth twoFactor after-hook
+              // so OWNER and 2FA-enabled accounts never receive a full session without TOTP/backup verification.
+              matcher(context) {
+                return context.path === '/passkey/verify-authentication';
+              },
+              handler: createAuthMiddleware(async (ctx) => {
+                const data = ctx.context.newSession;
+                if (!data?.session || !data?.user?.id) return;
+
+                const dbUser = await prisma.user.findUnique({
+                  where: { id: data.user.id },
+                  select: {
+                    role: true,
+                    twoFactorEnabled: true,
+                    twoFactors: { orderBy: { id: 'asc' }, select: { verified: true } },
+                  },
+                });
+
+                const evictTransientSession = async () => {
+                  deleteSessionCookie(ctx, true);
+                  await ctx.context.internalAdapter.deleteSession(data.session.token);
+                  ctx.context.setNewSession(null);
+                };
+
+                if (!dbUser) {
+                  await evictTransientSession();
+                  throw new APIError('UNAUTHORIZED', {
+                    message: 'User not found',
+                    code: 'USER_NOT_FOUND',
+                  });
+                }
+
+                if (dbUser.role === 'OWNER' && dbUser.twoFactorEnabled !== true) {
+                  await evictTransientSession();
+                  throw new APIError('FORBIDDEN', {
+                    message: 'المصادقة الثنائية إلزامية لحساب المالك ولا يمكن تجاوزها.',
+                    code: 'MFA_REQUIRED',
+                  });
+                }
+
+                if (dbUser.twoFactorEnabled === true) {
+                  const tfRecord = dbUser.twoFactors[0];
+                  if (!tfRecord || tfRecord.verified !== true) {
+                    await evictTransientSession();
+                    throw new APIError('FORBIDDEN', {
+                      message: 'حساب التحقق الثنائي غير مفعل أو غير مكتمل التأكيد.',
+                      code: 'MFA_REQUIRED',
+                    });
+                  }
+
+                  await evictTransientSession();
+                  const maxAge = 600;
+                  const twoFactorCookie = ctx.context.createAuthCookie('two_factor', { maxAge });
+                  const identifier = `2fa-${generateRandomString(20)}`;
+                  const expiresAt = new Date(Date.now() + maxAge * 1000);
+                  await ctx.context.internalAdapter.createVerificationValue({
+                    value: data.user.id,
+                    identifier,
+                    expiresAt,
+                  });
+                  await ctx.context.internalAdapter.createVerificationValue({
+                    value: '0',
+                    identifier: `2fa-attempts-${identifier}`,
+                    expiresAt,
+                  });
+                  await ctx.setSignedCookie(
+                    twoFactorCookie.name,
+                    identifier,
+                    ctx.context.secret,
+                    twoFactorCookie.attributes
+                  );
+                  return ctx.json({
+                    twoFactorRedirect: true,
+                    twoFactorMethods: ['totp'],
+                  });
+                }
+              }),
+            },
+          ],
         },
       },
+      passkey({
+        rpID: passkeyConfig.rpID,
+        rpName: passkeyConfig.rpName,
+        origin: passkeyConfig.origins,
+        authenticatorSelection: {
+          residentKey: 'required',
+          userVerification: 'required',
+        },
+        registration: {
+          requireSession: true,
+        },
+      }),
       twoFactor({
         issuer: 'LawOffice OS',
         trustDeviceMaxAge: 0,

@@ -516,6 +516,18 @@ const baseEnvSchema = z.object({
     (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
     z.string().trim().min(32).max(256).optional()
   ),
+  PASSKEY_RP_ID: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.string().trim().optional()
+  ),
+  PASSKEY_ALLOWED_ORIGINS: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.string().trim().optional()
+  ),
+  PASSKEY_RP_NAME: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.string().trim().min(1).max(100).optional()
+  ),
 }).superRefine((env, ctx) => {
   if (env.TRUSTED_PROXY_IPS !== undefined && env.TRUSTED_PROXY_IPS.trim().length > 0) {
     const { hasInvalid } = parseTrustedProxyEntries(env.TRUSTED_PROXY_IPS);
@@ -664,7 +676,233 @@ const baseEnvSchema = z.object({
       message: 'DISK_URGENT_PERCENT must be strictly greater than DISK_WARN_PERCENT.',
     });
   }
+
+  // Passkey (WebAuthn) RP ID and allowed origin strict validation
+  let parsedAuthUrl: URL | null = null;
+  try {
+    parsedAuthUrl = new URL(env.BETTER_AUTH_URL);
+  } catch {
+    parsedAuthUrl = null;
+  }
+  const isProdNonLoopbackHttps =
+    env.NODE_ENV === 'production' &&
+    parsedAuthUrl !== null &&
+    parsedAuthUrl.protocol === 'https:' &&
+    !LOOPBACK_BETTER_AUTH_HOSTS.has(parsedAuthUrl.hostname.toLowerCase());
+
+  if (env.PASSKEY_RP_ID !== undefined) {
+    if (!isValidPasskeyRpId(env.PASSKEY_RP_ID)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['PASSKEY_RP_ID'],
+        message:
+          'PASSKEY_RP_ID must be a valid DNS hostname (no scheme, port, path, wildcard, whitespace, or IP address literal).',
+      });
+    } else if (isProdNonLoopbackHttps && env.PASSKEY_RP_ID.toLowerCase() === 'localhost') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['PASSKEY_RP_ID'],
+        message:
+          'PASSKEY_RP_ID must not be localhost in production with a non-loopback HTTPS BETTER_AUTH_URL.',
+      });
+    }
+  }
+
+  const effectiveRpId = resolveEffectivePasskeyRpId(env.PASSKEY_RP_ID, parsedAuthUrl);
+
+  if (env.PASSKEY_ALLOWED_ORIGINS !== undefined) {
+    const rawOrigins = env.PASSKEY_ALLOWED_ORIGINS.split(',').map((o) => o.trim());
+    if (rawOrigins.length === 0 || rawOrigins.some((o) => !o)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['PASSKEY_ALLOWED_ORIGINS'],
+        message:
+          'PASSKEY_ALLOWED_ORIGINS must be a comma-separated list of valid exact origins (e.g. https://diwan.example.com).',
+      });
+    } else {
+      for (const rawOrigin of rawOrigins) {
+        const check = validatePasskeyOriginEntry(rawOrigin, effectiveRpId, isProdNonLoopbackHttps);
+        if (!check.valid) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['PASSKEY_ALLOWED_ORIGINS'],
+            message: check.error!,
+          });
+        }
+      }
+    }
+  } else if (
+    env.PASSKEY_RP_ID !== undefined &&
+    isValidPasskeyRpId(env.PASSKEY_RP_ID) &&
+    parsedAuthUrl !== null
+  ) {
+    const host = parsedAuthUrl.hostname.toLowerCase();
+    const portStr = parsedAuthUrl.port ? `:${parsedAuthUrl.port}` : '';
+    const defaultOrigin =
+      host === '127.0.0.1' || host === '[::1]' || host === '::1'
+        ? `${parsedAuthUrl.protocol}//localhost${portStr}`
+        : parsedAuthUrl.origin;
+    const check = validatePasskeyOriginEntry(
+      defaultOrigin,
+      effectiveRpId,
+      isProdNonLoopbackHttps
+    );
+    if (!check.valid) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['PASSKEY_RP_ID'],
+        message: check.error!,
+      });
+    }
+  }
 });
+
+function isValidPasskeyRpId(raw: string): boolean {
+  if (!raw || raw.length > 253) return false;
+  if (/[\s/:?#@\\*]/.test(raw)) return false;
+  if (raw.startsWith('[') || raw.endsWith(']')) return false;
+  if (isIP(raw) !== 0) return false;
+  // Reject shorthand/numeric IPv4 literals (e.g. 127.1, 2130706433, 0x7f000001)
+  if (/^(?:\d+|0x[0-9a-fA-F]+)(?:\.(?:\d+|0x[0-9a-fA-F]+))*$/i.test(raw)) return false;
+  const normalized = raw.toLowerCase();
+  if (normalized === 'localhost') return true;
+  const labels = normalized.split('.');
+  if (labels.length < 2) return false;
+  return labels.every(
+    (label) =>
+      label.length >= 1 &&
+      label.length <= 63 &&
+      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)
+  );
+}
+
+function resolveEffectivePasskeyRpId(
+  explicitRpId: string | undefined,
+  parsedAuthUrl: URL | null
+): string {
+  if (explicitRpId && isValidPasskeyRpId(explicitRpId)) {
+    return explicitRpId.toLowerCase();
+  }
+  if (!parsedAuthUrl) return 'localhost';
+  const host = parsedAuthUrl.hostname.toLowerCase();
+  if (LOOPBACK_BETTER_AUTH_HOSTS.has(host)) {
+    return 'localhost';
+  }
+  return host;
+}
+
+function validatePasskeyOriginEntry(
+  rawOrigin: string,
+  effectiveRpId: string,
+  isProdNonLoopbackHttps: boolean
+): { valid: boolean; error?: string; origin?: string } {
+  if (/[\s*]/.test(rawOrigin) || rawOrigin.endsWith('/')) {
+    return {
+      valid: false,
+      error:
+        'PASSKEY_ALLOWED_ORIGINS entries must be exact origins without wildcards, whitespace, or trailing slashes.',
+    };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawOrigin);
+  } catch {
+    return {
+      valid: false,
+      error: 'PASSKEY_ALLOWED_ORIGINS contains an invalid origin URL.',
+    };
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return {
+      valid: false,
+      error: 'PASSKEY_ALLOWED_ORIGINS entries must use https:// (or http:// only for localhost).',
+    };
+  }
+  if (
+    parsed.username ||
+    parsed.password ||
+    parsed.pathname !== '/' ||
+    parsed.search ||
+    parsed.hash ||
+    rawOrigin !== parsed.origin
+  ) {
+    return {
+      valid: false,
+      error:
+        'PASSKEY_ALLOWED_ORIGINS entries must contain only scheme, hostname, and optional port (no path, query, hash, or credentials).',
+    };
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname.startsWith('[') || isIP(hostname) !== 0) {
+    return {
+      valid: false,
+      error:
+        'PASSKEY_ALLOWED_ORIGINS must use DNS hostnames (or localhost), not IP address literals.',
+    };
+  }
+  if (parsed.protocol === 'http:') {
+    if (isProdNonLoopbackHttps || hostname !== 'localhost') {
+      return {
+        valid: false,
+        error:
+          'PASSKEY_ALLOWED_ORIGINS must use https:// for all non-localhost origins and in production HTTPS deployments.',
+      };
+    }
+  }
+  const matchesRpId =
+    hostname === effectiveRpId || hostname.endsWith(`.${effectiveRpId}`);
+  if (!matchesRpId) {
+    return {
+      valid: false,
+      error: `PASSKEY_ALLOWED_ORIGINS host must match PASSKEY_RP_ID ('${effectiveRpId}') or be one of its subdomains.`,
+    };
+  }
+  return { valid: true, origin: parsed.origin };
+}
+
+export interface PasskeyConfig {
+  rpID: string;
+  rpName: string;
+  origins: string[];
+}
+
+export function getPasskeyConfig(
+  env: Pick<
+    AppEnv,
+    'BETTER_AUTH_URL' | 'PASSKEY_RP_ID' | 'PASSKEY_ALLOWED_ORIGINS' | 'PASSKEY_RP_NAME' | 'NODE_ENV'
+  > = getEnv()
+): PasskeyConfig {
+  const parsedAuthUrl = new URL(env.BETTER_AUTH_URL);
+  const rpID = resolveEffectivePasskeyRpId(env.PASSKEY_RP_ID, parsedAuthUrl);
+  const rpName = env.PASSKEY_RP_NAME?.trim() || 'ديوان — LawOffice OS';
+
+  if (env.PASSKEY_ALLOWED_ORIGINS && env.PASSKEY_ALLOWED_ORIGINS.trim().length > 0) {
+    const origins = Array.from(
+      new Set(
+        env.PASSKEY_ALLOWED_ORIGINS.split(',')
+          .map((o) => o.trim())
+          .filter(Boolean)
+          .map((o) => new URL(o).origin)
+      )
+    );
+    return { rpID, rpName, origins };
+  }
+
+  const host = parsedAuthUrl.hostname.toLowerCase();
+  const portStr = parsedAuthUrl.port ? `:${parsedAuthUrl.port}` : '';
+  if (host === '127.0.0.1' || host === '[::1]' || host === '::1') {
+    return {
+      rpID: 'localhost',
+      rpName,
+      origins: [`${parsedAuthUrl.protocol}//localhost${portStr}`],
+    };
+  }
+  return {
+    rpID,
+    rpName,
+    origins: [parsedAuthUrl.origin],
+  };
+}
 
 export type AppEnv = z.infer<typeof baseEnvSchema>;
 

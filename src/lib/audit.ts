@@ -124,7 +124,15 @@ function isSensitiveAuditKey(normalizedKey: string): boolean {
     normalizedKey === 'otp' ||
     normalizedKey === 'otpcode' ||
     normalizedKey === 'iv' ||
-    normalizedKey === 'initializationvector'
+    normalizedKey === 'initializationvector' ||
+    normalizedKey === 'publickey' ||
+    normalizedKey === 'credentialid' ||
+    normalizedKey === 'challenge' ||
+    normalizedKey === 'attestation' ||
+    normalizedKey === 'clientdatajson' ||
+    normalizedKey === 'authenticatordata' ||
+    normalizedKey === 'signature' ||
+    normalizedKey === 'rawid'
   );
 }
 
