@@ -57,14 +57,11 @@ function isLowCapabilityDevice(viewW: number): boolean {
   return false;
 }
 
-// Rasterize once per launch. Move the transparent layer on the compositor
-// instead of clearing and uploading a viewport-sized bitmap on every frame.
+// Paint once. Keep the large transparent layers still while tracing the seal;
+// only move them during the short handoff to the form or private view.
 function startLaunchDust(canvas: HTMLCanvasElement | null): () => void {
   if (!canvas) return () => {};
-  let drift: Animation | undefined;
   const release = () => {
-    drift?.cancel();
-    drift = undefined;
     if (canvas.width) canvas.width = 0;
     if (canvas.height) canvas.height = 0;
   };
@@ -89,12 +86,6 @@ function startLaunchDust(canvas: HTMLCanvasElement | null): () => void {
         ctx.arc(x * width + 8 * Math.sin(phase), y * height, radius, 0, Math.PI * 2);
         ctx.fill();
       }
-      drift = canvas.animate([
-        { transform: 'translate3d(0,0,0)', opacity: 0.9 },
-        { transform: 'translate3d(5px,-10px,0)', opacity: 0.75, offset: 0.32 },
-        { transform: 'translate3d(1px,-20px,0)', opacity: 1, offset: 0.65 },
-        { transform: 'translate3d(-4px,-32px,0)', opacity: 0 },
-      ], { duration: DIWAN_LAUNCH_DURATION_MS, delay: -getLaunchElapsedMs(), fill: 'both' });
     }
   } catch {
     // Decorative layer only. The logo and unlock timer remain independent.
@@ -613,9 +604,7 @@ const DiwanArchitecturalArches = React.memo(function DiwanArchitecturalArches({
         aria-hidden="true"
         className="block absolute inset-0 w-full h-full pointer-events-none select-none origin-center"
         style={{
-          transform: settled
-            ? 'translate3d(0, 0, 0) scale(1.26)'
-            : 'translate3d(0, 0, 0) scale(1.09)',
+          transform: settled ? 'translate3d(0, 0, 0) scale(1.26)' : 'none',
           opacity: settled ? 0.45 : 0.84,
         }}
       >
@@ -1003,6 +992,7 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
   const logoRef = useRef<SVGSVGElement>(null);
   const mottoRef = useRef<HTMLDivElement>(null);
   const cardWrapRef = useRef<HTMLDivElement>(null);
+  const didAnimate = useRef(false);
 
   useEffect(() => {
     if (!playIntro) {
@@ -1014,6 +1004,15 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
   }, [playIntro]);
 
   useIsomorphicLayoutEffect(() => {
+    // The SSR SVG already shows the complete lockup. Avoid rewriting every
+    // path during hydration, before the client decides whether to animate.
+    if (!isIntroActive && !didAnimate.current) {
+      if (!playIntro || resolveInitialLaunchDecision(pathname) === 'skip') {
+        document.documentElement.removeAttribute('data-diwan-launch');
+      }
+      return;
+    }
+    didAnimate.current = isIntroActive;
     const cardEl = cardWrapRef.current as (HTMLDivElement & { inert?: boolean }) | null;
     const hallEl = hallRef.current;
     const logoEl = logoRef.current;
@@ -1079,7 +1078,6 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
 
     // Apply compositor hints only while actively animating; lock card once at intro start.
     if (logoEl) logoEl.style.willChange = 'transform';
-    if (hallEl) hallEl.style.willChange = 'transform, opacity';
     if (cardEl) {
       cardEl.inert = true;
       cardEl.setAttribute('inert', '');
@@ -1192,9 +1190,13 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
         }
       }
 
-      if (hallEl) {
-        const hallScale = 1.09 - 0.09 * easeOutCubic(clampedT, 0, 2000) + 0.26 * fly;
+      if (hallEl && fly > 0) {
+        const hallScale = 1 + 0.26 * fly;
         const hallOpacity = 0.84 - 0.39 * fly;
+        if (cvEl && lastHallScaleQ !== Math.round(hallScale * 10000)) {
+          cvEl.style.opacity = String(1 - fly);
+          cvEl.style.transform = `translateY(${-12 * fly}px)`;
+        }
         const hallScaleQ = Math.round(hallScale * 10000);
         const hallOpacityQ = Math.round(hallOpacity * 1000);
         if (hallScaleQ !== lastHallScaleQ) {
@@ -1443,7 +1445,7 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
       releaseDust();
       clearAllCompositorHints();
     };
-  }, [isIntroActive, idPrefix]);
+  }, [isIntroActive, idPrefix, playIntro, pathname]);
 
   const content = typeof children === 'function' ? children({ isIntroActive }) : children;
 
@@ -1457,7 +1459,7 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
       style={STAGE_BG_STYLE}
       className="relative min-h-dvh w-full overflow-x-clip flex flex-col items-center justify-center px-[12px] sm:px-[16px] py-8 sm:py-10 gap-5 text-[#FCF7EA]"
     >
-      {/* Decorative architectural backdrop + floating gold particles (fixed, non-interactive, print-hidden) */}
+      {/* Architectural backdrop and gold dust stay independent of the moving seal. */}
       <div
         aria-hidden="true"
         data-diwan-launch-backdrop="true"
@@ -1515,12 +1517,11 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
   );
 }
 
-export function DiwanAuthStage(props: DiwanAuthStageProps) {
-  const settledFallbackContent =
-    typeof props.children === 'function'
-      ? props.children({ isIntroActive: false })
-      : props.children;
+function SettledAuthContent({ children }: DiwanAuthStageProps) {
+  return typeof children === 'function' ? children({ isIntroActive: false }) : children;
+}
 
+export function DiwanAuthStage(props: DiwanAuthStageProps) {
   return (
     <DiwanLaunchErrorBoundary
       fallback={
@@ -1543,7 +1544,7 @@ export function DiwanAuthStage(props: DiwanAuthStageProps) {
             data-testid="diwan-auth-card"
             className="diwan-launch-card w-full max-w-[408px] bg-[#FFFDF7] text-[#102F2B] rounded-[18px] shadow-[0_18px_52px_rgba(0,28,23,0.4)] ring-1 ring-inset ring-[#E3C88F] px-[18px] sm:px-[36px] pt-6 pb-7"
           >
-            {settledFallbackContent}
+            <SettledAuthContent>{props.children}</SettledAuthContent>
           </div>
         </div>
       }
@@ -1585,7 +1586,6 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
     }
 
     if (logoEl) logoEl.style.willChange = 'transform';
-    if (hallEl) hallEl.style.willChange = 'transform, opacity';
 
     let rafId = 0;
     let settled = false;
@@ -1626,8 +1626,8 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
         }
       }
 
-      if (hallEl) {
-        const hallScale = 1.09 - 0.09 * easeOutCubic(clampedT, 0, 2000) + 0.14 * dissolve;
+      if (hallEl && dissolve > 0) {
+        const hallScale = 1 + 0.14 * dissolve;
         const hallOpacity = 0.84 * (1 - 0.45 * dissolve);
         const hallScaleQ = Math.round(hallScale * 10000);
         const hallOpacityQ = Math.round(hallOpacity * 1000);
