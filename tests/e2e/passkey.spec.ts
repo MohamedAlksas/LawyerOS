@@ -482,3 +482,238 @@ test.describe('Diwan Passkey (WebAuthn) Browser Journeys', () => {
     }
   });
 });
+
+const SW_STATIC_ALLOWLIST = [
+  '/offline.html',
+  '/manifest.webmanifest',
+  '/icons/icon.svg',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/icons/icon-maskable.png',
+  '/fonts/noto-sans-arabic-400.woff2',
+  '/fonts/noto-sans-arabic-latin.woff2',
+] as const;
+
+test.describe('Diwan Passkey with Active Service Worker', () => {
+  test.use({ serviceWorkers: 'allow' });
+
+  test('executes full passkey + mandatory MFA auth journey under active SW control without caching auth/private data', async ({
+    page,
+  }) => {
+    const owner = await seedSyntheticOwner('sw-enabled');
+    const { cdp } = await enableVirtualAuthenticator(page);
+    const observedSensitiveValues = new Set<string>([
+      owner.email,
+      TEST_PASSWORD,
+      TEST_TOTP_SECRET,
+    ]);
+
+    const collectSessionCookieValues = async () => {
+      const cookies = await page.context().cookies();
+      for (const c of cookies) {
+        if (c.value && c.value.length >= 8) {
+          observedSensitiveValues.add(c.value);
+          try {
+            const decoded = decodeURIComponent(c.value);
+            if (decoded.length >= 8) observedSensitiveValues.add(decoded);
+            const rawToken = decoded.split('.')[0];
+            if (rawToken && rawToken.length >= 8) observedSensitiveValues.add(rawToken);
+          } catch {
+            // ignore malformed encoding
+          }
+        }
+      }
+    };
+
+    try {
+      // 1. Register and activate Service Worker on /login
+      await page.goto('/login');
+      const swRegisteredScriptUrl = await page.evaluate(async () => {
+        const reg = await navigator.serviceWorker.ready;
+        return reg.active?.scriptURL ?? reg.installing?.scriptURL ?? reg.waiting?.scriptURL ?? '';
+      });
+      expect(swRegisteredScriptUrl.endsWith('/sw.js')).toBe(true);
+
+      await page.reload();
+      await expect
+        .poll(async () => {
+          return page.evaluate(() => ({
+            controlled: Boolean(navigator.serviceWorker.controller),
+            scriptUrl: navigator.serviceWorker.controller?.scriptURL ?? '',
+          }));
+        })
+        .toEqual({
+          controlled: true,
+          scriptUrl: expect.stringMatching(/\/sw\.js$/),
+        });
+
+      // 2. Password + TOTP login -> enroll passkey -> reload -> still authenticated under active SW
+      await signInWithPasswordAndTotp(page, owner.email);
+      await collectSessionCookieValues();
+      await page.goto('/settings/security');
+      await expect(page.getByTestId('passkeys-empty-state')).toBeVisible();
+
+      await page.fill('#passkey-name', 'مفتاح عامل الخدمة');
+      await page.getByTestId('add-passkey-btn').click();
+      await expect(page.getByTestId('passkey-success-alert')).toBeVisible();
+      await expect(page.getByTestId('passkeys-list')).toContainText('مفتاح عامل الخدمة');
+
+      await page.reload();
+      await expect(page.getByTestId('passkeys-list')).toContainText('مفتاح عامل الخدمة');
+      const enrolledSessionCheck = await page.evaluate(async () => {
+        const res = await fetch('/api/auth/view-session', { cache: 'no-store' });
+        return {
+          status: res.status,
+          swControlled: Boolean(navigator.serviceWorker.controller),
+        };
+      });
+      expect(enrolledSessionCheck.status).toBe(200);
+      expect(enrolledSessionCheck.swControlled).toBe(true);
+
+      // 3. Sign out -> protected route redirects to /login and view-session returns 401
+      await signOutFromBrowser(page);
+      await page.goto('/settings/security');
+      await page.waitForURL('**/login*');
+      const signedOutStatus = await page.evaluate(async () => {
+        const res = await fetch('/api/auth/view-session', { cache: 'no-store' });
+        return res.status;
+      });
+      expect(signedOutStatus).toBe(401);
+
+      // 4. Passkey sign-in under active SW -> mandatory MFA gate enforced
+      const passkeySignInBtn = page.getByTestId('passkey-signin-btn');
+      await expect(passkeySignInBtn).toBeVisible();
+      const swBeforePk = await page.evaluate(() => Boolean(navigator.serviceWorker.controller));
+      expect(swBeforePk).toBe(true);
+
+      await passkeySignInBtn.click();
+      await page.waitForURL('**/verify*');
+      await expect(page.locator('h1')).toContainText('التحقق الثنائي');
+      await collectSessionCookieValues();
+
+      const preMfaOpsStatusOnVerify = await page.evaluate(async () => {
+        const res = await fetch('/api/operations/status', { cache: 'no-store' });
+        return res.status;
+      });
+      expect(preMfaOpsStatusOnVerify).toBe(401);
+
+      // Attempt protected page before completing MFA -> redirects to /login & /api/operations/status is 401
+      await page.goto('/settings/security');
+      await page.waitForURL('**/login*');
+      const preMfaOpsStatusAfterRedirect = await page.evaluate(async () => {
+        const res = await fetch('/api/operations/status', { cache: 'no-store' });
+        return res.status;
+      });
+      expect(preMfaOpsStatusAfterRedirect).toBe(401);
+
+      // Passkey sign-in again -> complete TOTP -> lands on authenticated app -> reload stays authenticated
+      await passkeySignInBtn.click();
+      await page.waitForURL('**/verify*');
+      await page.fill('#totpCode', await generateTotpCode());
+      await page.click('button[type="submit"]');
+      await page.waitForURL(
+        (url) => !url.pathname.includes('/verify') && !url.pathname.includes('/login')
+      );
+      await collectSessionCookieValues();
+
+      await page.reload();
+      const postMfaReloadCheck = await page.evaluate(async () => {
+        const res = await fetch('/api/auth/view-session', { cache: 'no-store' });
+        return {
+          status: res.status,
+          swControlled: Boolean(navigator.serviceWorker.controller),
+        };
+      });
+      expect(postMfaReloadCheck.status).toBe(200);
+      expect(postMfaReloadCheck.swControlled).toBe(true);
+
+      // 5. Sign out -> revoked session returns 401
+      await signOutFromBrowser(page);
+      const revokedStatus = await page.evaluate(async () => {
+        const res = await fetch('/api/auth/view-session', { cache: 'no-store' });
+        return res.status;
+      });
+      expect(revokedStatus).toBe(401);
+
+      // 6. Inspect window.caches thoroughly: only STATIC_ALLOWLIST, zero auth/private/secret leakage
+      const secretsList = Array.from(observedSensitiveValues);
+      const cacheAudit = await page.evaluate(
+        async ({ allowlist, secrets }) => {
+          const authRe = /^\/(?:api\/auth|login|verify)(?:\/|$)/;
+          const privateRe = /^\/(?:api|settings|reports|imports)(?:\/|$)/;
+          const cacheNames = await caches.keys();
+          const cachedPathnames: string[] = [];
+          let totalEntries = 0;
+          let authCacheEntryCount = 0;
+          let privateCacheEntryCount = 0;
+          let nonAllowlistedCount = 0;
+          let sensitiveBodyMatchCount = 0;
+
+          for (const cacheName of cacheNames) {
+            const cache = await caches.open(cacheName);
+            const requests = await cache.keys();
+            for (const req of requests) {
+              totalEntries += 1;
+              const pathname = new URL(req.url).pathname;
+              cachedPathnames.push(pathname);
+              if (authRe.test(pathname)) authCacheEntryCount += 1;
+              if (pathname === '/' || privateRe.test(pathname)) privateCacheEntryCount += 1;
+              if (!allowlist.includes(pathname)) nonAllowlistedCount += 1;
+
+              const match = await cache.match(req);
+              if (match) {
+                const bodyText = await match.text();
+                for (const secret of secrets) {
+                  if (secret && bodyText.includes(secret)) {
+                    sensitiveBodyMatchCount += 1;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+
+          return {
+            cacheCount: cacheNames.length,
+            totalEntries,
+            cachedPathnames: Array.from(new Set(cachedPathnames)).sort(),
+            authCacheEntryCount,
+            privateCacheEntryCount,
+            nonAllowlistedCount,
+            sensitiveBodyMatchCount,
+          };
+        },
+        { allowlist: [...SW_STATIC_ALLOWLIST] as string[], secrets: secretsList }
+      );
+
+      expect(cacheAudit.totalEntries).toBeGreaterThan(0);
+      expect(cacheAudit.authCacheEntryCount).toBe(0);
+      expect(cacheAudit.privateCacheEntryCount).toBe(0);
+      expect(cacheAudit.nonAllowlistedCount).toBe(0);
+      expect(cacheAudit.sensitiveBodyMatchCount).toBe(0);
+      for (const pathname of cacheAudit.cachedPathnames) {
+        expect(SW_STATIC_ALLOWLIST as readonly string[]).toContain(pathname);
+      }
+
+      const swProof = {
+        swRegistered: true,
+        swControlledAuthJourney: true,
+        passkeyEnrolledAndPersistedAcrossReload: true,
+        mfaRequiredBeforeProtectedAccess: true,
+        authenticatedAfterTotpAndReload: true,
+        revokedSessionRejectedAfterSignOut: true,
+        cacheCount: cacheAudit.cacheCount,
+        totalCacheEntries: cacheAudit.totalEntries,
+        cachedPathnamesCount: cacheAudit.cachedPathnames.length,
+        authCacheEntryCount: cacheAudit.authCacheEntryCount,
+        privateCacheEntryCount: cacheAudit.privateCacheEntryCount,
+        nonAllowlistedCount: cacheAudit.nonAllowlistedCount,
+        sensitiveBodyMatchCount: cacheAudit.sensitiveBodyMatchCount,
+      };
+      console.log(`PASSKEY_R3_SW_ENABLED_PROOF ${JSON.stringify(swProof)}`);
+    } finally {
+      await cdp.detach().catch(() => {});
+      await cleanupOwnerById(owner.id);
+    }
+  });
+});
