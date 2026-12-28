@@ -1,10 +1,16 @@
 import React from 'react';
+import { headers } from 'next/headers';
 import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError } from '@/modules/identity/types';
 import { authorize } from '@/modules/identity/authorize';
 import { getHomeOverview } from '@/modules/productivity/home-overview-service';
 import type { HomeOverviewDTO } from '@/modules/productivity/productivity-types';
+import {
+  HOME_SSR_FAULT_HEADER,
+  isHomeOverviewSsrFaultSeamEnabled,
+  shouldSimulateHomeOverviewSsrFailure,
+} from '@/lib/home-ssr-fault-seam';
 import { DashboardStatus } from '@/components/dashboard-status';
 import { DiwanHomeView } from '@/components/home/diwan-home-view';
 
@@ -40,6 +46,12 @@ export default async function HomePage() {
     let initialOverview: HomeOverviewDTO | null = null;
     let initialError: string | undefined;
     try {
+      if (isHomeOverviewSsrFaultSeamEnabled(process.env)) {
+        const faultHeader = (await headers()).get(HOME_SSR_FAULT_HEADER);
+        if (shouldSimulateHomeOverviewSsrFailure(process.env, faultHeader)) {
+          throw new Error('Simulated home overview SSR failure');
+        }
+      }
       initialOverview = await getHomeOverview(actor);
     } catch {
       console.error('[Home page] Failed to load home overview');
