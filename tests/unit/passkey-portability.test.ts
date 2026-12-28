@@ -71,6 +71,7 @@ describe('playwright.passkey.config.ts cross-platform portability', () => {
     expect(configSource).toContain('workers: 1');
     expect(configSource).toContain("trace: 'retain-on-failure'");
     expect(configSource).toContain("screenshot: 'only-on-failure'");
+    expect(configSource).toContain("serviceWorkers: 'block'");
     expect(configSource).toContain("outputDir: 'test-results/passkey'");
   });
 });

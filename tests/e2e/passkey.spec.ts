@@ -264,28 +264,43 @@ test.describe('Diwan Passkey (WebAuthn) Browser Journeys', () => {
       const authOptionsGate = new Promise<void>((resolve) => {
         releaseAuthOptions = resolve;
       });
+      let intercepted = false;
       let markAuthOptionsIntercepted!: () => void;
       const authOptionsIntercepted = new Promise<void>((resolve) => {
         markAuthOptionsIntercepted = resolve;
+      });
+      let markRouteSettled!: () => void;
+      const routeSettled = new Promise<void>((resolve) => {
+        markRouteSettled = resolve;
       });
       const authOptionsPattern = (url: URL) =>
         url.pathname === '/api/auth/passkey/generate-authenticate-options';
       await page.route(
         authOptionsPattern,
         async (route) => {
+          intercepted = true;
           markAuthOptionsIntercepted();
           await authOptionsGate;
-          await route.continue();
+          try {
+            await route.continue();
+          } finally {
+            markRouteSettled();
+          }
         },
         { times: 1 }
       );
-      await passkeySignInBtn.click();
-      await authOptionsIntercepted;
       try {
+        await passkeySignInBtn.click();
+        await authOptionsIntercepted;
         await expect(passkeySignInBtn).toBeDisabled();
         await expect(passkeySignInBtn).toContainText('جارٍ التحقق بمفتاح المرور...');
       } finally {
         releaseAuthOptions();
+        if (intercepted) {
+          await routeSettled;
+        } else {
+          await page.unroute(authOptionsPattern).catch(() => {});
+        }
       }
 
       await page.waitForURL('**/verify*');

@@ -44,6 +44,7 @@ export default defineConfig({
     baseURL: BASE_URL,
     locale: 'ar-EG',
     timezoneId: 'Africa/Cairo',
+    serviceWorkers: 'block',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },
