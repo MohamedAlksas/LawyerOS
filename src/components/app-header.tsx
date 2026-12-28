@@ -276,6 +276,7 @@ export function AppHeader({
 
         <Link
           href="/"
+          data-diwan-landing=""
           className="min-[1031px]:hidden flex shrink-0 min-h-[44px] max-w-full items-center gap-[8px] min-[740px]:gap-0 max-[360px]:gap-[6px] text-[#15594B] max-[739px]:text-white hover:opacity-90 focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 max-[739px]:focus-visible:outline-[#FFDB91] rounded-[10px] px-[4px]"
         >
           <DiwanCompactLockup
