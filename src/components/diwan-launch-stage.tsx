@@ -988,7 +988,7 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
       data-testid="diwan-auth-stage"
       data-diwan-launch-state={isIntroActive ? 'playing' : 'complete'}
       style={STAGE_BG_STYLE}
-      className="relative min-h-dvh w-full overflow-x-clip flex flex-col items-center justify-center px-4 py-8 sm:py-10 gap-5 text-[#FCF7EA]"
+      className="relative min-h-dvh w-full overflow-x-clip flex flex-col items-center justify-center px-[12px] sm:px-[16px] py-8 sm:py-10 gap-5 text-[#FCF7EA]"
     >
       {/* Decorative architectural backdrop + floating gold particles (fixed, non-interactive, print-hidden) */}
       <div
@@ -1038,7 +1038,7 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
         data-launch-playable={playIntro ? 'true' : 'false'}
         inert={isIntroActive}
         style={isIntroActive ? { opacity: 0 } : undefined}
-        className="diwan-launch-card relative z-10 w-full max-w-[408px] bg-[#FFFDF7] text-[#102F2B] rounded-[18px] shadow-[0_18px_52px_rgba(0,28,23,0.4)] ring-1 ring-inset ring-[#E3C88F] px-5 sm:px-9 pt-6 pb-7"
+        className="diwan-launch-card relative z-10 w-full max-w-[408px] bg-[#FFFDF7] text-[#102F2B] rounded-[18px] shadow-[0_18px_52px_rgba(0,28,23,0.4)] ring-1 ring-inset ring-[#E3C88F] px-[18px] sm:px-[36px] pt-6 pb-7"
       >
         {content}
       </div>
@@ -1061,17 +1061,18 @@ export function DiwanAuthStage(props: DiwanAuthStageProps) {
           data-testid="diwan-auth-stage"
           data-diwan-launch-state="complete"
           style={STAGE_BG_STYLE}
-          className="relative min-h-dvh w-full overflow-x-clip flex flex-col items-center justify-center px-4 py-8 sm:py-10 gap-5 text-[#FCF7EA]"
+          className="relative min-h-dvh w-full overflow-x-clip flex flex-col items-center justify-center px-[12px] sm:px-[16px] py-8 sm:py-10 gap-5 text-[#FCF7EA]"
         >
           <div className="w-[min(180px,54vw)] shrink-0">
             <DiwanCompactLockup
               variant="reversed"
               className="block w-full h-auto"
             />
+            <span className="sr-only">ديوان</span>
           </div>
           <div
             data-testid="diwan-auth-card"
-            className="diwan-launch-card w-full max-w-[408px] bg-[#FFFDF7] text-[#102F2B] rounded-[18px] shadow-[0_18px_52px_rgba(0,28,23,0.4)] ring-1 ring-inset ring-[#E3C88F] px-5 sm:px-9 pt-6 pb-7"
+            className="diwan-launch-card w-full max-w-[408px] bg-[#FFFDF7] text-[#102F2B] rounded-[18px] shadow-[0_18px_52px_rgba(0,28,23,0.4)] ring-1 ring-inset ring-[#E3C88F] px-[18px] sm:px-[36px] pt-6 pb-7"
           >
             {settledFallbackContent}
           </div>
@@ -1257,7 +1258,6 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
       lang="ar-EG"
       data-testid="diwan-launch-overlay"
       data-diwan-launch-state="playing"
-      aria-label="افتتاحية ديوان"
       style={STAGE_BG_STYLE}
       className="fixed inset-0 z-[70] overflow-hidden flex flex-col items-center justify-center px-4 text-[#FCF7EA] print:hidden select-none"
     >

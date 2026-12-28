@@ -287,7 +287,7 @@ export function AppHeader({
             <span className="hidden max-[739px]:inline font-bold text-[1.45rem] max-[360px]:text-[1.25rem] text-white leading-none whitespace-nowrap shrink-0">
               ديوان
             </span>
-            <span className="sr-only">ديوان</span>
+            <span className="sr-only max-[739px]:hidden">ديوان</span>
           </div>
         </Link>
 

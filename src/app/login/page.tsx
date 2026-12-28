@@ -149,14 +149,14 @@ function LoginForm() {
               role="alert"
               tabIndex={-1}
               data-diwan-stagger-item="true"
-              className="mb-4 p-3 bg-[#FFF4F4] border border-[#A4262C]/30 text-[#A4262C] text-sm rounded-[9px] flex items-center gap-2 focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
+              className="mb-4 p-3 bg-[#FFF4F4] border border-[#A4262C]/30 text-[#A4262C] text-sm rounded-[9px] flex items-center gap-2 focus:outline-[3px] focus:outline-solid focus:outline-[#A4262C] focus:outline-offset-2"
             >
               <span>{error || sessionBannerMessage}</span>
             </div>
           )}
 
-          <form onSubmit={(e) => handleSubmit(e, isIntroActive)} noValidate className="space-y-4">
-            <fieldset disabled={isIntroActive} className="contents">
+          <form onSubmit={(e) => handleSubmit(e, isIntroActive)} noValidate>
+            <fieldset disabled={isIntroActive} className="space-y-4 border-0 p-0 m-0 min-w-0">
               <div data-diwan-stagger-item="true">
                 <label htmlFor="email" className="block text-sm font-semibold text-[#102F2B] mb-1.5">
                   البريد الإلكتروني
@@ -171,7 +171,7 @@ function LoginForm() {
                     strokeLinejoin="round"
                     aria-hidden="true"
                     focusable="false"
-                    className="w-5 h-5 text-[#547269] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                    className="w-[20px] h-[20px] text-[#547269] pointer-events-none absolute right-[12px] top-1/2 -translate-y-1/2"
                   >
                     <rect x="2" y="4" width="20" height="16" rx="3" />
                     <path d="m3 6 9 7 9-7" />
@@ -190,7 +190,7 @@ function LoginForm() {
                     }}
                     aria-invalid={Boolean(fieldErrors.email || error)}
                     aria-describedby={fieldErrors.email ? 'login-email-error' : error ? 'login-error-alert' : undefined}
-                    className="w-full pr-10 pl-3 py-2 border border-[#74877E] rounded-[9px] text-[#102F2B] text-base bg-white focus:outline-none focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus:border-[#11574B] text-left min-h-[44px]"
+                    className="w-full pr-[40px] pl-[12px] py-2 border border-[#74877E] rounded-[9px] text-[#102F2B] text-base bg-white focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus:border-[#11574B] text-left min-h-[44px]"
                     placeholder="lawyer@example.com"
                   />
                 </div>
@@ -215,7 +215,7 @@ function LoginForm() {
                     strokeLinejoin="round"
                     aria-hidden="true"
                     focusable="false"
-                    className="w-5 h-5 text-[#547269] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                    className="w-[20px] h-[20px] text-[#547269] pointer-events-none absolute right-[12px] top-1/2 -translate-y-1/2"
                   >
                     <rect x="4" y="10" width="16" height="12" rx="3" />
                     <path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v2" />
@@ -234,7 +234,7 @@ function LoginForm() {
                     }}
                     aria-invalid={Boolean(fieldErrors.password || error)}
                     aria-describedby={fieldErrors.password ? 'login-password-error' : error ? 'login-error-alert' : undefined}
-                    className="w-full pr-10 pl-12 py-2 border border-[#74877E] rounded-[9px] text-[#102F2B] text-base bg-white focus:outline-none focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus:border-[#11574B] text-left min-h-[44px]"
+                    className="w-full pr-[40px] pl-[48px] py-2 border border-[#74877E] rounded-[9px] text-[#102F2B] text-base bg-white focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus:border-[#11574B] text-left min-h-[44px]"
                   />
                   <button
                     type="button"
@@ -242,7 +242,7 @@ function LoginForm() {
                     aria-label="إظهار كلمة المرور"
                     aria-pressed={showPassword}
                     onClick={() => setShowPassword((prev) => !prev)}
-                    className="absolute left-0.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-w-[44px] min-h-[44px] w-11 h-11 rounded-[8px] text-[#547269] hover:bg-[#EDF3EC] hover:text-[#102F2B] focus:outline-none focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-0"
+                    className="absolute left-[2px] top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-w-[44px] min-h-[44px] w-[44px] h-[44px] rounded-[8px] text-[#547269] hover:bg-[#EDF3EC] hover:text-[#102F2B] focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-0"
                   >
                     <svg
                       viewBox="0 0 24 24"
@@ -253,7 +253,7 @@ function LoginForm() {
                       strokeLinejoin="round"
                       aria-hidden="true"
                       focusable="false"
-                      className="w-5 h-5"
+                      className="w-[20px] h-[20px]"
                     >
                       <path d="M2 12Q12-4 22 12 12 28 2 12Z" />
                       <circle cx="12" cy="12" r="3" />
@@ -272,7 +272,7 @@ function LoginForm() {
                 <button
                   type="submit"
                   disabled={isLoading}
-                  className={`w-full py-2.5 px-4 bg-[#11574B] hover:bg-[#0C4339] text-white font-semibold rounded-[9px] transition-colors inline-flex items-center justify-center gap-2 focus:outline-none focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 min-h-[44px] ${
+                  className={`w-full py-2.5 px-4 bg-[#11574B] hover:bg-[#0C4339] text-white font-semibold rounded-[9px] transition-colors inline-flex items-center justify-center gap-2 focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 min-h-[44px] ${
                     isLoading ? 'opacity-50 cursor-wait' : ''
                   }`}
                 >

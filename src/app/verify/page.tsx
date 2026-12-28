@@ -190,7 +190,7 @@ function VerifyForm() {
                 setError(null);
               }}
               onKeyDown={handleMethodTabKeyDown}
-              className={`flex-1 py-2 text-sm font-medium border-b-2 text-center transition-colors min-h-[44px] focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 ${
+              className={`flex-1 py-2 text-sm font-medium border-b-2 text-center transition-colors min-h-[44px] focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 ${
                 method === 'totp'
                   ? 'border-[#11574B] text-[#11574B] font-semibold'
                   : 'border-transparent text-[#586E68] hover:text-[#102F2B]'
@@ -211,7 +211,7 @@ function VerifyForm() {
                 setError(null);
               }}
               onKeyDown={handleMethodTabKeyDown}
-              className={`flex-1 py-2 text-sm font-medium border-b-2 text-center transition-colors min-h-[44px] focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 ${
+              className={`flex-1 py-2 text-sm font-medium border-b-2 text-center transition-colors min-h-[44px] focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 ${
                 method === 'backup'
                   ? 'border-[#11574B] text-[#11574B] font-semibold'
                   : 'border-transparent text-[#586E68] hover:text-[#102F2B]'
@@ -242,10 +242,10 @@ function VerifyForm() {
                   }}
                   aria-invalid={Boolean(error)}
                   aria-describedby={error ? 'verify-error-alert' : undefined}
-                  className="w-full px-3 py-2 border border-[#74877E] rounded-[9px] text-[#102F2B] text-center tracking-widest text-xl font-mono bg-white focus:outline-none focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus:border-[#11574B] min-h-[44px]"
+                  className="w-full px-[12px] py-2 border border-[#74877E] rounded-[9px] text-[#102F2B] text-center tracking-widest text-xl font-mono bg-white focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus:border-[#11574B] min-h-[44px]"
                   placeholder="123456"
                 />
-                <div className="flex justify-between items-center text-sm text-[#586E68] mt-1.5">
+                <div className="flex flex-wrap justify-between items-center gap-2 text-sm text-[#586E68] mt-1.5">
                   <span>أدخل الرمز من تطبيق المصادقة (يدعم الأرقام العربية والإنجليزية).</span>
                   {totpCode.length > 0 && (() => {
                     const normalizedTotp = normalizeOtpDigits(totpCode).trim();
@@ -284,7 +284,7 @@ function VerifyForm() {
                   }}
                   aria-invalid={Boolean(error)}
                   aria-describedby={error ? 'verify-error-alert' : undefined}
-                  className="w-full px-3 py-2 border border-[#74877E] rounded-[9px] text-[#102F2B] text-center font-mono text-base bg-white focus:outline-none focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus:border-[#11574B] min-h-[44px]"
+                  className="w-full px-[12px] py-2 border border-[#74877E] rounded-[9px] text-[#102F2B] text-center font-mono text-base bg-white focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus:border-[#11574B] min-h-[44px]"
                   placeholder="xxxxx-xxxxx"
                 />
                 <p className="text-sm text-[#586E68] mt-1.5">
@@ -296,7 +296,7 @@ function VerifyForm() {
             <button
               type="submit"
               disabled={isLoading}
-              className="w-full py-2.5 px-4 bg-[#11574B] hover:bg-[#0C4339] disabled:opacity-50 text-white font-semibold rounded-[9px] transition-colors focus:outline-none focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 min-h-[44px]"
+              className="w-full py-2.5 px-4 bg-[#11574B] hover:bg-[#0C4339] disabled:opacity-50 text-white font-semibold rounded-[9px] transition-colors focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 min-h-[44px]"
             >
               {isLoading ? 'جارٍ التحقق...' : 'تأكيد ومتابعة'}
             </button>
@@ -308,7 +308,7 @@ function VerifyForm() {
               onClick={() =>
                 router.push(returnTo !== '/' ? `/login?returnTo=${encodeURIComponent(returnTo)}` : '/login')
               }
-              className="text-sm text-[#11574B] font-medium hover:underline min-h-[44px] inline-flex items-center justify-center px-3 py-2 rounded-[8px] focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
+              className="text-sm text-[#11574B] font-medium hover:underline min-h-[44px] inline-flex items-center justify-center px-3 py-2 rounded-[8px] focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
             >
               العودة إلى شاشة تسجيل الدخول
             </button>

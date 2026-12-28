@@ -358,5 +358,185 @@ test.describe('Diwan official branding & 3.6s launch animation @once', () => {
       await context.close();
     }
   });
+
+  test('keyboard Tab navigation renders visible >=2px solid focus outline on every /login control @once', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({ baseURL, reducedMotion: 'reduce' });
+    const page = await context.newPage();
+    try {
+      await page.goto(T04_ROUTES.login, { waitUntil: 'domcontentloaded' });
+      await expect(page.getByTestId('diwan-auth-stage')).toHaveAttribute(
+        'data-diwan-launch-state',
+        'complete'
+      );
+      await expect(page.locator('#email')).toBeEnabled();
+
+      await page.evaluate(() => {
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+      });
+
+      const controls = [
+        { name: '#email', locator: page.locator('#email') },
+        { name: '#password', locator: page.locator('#password') },
+        { name: 'password-visibility-toggle', locator: page.getByTestId('password-visibility-toggle') },
+        { name: 'submit (دخول)', locator: page.getByRole('button', { name: 'دخول' }) },
+      ];
+
+      for (const control of controls) {
+        await page.keyboard.press('Tab');
+        await expect(control.locator, `Expected ${control.name} to receive Tab focus`).toBeFocused();
+        const outline = await control.locator.evaluate((el) => {
+          const cs = window.getComputedStyle(el);
+          return {
+            outlineStyle: cs.outlineStyle,
+            outlineWidth: Number.parseFloat(cs.outlineWidth),
+            focusVisible: el.matches(':focus-visible'),
+          };
+        });
+        expect(outline.focusVisible, `${control.name} must match :focus-visible`).toBe(true);
+        expect(outline.outlineStyle, `${control.name} outlineStyle`).toBe('solid');
+        expect(outline.outlineWidth, `${control.name} outlineWidth`).toBeGreaterThanOrEqual(2);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('320px + 200% text scaling keeps /login inputs >=120px usable width without overflow and mobile AppHeader brand link resolves strictly to "ديوان" @once', async ({
+    browser,
+    t04WorkerSession,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+
+    // 1. Narrow 320px + 200% font scaling check on /login
+    const loginContext = await browser.newContext({
+      baseURL,
+      reducedMotion: 'reduce',
+      viewport: { width: 320, height: 640 },
+    });
+    const loginPage = await loginContext.newPage();
+    try {
+      await loginPage.goto(T04_ROUTES.login, { waitUntil: 'domcontentloaded' });
+      await expect(loginPage.getByTestId('diwan-auth-stage')).toHaveAttribute(
+        'data-diwan-launch-state',
+        'complete'
+      );
+      await loginPage.evaluate(async () => {
+        document.documentElement.style.fontSize = '32px';
+        await document.fonts.ready;
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        );
+      });
+
+      const metrics = await loginPage.evaluate(() => {
+        const innerWidthOf = (selector: string) => {
+          const el = document.querySelector(selector);
+          if (!el) return -1;
+          const rect = el.getBoundingClientRect();
+          const cs = window.getComputedStyle(el);
+          return (
+            rect.width -
+            Number.parseFloat(cs.paddingLeft) -
+            Number.parseFloat(cs.paddingRight) -
+            Number.parseFloat(cs.borderLeftWidth) -
+            Number.parseFloat(cs.borderRightWidth)
+          );
+        };
+        return {
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+          emailInnerWidth: innerWidthOf('#email'),
+          passwordInnerWidth: innerWidthOf('#password'),
+        };
+      });
+
+      expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
+      expect(metrics.emailInnerWidth, '#email inner content width at 320px/200%').toBeGreaterThanOrEqual(120);
+      expect(metrics.passwordInnerWidth, '#password inner content width at 320px/200%').toBeGreaterThanOrEqual(120);
+
+      const toggleBox = await loginPage.getByTestId('password-visibility-toggle').boundingBox();
+      expect(toggleBox).not.toBeNull();
+      expect(toggleBox!.width).toBeGreaterThanOrEqual(43.5);
+      expect(toggleBox!.height).toBeGreaterThanOrEqual(43.5);
+    } finally {
+      await loginContext.close();
+    }
+
+    // 2. Mobile 390x844 AppHeader home link accessible name resolves strictly to "ديوان"
+    const mobileContext = await browser.newContext({
+      baseURL,
+      reducedMotion: 'reduce',
+      viewport: { width: 390, height: 844 },
+    });
+    if (t04WorkerSession.storageState.cookies.length > 0) {
+      await mobileContext.addCookies(t04WorkerSession.storageState.cookies);
+    }
+    const mobilePage = await mobileContext.newPage();
+    try {
+      await mobilePage.goto(T04_ROUTES.home);
+      await expectShellReady(mobilePage);
+
+      const header = mobilePage.getByTestId(T04_TEST_IDS.appHeader);
+      await expect(header.getByRole('link', { name: 'ديوان', exact: true })).toHaveCount(1);
+
+      const unhiddenLinkText = await header.locator('a[href="/"]').evaluate((anchor) => {
+        const parts: string[] = [];
+        const walk = (node: Node) => {
+          if (node.nodeType === Node.ELEMENT_NODE) {
+            const el = node as HTMLElement;
+            if (el.getAttribute('aria-hidden') === 'true') return;
+            const cs = window.getComputedStyle(el);
+            if (cs.display === 'none' || cs.visibility === 'hidden') return;
+            el.childNodes.forEach(walk);
+          } else if (node.nodeType === Node.TEXT_NODE) {
+            const txt = (node.textContent ?? '').trim();
+            if (txt) parts.push(txt);
+          }
+        };
+        walk(anchor);
+        return parts.join(' ').trim();
+      });
+      expect(unhiddenLinkText).toBe('ديوان');
+    } finally {
+      await mobileContext.close();
+    }
+  });
+
+  test('fail-closed 401 on /api/auth/view-session during fresh authenticated launch dismisses overlay immediately and reveals protected-view-lock @once', async ({
+    browser,
+    t04WorkerSession,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({ baseURL });
+    if (t04WorkerSession.storageState.cookies.length > 0) {
+      await context.addCookies(t04WorkerSession.storageState.cookies);
+    }
+    const page = await context.newPage();
+    try {
+      await page.route('**/api/auth/view-session', async (route) => {
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'expired' }),
+        });
+      });
+
+      await page.goto(T04_ROUTES.home, { waitUntil: 'domcontentloaded' });
+
+      // Overlay must dismiss promptly on 401 (well before the 3.6s duration)
+      await expect(page.getByTestId('diwan-launch-overlay')).toHaveCount(0, {
+        timeout: 2_500,
+      });
+      await expect(page.getByTestId('protected-view-lock')).toBeVisible();
+      await expect(page.getByTestId(T04_TEST_IDS.mainContent)).toBeHidden();
+    } finally {
+      await context.close();
+    }
+  });
 });
 

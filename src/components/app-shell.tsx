@@ -387,6 +387,7 @@ export function AppShell({ children }: AppShellProps) {
 
   const commandPaletteEnabled =
     !isPublicAuthPage &&
+    !isLaunchOverlayActive &&
     sessionStatus === 'ready' &&
     !refreshingSession &&
     viewUser?.role === 'OWNER';
