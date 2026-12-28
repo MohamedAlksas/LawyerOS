@@ -47,7 +47,6 @@ export async function expectShellReady(page: Page): Promise<void> {
   await expect(page.getByTestId('main-content')).toBeVisible();
   // A verified home view can paint behind the intro before it accepts input.
   await expect(page.getByTestId('diwan-launch-overlay')).toHaveCount(0);
-  await expect(page.locator('[inert] #main-content')).toHaveCount(0);
   await expect(page.locator('html')).toHaveAttribute('lang', 'ar-EG');
   await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
 }

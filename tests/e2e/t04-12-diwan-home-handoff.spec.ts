@@ -39,6 +39,7 @@ test('verified home lands on the visible brand once, without interactive content
     await page.clock.resume();
     await expect(overlay).toHaveCount(0);
     await expectShellReady(page);
+    await expect(page.locator('[inert] #main-content')).toHaveCount(0);
     await expectNoPageOverflow(page);
     const target = page.locator('[data-diwan-landing]:visible');
     await expect(target).toHaveCSS('opacity', '1');
