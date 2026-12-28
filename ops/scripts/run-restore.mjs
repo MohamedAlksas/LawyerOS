@@ -370,6 +370,171 @@ function verifyLegacy52UpgradePlan({
   };
 }
 
+export function verifyReviewedPendingMigrations({
+  appliedMigrationNames,
+  expectedBaseMigrationCount,
+  expectedBaseLatestMigration,
+  migrationsDir = path.join(REPO_ROOT, 'prisma', 'migrations'),
+}) {
+  if (!Array.isArray(appliedMigrationNames)) {
+    throw new Error('CONTROLLED_UPGRADE_REJECTED: appliedMigrationNames must be an array');
+  }
+  if (!Number.isInteger(expectedBaseMigrationCount) || expectedBaseMigrationCount < 1) {
+    throw new Error('CONTROLLED_UPGRADE_REJECTED: expectedBaseMigrationCount must be a positive integer');
+  }
+  if (typeof expectedBaseLatestMigration !== 'string' || !expectedBaseLatestMigration.trim()) {
+    throw new Error('CONTROLLED_UPGRADE_REJECTED: expectedBaseLatestMigration must be a non-empty string');
+  }
+  const actualLatestMig =
+    appliedMigrationNames.length > 0 ? appliedMigrationNames[appliedMigrationNames.length - 1] : null;
+  if (
+    appliedMigrationNames.length !== expectedBaseMigrationCount ||
+    actualLatestMig !== expectedBaseLatestMigration
+  ) {
+    throw new Error(
+      `CONTROLLED_UPGRADE_REJECTED: expected ${expectedBaseMigrationCount} migrations ending at ${expectedBaseLatestMigration}, got count=${appliedMigrationNames.length} latest=${actualLatestMig}`
+    );
+  }
+  if (!fs.existsSync(migrationsDir) || fs.lstatSync(migrationsDir).isSymbolicLink() || !fs.lstatSync(migrationsDir).isDirectory()) {
+    throw new Error('CONTROLLED_UPGRADE_REJECTED: prisma/migrations directory is missing or unsafe');
+  }
+  const repoMigrations = readRepoMigrationNames(migrationsDir);
+  if (repoMigrations.length <= expectedBaseMigrationCount) {
+    throw new Error(
+      `CONTROLLED_UPGRADE_REJECTED: expected at least ${expectedBaseMigrationCount + 1} repository migrations, found ${repoMigrations.length}`
+    );
+  }
+  for (let i = 0; i < expectedBaseMigrationCount; i += 1) {
+    if (repoMigrations[i] !== appliedMigrationNames[i]) {
+      throw new Error(
+        `CONTROLLED_UPGRADE_REJECTED: migration history mismatch at index ${i} (db=${appliedMigrationNames[i]}, repo=${repoMigrations[i]})`
+      );
+    }
+  }
+  const pendingMigrations = repoMigrations.slice(expectedBaseMigrationCount);
+  if (pendingMigrations.length < 1) {
+    throw new Error('CONTROLLED_UPGRADE_REJECTED: no pending migrations found');
+  }
+  for (const migName of pendingMigrations) {
+    if (!Object.hasOwn(REVIEWED_FORWARD_SAFE_MIGRATIONS, migName)) {
+      throw new Error(
+        `CONTROLLED_UPGRADE_REJECTED: missing reviewed forward-safe pin for "${migName}"`
+      );
+    }
+    const pin = REVIEWED_FORWARD_SAFE_MIGRATIONS[migName];
+    const pendingSqlPath = path.join(migrationsDir, migName, 'migration.sql');
+    if (!fs.existsSync(pendingSqlPath)) {
+      throw new Error(
+        `CONTROLLED_UPGRADE_REJECTED: "${migName}" migration.sql is missing`
+      );
+    }
+    const sqlStat = fs.lstatSync(pendingSqlPath);
+    if (sqlStat.isSymbolicLink() || !sqlStat.isFile()) {
+      throw new Error(
+        `CONTROLLED_UPGRADE_REJECTED: "${migName}" migration.sql must be a regular non-symlink file`
+      );
+    }
+    const pendingSqlBytes = fs.readFileSync(pendingSqlPath);
+    const actualSha256 = crypto.createHash('sha256').update(pendingSqlBytes).digest('hex');
+    if (actualSha256 !== pin.sha256) {
+      throw new Error(
+        `CONTROLLED_UPGRADE_REJECTED: "${migName}" SHA-256 mismatch (expected ${pin.sha256}, got ${actualSha256})`
+      );
+    }
+    const actualGitBlobSha = computeGitBlobSha1(pendingSqlBytes);
+    if (actualGitBlobSha !== pin.gitBlobSha) {
+      throw new Error(
+        `CONTROLLED_UPGRADE_REJECTED: "${migName}" git blob SHA mismatch (expected ${pin.gitBlobSha}, got ${actualGitBlobSha})`
+      );
+    }
+    verifyAdditiveForwardSafeSql(pendingSqlBytes.toString('utf8'), pin);
+  }
+  return {
+    pendingMigrations,
+    expectedUpgradedCount: expectedBaseMigrationCount + pendingMigrations.length,
+    expectedLatestMigrationName: pendingMigrations[pendingMigrations.length - 1],
+  };
+}
+
+export async function runControlledDestinationUpgrade({
+  targetDbUrl,
+  sourceDbUrl,
+  expectedBaseMigrationCount,
+  expectedBaseLatestMigration,
+  migrationsDir = path.join(REPO_ROOT, 'prisma', 'migrations'),
+}) {
+  if (!resolveEffectiveRestoreMode().effective) {
+    throw new Error('RESTORE_MODE_REQUIRED: RESTORE_MODE=true must be explicitly set before controlled destination upgrade');
+  }
+  if (typeof targetDbUrl !== 'string' || !targetDbUrl.trim()) {
+    throw new Error('INVALID_TARGET_DB_URL: targetDbUrl is required');
+  }
+  if (sourceDbUrl && areDbUrlsSameTarget(targetDbUrl, sourceDbUrl)) {
+    throw new Error('UNSAFE_RESTORE_DESTINATION: refusing to run controlled upgrade against source database URL');
+  }
+
+  let appliedMigrationNames;
+  let latestMigrationName;
+  let plan;
+
+  const preClient = new Client({ connectionString: targetDbUrl });
+  await preClient.connect();
+  try {
+    const initialMigs = await queryMigrationState(preClient);
+    if (initialMigs.incompleteCount > 0) {
+      throw new Error(
+        `RESTORE_FAILED_MIGRATIONS_PRESENT: destination database has ${initialMigs.incompleteCount} unfinished/failed Prisma migration(s)`
+      );
+    }
+    appliedMigrationNames = initialMigs.appliedMigrationNames;
+    latestMigrationName = initialMigs.latestMigrationName;
+    plan = verifyReviewedPendingMigrations({
+      appliedMigrationNames,
+      expectedBaseMigrationCount,
+      expectedBaseLatestMigration,
+      migrationsDir,
+    });
+  } finally {
+    await preClient.end().catch(() => {});
+  }
+
+  runBoundedDestinationMigration(targetDbUrl, sourceDbUrl);
+
+  const postClient = new Client({ connectionString: targetDbUrl });
+  await postClient.connect();
+  try {
+    const postMigs = await queryMigrationState(postClient);
+    const expectedAppliedMigrationNames = [
+      ...appliedMigrationNames,
+      ...plan.pendingMigrations,
+    ];
+    const exactListMatches =
+      postMigs.appliedMigrationNames.length === expectedAppliedMigrationNames.length &&
+      postMigs.appliedMigrationNames.every((name, idx) => name === expectedAppliedMigrationNames[idx]);
+    if (
+      postMigs.incompleteCount > 0 ||
+      postMigs.appliedMigrationNames.length !== plan.expectedUpgradedCount ||
+      postMigs.latestMigrationName !== plan.expectedLatestMigrationName ||
+      !exactListMatches
+    ) {
+      throw new Error(
+        `CONTROLLED_UPGRADE_FAILED: post-upgrade verification failed (count=${postMigs.appliedMigrationNames.length}, expectedCount=${plan.expectedUpgradedCount}, latest=${postMigs.latestMigrationName}, expectedLatest=${plan.expectedLatestMigrationName}, exactListMatches=${exactListMatches}, incomplete=${postMigs.incompleteCount})`
+      );
+    }
+    return {
+      ok: true,
+      originalSchemaMigrationCount: appliedMigrationNames.length,
+      originalLatestMigrationName: latestMigrationName,
+      destinationSchemaMigrationCount: postMigs.appliedMigrationNames.length,
+      destinationLatestMigrationName: postMigs.latestMigrationName,
+      appliedMigrations: [...plan.pendingMigrations],
+      destinationSchemaUpgraded: true,
+    };
+  } finally {
+    await postClient.end().catch(() => {});
+  }
+}
+
 function buildPrismaMigrateChildEnv(targetDbUrl) {
   const allowKeys = [
     'PATH',
