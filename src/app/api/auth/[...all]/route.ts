@@ -1,9 +1,16 @@
 import { auth, getPrismaClient, getTrustedOrigins, isTrustedHostHeader } from '@/lib/auth';
-import { getEnv, parseTrustedProxyIps, redactErrorMessage } from '@/lib/env';
+import { getEnv, getPasskeyConfig, parseTrustedProxyIps, redactErrorMessage } from '@/lib/env';
 import { getIP } from 'better-auth/api';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireActor } from '@/modules/identity/require-actor';
 import { regenerateRecoveryCodes } from '@/modules/identity/recovery-codes';
+import {
+  PASSKEY_MAX_NAME_LENGTH,
+  assertFreshSessionForPasskeyManagement,
+  listUserPasskeys,
+  reauthenticateForFreshSession,
+  serializePasskeySummary,
+} from '@/modules/identity/passkeys';
 import {
   ACCOUNT_MAX_FAILED_ATTEMPTS,
   isAccountLocked,
@@ -29,6 +36,12 @@ import { stripCookiesByName } from '@/modules/identity/cookie-header';
 import { MAX_SESSION_LIFETIME_MS, INACTIVITY_TIMEOUT_MS } from '@/modules/identity/session-limits';
 
 const MAX_AUTH_BODY_BYTES = 32 * 1024; // 32 KiB
+const ALLOWED_GET_AUTH_PATHS = new Set([
+  '/api/auth/get-session',
+  '/api/auth/passkey/generate-register-options',
+  '/api/auth/passkey/generate-authenticate-options',
+  '/api/auth/passkey/list-user-passkeys',
+]);
 const ALLOWED_POST_AUTH_PATHS = new Set([
   '/api/auth/sign-in/email',
   '/api/auth/sign-out',
@@ -36,6 +49,17 @@ const ALLOWED_POST_AUTH_PATHS = new Set([
   '/api/auth/two-factor/verify-totp',
   '/api/auth/two-factor/verify-backup-code',
   '/api/auth/two-factor/generate-backup-codes',
+  '/api/auth/passkey/verify-registration',
+  '/api/auth/passkey/verify-authentication',
+  '/api/auth/passkey/delete-passkey',
+  '/api/auth/passkey/update-passkey',
+  '/api/auth/passkey/reauthenticate',
+]);
+const PASSKEY_CEREMONY_PATHS = new Set([
+  '/api/auth/passkey/generate-register-options',
+  '/api/auth/passkey/generate-authenticate-options',
+  '/api/auth/passkey/verify-registration',
+  '/api/auth/passkey/verify-authentication',
 ]);
 
 function isMalformedAuthPath(pathname: string): boolean {
@@ -91,6 +115,35 @@ function verifyAuthRequestOrigin(request: NextRequest): NextResponse | null {
     );
   }
   return null;
+}
+
+function verifyPasskeyRequestOrigin(request: NextRequest): NextResponse | null {
+  try {
+    const allowedOrigins = new Set(getPasskeyConfig().origins);
+    const host = request.headers.get('host');
+    if (host !== null && !isTrustedHostHeader(host, allowedOrigins)) {
+      return noStoreJson({ error: 'نطاق مفتاح المرور (RP/Origin) غير مسموح به.' }, { status: 403 });
+    }
+    const origin = request.headers.get('origin');
+    if (request.method === 'POST') {
+      if (!origin || !allowedOrigins.has(origin)) {
+        return noStoreJson({ error: 'مصدر الطلب غير مسموح به لمفتاح المرور.' }, { status: 403 });
+      }
+    } else if (origin !== null && !allowedOrigins.has(origin)) {
+      return noStoreJson({ error: 'مصدر الطلب غير مسموح به لمفتاح المرور.' }, { status: 403 });
+    }
+  } catch {
+    return noStoreJson(
+      { error: 'حدث خطأ غير متوقع أثناء التحقق من إعدادات مفاتيح المرور.' },
+      { status: 500 }
+    );
+  }
+  return null;
+}
+
+function signSessionCookieValue(token: string, secret: string): string {
+  const sig = createHmac('sha256', secret).update(token).digest('base64');
+  return `${token}.${sig}`;
 }
 
 async function readBoundedAuthBody(
@@ -186,7 +239,10 @@ function buildBoundedNextRequest(request: NextRequest, bodyBytes: Buffer | null)
   }
   const nextHeaders = new Headers(request.headers);
   nextHeaders.delete('content-length');
-  if (request.nextUrl.pathname === '/api/auth/sign-in/email') {
+  if (
+    request.nextUrl.pathname === '/api/auth/sign-in/email' ||
+    request.nextUrl.pathname === '/api/auth/passkey/verify-authentication'
+  ) {
     const cleaned = stripTrustedDeviceCookieHeader(nextHeaders.get('cookie'));
     if (cleaned === '') {
       nextHeaders.delete('cookie');
@@ -352,8 +408,11 @@ async function handleAuthSecurityGuards(
   request: NextRequest,
   normalizedPath: string
 ): Promise<NextResponse | null> {
-  // R02: Strip trusted device cookies on sign-in
-  if (normalizedPath === '/api/auth/sign-in/email') {
+  // R02: Strip trusted device cookies on sign-in and passkey verification
+  if (
+    normalizedPath === '/api/auth/sign-in/email' ||
+    normalizedPath === '/api/auth/passkey/verify-authentication'
+  ) {
     const cleaned = stripTrustedDeviceCookieHeader(request.headers.get('cookie'));
     if (cleaned !== null) {
       try {
@@ -365,11 +424,14 @@ async function handleAuthSecurityGuards(
   }
 
   const isSessionLifecycleExempt =
-    request.method === 'POST' &&
-    (normalizedPath === '/api/auth/sign-out' ||
-      normalizedPath === '/api/auth/sign-in/email' ||
-      normalizedPath === '/api/auth/two-factor/verify-totp' ||
-      normalizedPath === '/api/auth/two-factor/verify-backup-code');
+    (request.method === 'POST' &&
+      (normalizedPath === '/api/auth/sign-out' ||
+        normalizedPath === '/api/auth/sign-in/email' ||
+        normalizedPath === '/api/auth/passkey/verify-authentication' ||
+        normalizedPath === '/api/auth/two-factor/verify-totp' ||
+        normalizedPath === '/api/auth/two-factor/verify-backup-code')) ||
+    (request.method === 'GET' &&
+      normalizedPath === '/api/auth/passkey/generate-authenticate-options');
 
   // B1 / B2: Resolve verified session authoritatively through provider without refresh/cache
   const cookieHeader = request.headers.get('cookie');
@@ -505,7 +567,11 @@ async function privateAuthResponse(response: Response): Promise<Response> {
   try {
     const data: unknown = JSON.parse(text);
     return new Response(
-      JSON.stringify(data, (key, value) => (key === 'token' ? undefined : value)),
+      JSON.stringify(data, (key, value) =>
+        key === 'token' || key === 'publicKey' || key === 'credentialID'
+          ? undefined
+          : value
+      ),
       {
         status: response.status,
         headers,
@@ -519,17 +585,88 @@ async function privateAuthResponse(response: Response): Promise<Response> {
   }
 }
 
+function mapPasskeyAuthError(err: unknown): NextResponse {
+  if (err instanceof AuthenticationError) {
+    if (err.code === 'RATE_LIMITED' || err.code === 'ACCOUNT_LOCKED') {
+      return noStoreJson({ error: err.message, code: err.code }, { status: 429 });
+    }
+    if (err.code === 'SESSION_NOT_FRESH') {
+      return noStoreJson({ error: err.message, code: 'SESSION_NOT_FRESH' }, { status: 403 });
+    }
+    if (err.code === 'MFA_REQUIRED') {
+      const mfaRes = noStoreJson({ error: err.message, code: 'MFA_REQUIRED' }, { status: 403 });
+      clearAuthCookie(mfaRes, 'better-auth.session_token');
+      clearAuthCookie(mfaRes, '__Secure-better-auth.session_token');
+      return mfaRes;
+    }
+    if (
+      err.code === 'UNAUTHENTICATED' ||
+      err.code === 'SESSION_EXPIRED' ||
+      err.code === 'SESSION_INACTIVE'
+    ) {
+      const authRes = noStoreJson({ error: err.message, code: err.code }, { status: 401 });
+      if (err.code === 'SESSION_EXPIRED' || err.code === 'SESSION_INACTIVE') {
+        clearAuthCookie(authRes, 'better-auth.session_token');
+        clearAuthCookie(authRes, '__Secure-better-auth.session_token');
+      }
+      return authRes;
+    }
+    return noStoreJson(
+      {
+        error: err.message,
+        code: err.code,
+        ...(err.remainingAttempts !== undefined
+          ? { remainingAttempts: err.remainingAttempts }
+          : {}),
+      },
+      { status: 400 }
+    );
+  }
+  if (err instanceof AuthorizationError) {
+    return noStoreJson({ error: err.message, code: 'FORBIDDEN' }, { status: 403 });
+  }
+  return noStoreJson(
+    { error: 'حدث خطأ غير متوقع أثناء معالجة طلب مفتاح المرور.' },
+    { status: 500 }
+  );
+}
+
 export async function GET(request: NextRequest) {
   const originBlocked = verifyAuthRequestOrigin(request);
   if (originBlocked) return originBlocked;
 
   const normalizedPath = request.nextUrl.pathname;
-  if (isMalformedAuthPath(normalizedPath) || normalizedPath !== '/api/auth/get-session') {
+  if (isMalformedAuthPath(normalizedPath) || !ALLOWED_GET_AUTH_PATHS.has(normalizedPath)) {
     return noStoreJson({ error: 'المسار غير موجود.' }, { status: 404 });
+  }
+
+  if (PASSKEY_CEREMONY_PATHS.has(normalizedPath)) {
+    const passkeyOriginBlocked = verifyPasskeyRequestOrigin(request);
+    if (passkeyOriginBlocked) return passkeyOriginBlocked;
   }
 
   const blocked = await handleAuthSecurityGuards(request, normalizedPath);
   if (blocked) return blocked;
+
+  if (normalizedPath === '/api/auth/passkey/list-user-passkeys') {
+    try {
+      const actor = await requireActor({ headers: request.headers });
+      const passkeys = await listUserPasskeys(actor.id);
+      return noStoreJson(passkeys.map(serializePasskeySummary), { status: 200 });
+    } catch (err) {
+      return mapPasskeyAuthError(err);
+    }
+  }
+
+  if (normalizedPath === '/api/auth/passkey/generate-register-options') {
+    try {
+      const actor = await requireActor({ headers: request.headers });
+      await assertFreshSessionForPasskeyManagement(actor.sessionId, actor.id);
+    } catch (err) {
+      return mapPasskeyAuthError(err);
+    }
+  }
+
   return privateAuthResponse(await auth.handler(request));
 }
 
@@ -565,8 +702,14 @@ export async function POST(request: NextRequest) {
     return noStoreJson({ error: 'المسار غير موجود.' }, { status: 404 });
   }
 
+  if (PASSKEY_CEREMONY_PATHS.has(normalizedPath)) {
+    const passkeyOriginBlocked = verifyPasskeyRequestOrigin(request);
+    if (passkeyOriginBlocked) return passkeyOriginBlocked;
+  }
+
   const skipsGuard =
-    normalizedPath === '/api/auth/two-factor/generate-backup-codes';
+    normalizedPath === '/api/auth/two-factor/generate-backup-codes' ||
+    normalizedPath === '/api/auth/passkey/reauthenticate';
 
   if (!skipsGuard) {
     const blocked = await handleAuthSecurityGuards(request, normalizedPath);
@@ -578,6 +721,225 @@ export async function POST(request: NextRequest) {
 
   const boundedRequest = buildBoundedNextRequest(request, bodyBytes);
   const clientIp = resolveAuthClientIp(boundedRequest);
+
+  // Step-up reauthentication endpoint: verifies password (+ TOTP for OWNER / 2FA accounts)
+  // and rotates the caller's session to a fresh session row before passkey enrollment/removal.
+  if (normalizedPath === '/api/auth/passkey/reauthenticate') {
+    const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    if (contentType !== 'application/json') {
+      return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
+    }
+    try {
+      const actor = await requireActor({ headers: boundedRequest.headers });
+      const body = parseBoundedJsonObject(bodyBytes);
+      if (!body) {
+        return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
+      }
+      const currentPassword =
+        typeof body.currentPassword === 'string'
+          ? body.currentPassword
+          : typeof body.password === 'string'
+            ? body.password
+            : '';
+      const totpCode = typeof body.totpCode === 'string' ? body.totpCode : undefined;
+      if (!currentPassword.trim()) {
+        return noStoreJson(
+          { error: 'كلمة المرور الحالية مطلوبة لتأكيد الهوية.', code: 'INVALID_CREDENTIALS' },
+          { status: 400 }
+        );
+      }
+
+      const fresh = await reauthenticateForFreshSession(actor, {
+        currentPassword,
+        totpCode,
+        ipAddress: clientIp,
+        userAgent: boundedRequest.headers.get('user-agent'),
+      });
+      const activeSessionName = getActiveSessionCookieName();
+      const signedValue = signSessionCookieValue(
+        fresh.sessionToken,
+        getEnv().BETTER_AUTH_SECRET
+      );
+      const res = noStoreJson(
+        {
+          status: true,
+          freshUntil: fresh.freshUntil.toISOString(),
+        },
+        { status: 200 }
+      );
+      res.cookies.set(activeSessionName, signedValue, {
+        path: '/',
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: isHttpsAuthUrl(),
+        maxAge: 12 * 3600,
+      });
+      return res;
+    } catch (err) {
+      return mapPasskeyAuthError(err);
+    }
+  }
+
+  // Passkey registration verification: enforce active MFA actor, fresh session, and forbid createSession
+  if (normalizedPath === '/api/auth/passkey/verify-registration') {
+    const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    if (contentType !== 'application/json') {
+      return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
+    }
+    const body = parseBoundedJsonObject(bodyBytes);
+    if (!body) {
+      return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
+    }
+    if (body.createSession === true) {
+      return noStoreJson({ error: 'إنشاء جلسة أثناء التسجيل غير مسموح به.' }, { status: 400 });
+    }
+    if (typeof body.name === 'string' && body.name.trim().length > PASSKEY_MAX_NAME_LENGTH) {
+      return noStoreJson(
+        { error: `اسم مفتاح المرور يجب ألا يتجاوز ${PASSKEY_MAX_NAME_LENGTH} حرفاً.` },
+        { status: 400 }
+      );
+    }
+    let actorId: string;
+    try {
+      const actor = await requireActor({ headers: boundedRequest.headers });
+      await assertFreshSessionForPasskeyManagement(actor.sessionId, actor.id);
+      actorId = actor.id;
+    } catch (err) {
+      return mapPasskeyAuthError(err);
+    }
+    const sanitizedBody = { ...body };
+    delete sanitizedBody.createSession;
+    const nextHeaders = new Headers(boundedRequest.headers);
+    nextHeaders.delete('content-length');
+    const regReq = new NextRequest(boundedRequest.url, {
+      method: boundedRequest.method,
+      headers: nextHeaders,
+      body: JSON.stringify(sanitizedBody),
+    });
+    const regRes = await auth.handler(regReq);
+    if (regRes.ok) {
+      const cloned = (await regRes.clone().json().catch(() => null)) as {
+        id?: unknown;
+        deviceType?: unknown;
+        backedUp?: unknown;
+      } | null;
+      await auditIdentityOutcome(actorId, 'REGISTER_PASSKEY', {
+        changedFields: {
+          passkeyId: typeof cloned?.id === 'string' ? cloned.id : undefined,
+          deviceType: typeof cloned?.deviceType === 'string' ? cloned.deviceType : undefined,
+          backedUp: typeof cloned?.backedUp === 'boolean' ? cloned.backedUp : undefined,
+        },
+      });
+    }
+    return privateAuthResponse(regRes);
+  }
+
+  // Passkey delete: enforce active MFA actor, fresh session, and strict ownership check
+  if (normalizedPath === '/api/auth/passkey/delete-passkey') {
+    const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    if (contentType !== 'application/json') {
+      return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
+    }
+    const body = parseBoundedJsonObject(bodyBytes);
+    if (!body || typeof body.id !== 'string' || !body.id.trim()) {
+      return noStoreJson({ error: 'معرّف مفتاح المرور غير صالح.' }, { status: 400 });
+    }
+    const passkeyId = body.id.trim();
+    let actorId: string;
+    try {
+      const actor = await requireActor({ headers: boundedRequest.headers });
+      await assertFreshSessionForPasskeyManagement(actor.sessionId, actor.id);
+      actorId = actor.id;
+    } catch (err) {
+      return mapPasskeyAuthError(err);
+    }
+    const existing = await getPrismaClient().passkey.findUnique({
+      where: { id: passkeyId },
+      select: { id: true, userId: true },
+    });
+    if (!existing) {
+      await auditIdentityOutcome(actorId, 'REJECT_DELETE_PASSKEY', {
+        changedFields: { passkeyId, reason: 'NOT_FOUND' },
+      });
+      return noStoreJson({ error: 'مفتاح المرور غير موجود.' }, { status: 404 });
+    }
+    if (existing.userId !== actorId) {
+      await auditIdentityOutcome(actorId, 'REJECT_DELETE_PASSKEY', {
+        changedFields: { passkeyId, reason: 'CROSS_ACCOUNT_DENIED' },
+      });
+      return noStoreJson({ error: 'غير مصرح بحذف هذا المفتاح.' }, { status: 403 });
+    }
+    const delRes = await auth.handler(boundedRequest);
+    if (delRes.ok) {
+      await auditIdentityOutcome(actorId, 'DELETE_PASSKEY', {
+        changedFields: { passkeyId },
+      });
+    }
+    return privateAuthResponse(delRes);
+  }
+
+  // Passkey rename: enforce active MFA actor, bounded name, and strict ownership check
+  if (normalizedPath === '/api/auth/passkey/update-passkey') {
+    const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    if (contentType !== 'application/json') {
+      return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
+    }
+    const body = parseBoundedJsonObject(bodyBytes);
+    if (
+      !body ||
+      typeof body.id !== 'string' ||
+      !body.id.trim() ||
+      typeof body.name !== 'string' ||
+      !body.name.trim()
+    ) {
+      return noStoreJson({ error: 'بيانات تحديث مفتاح المرور غير صالحة.' }, { status: 400 });
+    }
+    const passkeyId = body.id.trim();
+    const cleanName = body.name.trim();
+    if (cleanName.length > PASSKEY_MAX_NAME_LENGTH) {
+      return noStoreJson(
+        { error: `اسم مفتاح المرور يجب ألا يتجاوز ${PASSKEY_MAX_NAME_LENGTH} حرفاً.` },
+        { status: 400 }
+      );
+    }
+    let actorId: string;
+    try {
+      const actor = await requireActor({ headers: boundedRequest.headers });
+      actorId = actor.id;
+    } catch (err) {
+      return mapPasskeyAuthError(err);
+    }
+    const existing = await getPrismaClient().passkey.findUnique({
+      where: { id: passkeyId },
+      select: { id: true, userId: true },
+    });
+    if (!existing) {
+      await auditIdentityOutcome(actorId, 'REJECT_UPDATE_PASSKEY', {
+        changedFields: { passkeyId, reason: 'NOT_FOUND' },
+      });
+      return noStoreJson({ error: 'مفتاح المرور غير موجود.' }, { status: 404 });
+    }
+    if (existing.userId !== actorId) {
+      await auditIdentityOutcome(actorId, 'REJECT_UPDATE_PASSKEY', {
+        changedFields: { passkeyId, reason: 'CROSS_ACCOUNT_DENIED' },
+      });
+      return noStoreJson({ error: 'غير مصرح بتعديل هذا المفتاح.' }, { status: 403 });
+    }
+    const nextHeaders = new Headers(boundedRequest.headers);
+    nextHeaders.delete('content-length');
+    const updReq = new NextRequest(boundedRequest.url, {
+      method: boundedRequest.method,
+      headers: nextHeaders,
+      body: JSON.stringify({ id: passkeyId, name: cleanName }),
+    });
+    const updRes = await auth.handler(updReq);
+    if (updRes.ok) {
+      await auditIdentityOutcome(actorId, 'UPDATE_PASSKEY', {
+        changedFields: { passkeyId },
+      });
+    }
+    return privateAuthResponse(updRes);
+  }
 
   // F06 & R11-03: Intercept raw POST /api/auth/two-factor/generate-backup-codes to enforce
   // Identity authorization, password reauthentication, and atomic lockout budget
@@ -640,13 +1002,50 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  // R11-01 & R13-01: In POST /api/auth/sign-in/email:
+  // R11-01 & R13-01: In POST /api/auth/sign-in/email and /api/auth/passkey/verify-authentication:
   // Capture user's current credentialVersion before Better Auth executes.
   // Fail closed immediately with HTTP 500 if database query throws.
   let signInUserCredentialVersion: number | null = null;
   let signInUserId: string | null = null;
   let normalizedSignInEmail: string | null = null;
   let signInJsonBody: Record<string, unknown> | null = null;
+  const isPasskeySignIn = normalizedPath === '/api/auth/passkey/verify-authentication';
+  if (isPasskeySignIn) {
+    const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    if (contentType !== 'application/json') {
+      return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
+    }
+    const parsedPasskeyBody = parseBoundedJsonObject(bodyBytes);
+    if (
+      !parsedPasskeyBody ||
+      !parsedPasskeyBody.response ||
+      typeof parsedPasskeyBody.response !== 'object' ||
+      Array.isArray(parsedPasskeyBody.response)
+    ) {
+      return noStoreJson({ error: 'صيغة طلب مفتاح المرور غير صالحة.' }, { status: 400 });
+    }
+    const respObj = parsedPasskeyBody.response as Record<string, unknown>;
+    if (typeof respObj.id === 'string' && respObj.id.trim().length > 0) {
+      try {
+        const pkRow = await getPrismaClient().passkey.findUnique({
+          where: { credentialID: respObj.id },
+          select: {
+            userId: true,
+            user: { select: { credentialVersion: true } },
+          },
+        });
+        if (pkRow) {
+          signInUserId = pkRow.userId;
+          signInUserCredentialVersion = pkRow.user.credentialVersion;
+        }
+      } catch {
+        return noStoreJson(
+          { error: 'فشل في قراءة حالة أمان الحساب. يرجى إعادة المحاولة.' },
+          { status: 500 }
+        );
+      }
+    }
+  }
   if (normalizedPath === '/api/auth/sign-in/email') {
     const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
     if (contentType !== 'application/json' && contentType !== 'application/x-www-form-urlencoded') {
@@ -1023,16 +1422,20 @@ export async function POST(request: NextRequest) {
     response: Response;
     earlyReturn?: NextResponse;
   }> => {
-    if (normalizedPath === '/api/auth/sign-in/email' && signInUserId) {
+    if ((normalizedPath === '/api/auth/sign-in/email' || isPasskeySignIn) && signInUserId) {
       try {
         if (
           (await isSignInLocked(signInUserId, clientIp)) ||
           (await isAccountLocked(signInUserId)) ||
           (await isTwoFactorLocked(signInUserId))
         ) {
-          await auditIdentityOutcome(signInUserId, 'SIGN_IN_PASSWORD_FAILED', {
-            changedFields: { locked: true },
-          });
+          await auditIdentityOutcome(
+            signInUserId,
+            isPasskeySignIn ? 'SIGN_IN_PASSKEY_FAILED' : 'SIGN_IN_PASSWORD_FAILED',
+            {
+              changedFields: { locked: true },
+            }
+          );
           return {
             response: new Response(null, { status: 429 }),
             earlyReturn: noStoreJson(
@@ -1165,11 +1568,34 @@ export async function POST(request: NextRequest) {
     }
 
     if (
-      normalizedPath === '/api/auth/sign-in/email' &&
+      (normalizedPath === '/api/auth/sign-in/email' || isPasskeySignIn) &&
       authResponse.ok &&
       signInUserId
     ) {
       await resetSignInAuthFailure(signInUserId, clientIp).catch(() => {});
+    }
+
+    if (isPasskeySignIn && !authResponse.ok && signInUserId) {
+      try {
+        const lockRes = await recordSignInAuthFailure(signInUserId, clientIp);
+        await auditIdentityOutcome(signInUserId, 'SIGN_IN_PASSKEY_FAILED', {
+          changedFields: { locked: lockRes.locked },
+        });
+        if (lockRes.locked) {
+          return {
+            response: authResponse,
+            earlyReturn: noStoreJson(
+              {
+                error: `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${ACCOUNT_MAX_FAILED_ATTEMPTS} محاولات). تم قفل الحساب مؤقتاً لمدة 15 دقيقة.`,
+                code: 'RATE_LIMITED',
+              },
+              { status: 429 }
+            ),
+          };
+        }
+      } catch {
+        console.error('[Identity Audit] Failed to record failed passkey sign-in audit');
+      }
     }
 
     if (
@@ -1215,7 +1641,7 @@ export async function POST(request: NextRequest) {
   };
 
   const authLockUserId =
-    normalizedPath === '/api/auth/sign-in/email' && signInUserId
+    (normalizedPath === '/api/auth/sign-in/email' || isPasskeySignIn) && signInUserId
       ? `sign-in:${signInUserId}:${clientIp ?? 'unknown'}`
       : (signInUserId ?? passwordChangeUserId ?? targetUserId);
   const { response, earlyReturn } = authLockUserId
@@ -1230,10 +1656,10 @@ export async function POST(request: NextRequest) {
     await auditIdentityOutcome(signOutUserId, 'SIGN_OUT');
   }
 
-  // R11-01 & R12-01: In POST /api/auth/sign-in/email:
+  // R11-01 & R12-01: In POST /api/auth/sign-in/email and /api/auth/passkey/verify-authentication:
   // When Better Auth issues a 2FA challenge cookie, stamp companion record in verification:
   // identifier: '2fa-cred-ver-' + verifUserId + '-' + rawToken, value: String(userCredentialVersion), with matching expiresAt.
-  if (normalizedPath === '/api/auth/sign-in/email') {
+  if (normalizedPath === '/api/auth/sign-in/email' || isPasskeySignIn) {
 
     const setCookies = response.headers.getSetCookie?.() || [
       response.headers.get('set-cookie') || '',
@@ -1284,9 +1710,15 @@ export async function POST(request: NextRequest) {
             expiresAt,
           },
         });
-        await auditIdentityOutcome(verifUserId, 'SIGN_IN_MFA_CHALLENGE_ISSUED', {
-          failClosed: true,
-        });
+        await auditIdentityOutcome(
+          verifUserId,
+          isPasskeySignIn
+            ? 'SIGN_IN_PASSKEY_MFA_CHALLENGE_ISSUED'
+            : 'SIGN_IN_MFA_CHALLENGE_ISSUED',
+          {
+            failClosed: true,
+          }
+        );
       } catch {
         // R12-01: Prevent companion insert failure suppression!
         // If inserting 2fa-cred-ver-${verifUserId}-${rawToken} fails, clean up created verification record,
@@ -1358,7 +1790,10 @@ export async function POST(request: NextRequest) {
           );
           clearAuthCookie(mfaBlockedRes, 'better-auth.session_token');
           clearAuthCookie(mfaBlockedRes, '__Secure-better-auth.session_token');
-          await auditIdentityOutcome(session.userId, 'REJECT_SIGN_IN_DIRECT');
+          await auditIdentityOutcome(
+            session.userId,
+            isPasskeySignIn ? 'REJECT_PASSKEY_SIGN_IN_DIRECT' : 'REJECT_SIGN_IN_DIRECT'
+          );
           return mfaBlockedRes;
         }
         if (postUser.credentialVersion !== signInUserCredentialVersion) {
@@ -1369,7 +1804,10 @@ export async function POST(request: NextRequest) {
           );
           clearAuthCookie(rotatedRes, 'better-auth.session_token');
           clearAuthCookie(rotatedRes, '__Secure-better-auth.session_token');
-          await auditIdentityOutcome(session.userId, 'REJECT_SIGN_IN_DIRECT');
+          await auditIdentityOutcome(
+            session.userId,
+            isPasskeySignIn ? 'REJECT_PASSKEY_SIGN_IN_DIRECT' : 'REJECT_SIGN_IN_DIRECT'
+          );
           return rotatedRes;
         }
         await setSessionCredentialVersion(
@@ -1377,7 +1815,11 @@ export async function POST(request: NextRequest) {
           session.id,
           signInUserCredentialVersion
         );
-        await auditIdentityOutcome(session.userId, 'SIGN_IN_DIRECT', { failClosed: true });
+        await auditIdentityOutcome(
+          session.userId,
+          isPasskeySignIn ? 'SIGN_IN_PASSKEY_DIRECT' : 'SIGN_IN_DIRECT',
+          { failClosed: true }
+        );
       } catch {
         if (directSessionId) {
           await prisma.session.delete({ where: { id: directSessionId } }).catch(() => {});

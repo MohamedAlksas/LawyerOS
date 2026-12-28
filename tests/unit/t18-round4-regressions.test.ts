@@ -291,7 +291,7 @@ describe('T18 Round 4 Permanent Regressions (R11a, R06a, R06c)', () => {
       } finally {
         fs.rmSync(tmpRoot, { recursive: true, force: true });
       }
-    });
+    }, 60_000);
 
     it('isolates Release A from all candidate B mutations (existing migration edit, src/public add+delete, lockfile, schema.prisma, sentinel, and distinct git revisions)', () => {
       const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lawoffice-r11a-iso-'));

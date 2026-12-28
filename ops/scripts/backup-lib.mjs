@@ -898,29 +898,102 @@ export function computeRecoveryTimings({
 }
 
 export function parsePostgresUrl(urlStr) {
-  if (!urlStr || typeof urlStr !== 'string') {
+  if (typeof urlStr !== 'string' || !urlStr.trim()) {
     throw new Error('INVALID_DATABASE_URL: database URL is required');
   }
-  const parsed = new URL(urlStr);
+  if (/[\s\u0000-\u001f\u007f]/u.test(urlStr)) {
+    throw new Error('INVALID_DATABASE_URL: whitespace and control characters are not permitted');
+  }
+  if (/%(?![0-9A-Fa-f]{2})/u.test(urlStr)) {
+    throw new Error('INVALID_DATABASE_URL: malformed percent-encoding');
+  }
+  let parsed;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    throw new Error('INVALID_DATABASE_URL: malformed URL syntax');
+  }
   if (parsed.protocol !== 'postgresql:' && parsed.protocol !== 'postgres:') {
     throw new Error('INVALID_DATABASE_URL: must use postgresql:// or postgres://');
   }
-  const host = parsed.hostname.replace(/^\[(.+)\]$/, '$1').toLowerCase();
-  const port = parsed.port || '5432';
-  const database = decodeURI(parsed.pathname.replace(/^\//, '').split('?')[0] || '');
-  const user = decodeURIComponent(parsed.username || '');
-  const password = decodeURIComponent(parsed.password || '');
-  if (!host || !database) {
+  const rawHostname = parsed.hostname;
+  if (!rawHostname) {
+    throw new Error('INVALID_DATABASE_URL: hostname is required');
+  }
+  if (rawHostname.includes(',')) {
+    throw new Error('INVALID_DATABASE_URL: multi-host connection strings are not permitted');
+  }
+  if (rawHostname.includes('%') && !rawHostname.startsWith('[')) {
+    throw new Error('INVALID_DATABASE_URL: percent-encoded non-IPv6 hostname is not permitted');
+  }
+  const host = rawHostname.replace(/^\[(.+)\]$/, '$1').toLowerCase();
+  if (!host || host.includes(',')) {
+    throw new Error('INVALID_DATABASE_URL: hostname is required');
+  }
+  for (const key of parsed.searchParams.keys()) {
+    const keyLower = key.toLowerCase();
+    if (
+      keyLower === 'host' ||
+      keyLower === 'port' ||
+      keyLower === 'hostaddr' ||
+      keyLower === 'dbname' ||
+      keyLower === 'service'
+    ) {
+      throw new Error(`INVALID_DATABASE_URL: query routing override "${keyLower}" is not permitted`);
+    }
+  }
+  let port = '5432';
+  if (parsed.port !== '') {
+    if (!/^[0-9]+$/.test(parsed.port)) {
+      throw new Error('INVALID_DATABASE_URL: port must be a valid integer between 1 and 65535');
+    }
+    const portNum = Number(parsed.port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      throw new Error('INVALID_DATABASE_URL: port must be between 1 and 65535');
+    }
+    port = String(portNum);
+  }
+  let database;
+  try {
+    database = decodeURI(parsed.pathname.replace(/^\//, '').split('?')[0] || '');
+  } catch {
+    throw new Error('INVALID_DATABASE_URL: malformed percent-encoding in database path');
+  }
+  if (!database || !database.trim() || database.includes('\0')) {
     throw new Error('INVALID_DATABASE_URL: host and database name are required');
   }
+  let user;
+  let password;
+  try {
+    user = decodeURIComponent(parsed.username || '');
+    password = decodeURIComponent(parsed.password || '');
+  } catch {
+    throw new Error('INVALID_DATABASE_URL: malformed percent-encoding in credentials');
+  }
   return { host, port, database, user, password, raw: urlStr };
+}
+
+function isLoopbackOrLocalAlias(host) {
+  const normalized = host.replace(/\.+$/, '');
+  if (
+    normalized === 'localhost' ||
+    normalized === '::1' ||
+    normalized === '0.0.0.0' ||
+    normalized === '::'
+  ) {
+    return true;
+  }
+  return /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(
+    normalized
+  );
 }
 
 export function areDbUrlsSameTarget(urlA, urlB) {
   const a = parsePostgresUrl(urlA);
   const b = parsePostgresUrl(urlB);
-  const loopbacks = new Set(['127.0.0.1', 'localhost', '::1']);
-  const sameHost = a.host === b.host || (loopbacks.has(a.host) && loopbacks.has(b.host));
+  const hostA = a.host.replace(/\.+$/, '');
+  const hostB = b.host.replace(/\.+$/, '');
+  const sameHost = hostA === hostB || (isLoopbackOrLocalAlias(hostA) && isLoopbackOrLocalAlias(hostB));
   return sameHost && a.port === b.port && a.database === b.database;
 }
 

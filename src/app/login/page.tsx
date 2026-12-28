@@ -1,10 +1,23 @@
 'use client';
 
-import React, { useEffect, useState, useRef, Suspense } from 'react';
+import React, { useEffect, useState, useRef, useSyncExternalStore, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { signIn } from '@/lib/auth-client';
 import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
 import { DiwanAuthStage } from '@/components/diwan-launch-stage';
+
+const noopSubscribe = () => () => {};
+function getLoginPasskeySupportSnapshot(): 'supported' | 'unsupported' {
+  return window.isSecureContext &&
+    typeof window.PublicKeyCredential !== 'undefined' &&
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.credentials?.get)
+    ? 'supported'
+    : 'unsupported';
+}
+function getPasskeySupportServerSnapshot(): 'checking' {
+  return 'checking';
+}
 
 function LoginForm() {
   const router = useRouter();
@@ -24,6 +37,12 @@ function LoginForm() {
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
   const [isLoading, setIsLoading] = useState(false);
+  const [isPasskeyLoading, setIsPasskeyLoading] = useState(false);
+  const passkeySupport = useSyncExternalStore(
+    noopSubscribe,
+    getLoginPasskeySupportSnapshot,
+    getPasskeySupportServerSnapshot
+  );
   const submittingRef = useRef(false);
   const emailInputRef = useRef<HTMLInputElement>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
@@ -46,6 +65,7 @@ function LoginForm() {
       }
       submittingRef.current = false;
       setIsLoading(false);
+      setIsPasskeyLoading(false);
     }
   }, [urlErrorCode]);
 
@@ -125,6 +145,75 @@ function LoginForm() {
       setError('حدث خطأ أثناء محاولة تسجيل الدخول. برجاء المحاولة مجدداً.');
       submittingRef.current = false;
       setIsLoading(false);
+      requestAnimationFrame(() => {
+        errorAlertRef.current?.focus();
+      });
+    }
+  };
+
+  const handlePasskeySignIn = async (isIntroActive: boolean) => {
+    if (isIntroActive || submittingRef.current || passkeySupport !== 'supported') return;
+    setError(null);
+    setFieldErrors({});
+    submittingRef.current = true;
+    setIsPasskeyLoading(true);
+
+    try {
+      const res = await signIn.passkey();
+      if (res?.error) {
+        const code =
+          'code' in res.error && typeof res.error.code === 'string' ? res.error.code : '';
+        const message =
+          'message' in res.error && typeof res.error.message === 'string' ? res.error.message : '';
+        const status = res.error.status;
+        if (status === 429 || code === 'RATE_LIMITED') {
+          setError('تم تجاوز الحد المسموح به من المحاولات. برجاء الانتظار قليلاً والمحاولة لاحقاً.');
+        } else if (
+          code === 'AUTH_CANCELLED' ||
+          code === 'ERROR_CEREMONY_ABORTED' ||
+          code === 'ERROR_PASSTHROUGH_SEE_CAUSE_PROPERTY' ||
+          code === 'NotAllowedError' ||
+          message === 'Auth cancelled'
+        ) {
+          setError('تم إلغاء التحقق بمفتاح المرور. يمكنك المحاولة مرة أخرى أو استخدام البريد الإلكتروني وكلمة المرور.');
+        } else if (status === 403 && code === 'MFA_REQUIRED') {
+          setError('المصادقة الثنائية إلزامية لهذا الحساب. يرجى تسجيل الدخول بكلمة المرور وإتمام التحقق الثنائي.');
+        } else if (typeof status === 'number' && status >= 500) {
+          setError('حدث خطأ مؤقت في الخادم أثناء التحقق بمفتاح المرور. يمكنك تسجيل الدخول بكلمة المرور.');
+        } else {
+          setError('تعذر تسجيل الدخول بمفتاح المرور. تأكد من استخدام مفتاح مسجل لهذا الحساب أو سجّل الدخول بكلمة المرور.');
+        }
+        submittingRef.current = false;
+        setIsPasskeyLoading(false);
+        requestAnimationFrame(() => {
+          errorAlertRef.current?.focus();
+        });
+        return;
+      }
+
+      if (res?.data && 'twoFactorRedirect' in res.data && res.data.twoFactorRedirect) {
+        const verifyUrl = returnTo !== '/' ? `/verify?returnTo=${encodeURIComponent(returnTo)}` : '/verify';
+        router.push(verifyUrl);
+        router.refresh();
+        if (navResetTimerRef.current) clearTimeout(navResetTimerRef.current);
+        navResetTimerRef.current = setTimeout(() => {
+          submittingRef.current = false;
+          setIsPasskeyLoading(false);
+        }, 3000);
+        return;
+      }
+
+      router.push(returnTo);
+      router.refresh();
+      if (navResetTimerRef.current) clearTimeout(navResetTimerRef.current);
+      navResetTimerRef.current = setTimeout(() => {
+        submittingRef.current = false;
+        setIsPasskeyLoading(false);
+      }, 3000);
+    } catch {
+      setError('حدث خطأ أثناء التحقق بمفتاح المرور. يمكنك تسجيل الدخول بالبريد الإلكتروني وكلمة المرور.');
+      submittingRef.current = false;
+      setIsPasskeyLoading(false);
       requestAnimationFrame(() => {
         errorAlertRef.current?.focus();
       });
@@ -271,9 +360,9 @@ function LoginForm() {
               <div data-diwan-stagger-item="true" className="pt-1">
                 <button
                   type="submit"
-                  disabled={isLoading}
+                  disabled={isLoading || isPasskeyLoading}
                   className={`w-full py-2.5 px-4 bg-[#11574B] hover:bg-[#0C4339] text-white font-semibold rounded-[9px] transition-colors inline-flex items-center justify-center gap-2 focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 min-h-[44px] ${
-                    isLoading ? 'opacity-50 cursor-wait' : ''
+                    isLoading || isPasskeyLoading ? 'opacity-50 cursor-wait' : ''
                   }`}
                 >
                   <span>{isLoading ? 'جارٍ التحقق...' : 'دخول'}</span>
@@ -294,7 +383,57 @@ function LoginForm() {
                   )}
                 </button>
               </div>
-              {/* Passkey sign-in ('الدخول بمفتاح مرور') merges here from feature/passkey-signin */}
+
+              <div data-diwan-stagger-item="true" className="flex items-center gap-3 pt-0.5" aria-hidden="true">
+                <div className="h-px flex-1 bg-[#E3C88F]/80" />
+                <span className="text-xs font-medium text-[#586E68]">أو</span>
+                <div className="h-px flex-1 bg-[#E3C88F]/80" />
+              </div>
+
+              {passkeySupport === 'unsupported' ? (
+                <p
+                  data-testid="passkey-unsupported-notice"
+                  data-diwan-stagger-item="true"
+                  className="text-xs text-[#586E68] bg-[#F5F6F2] border border-[#DFE6DF] rounded-[9px] p-3 text-center leading-relaxed"
+                >
+                  متصفحك الحالي لا يدعم مفاتيح المرور؛ يمكنك تسجيل الدخول بالبريد الإلكتروني وكلمة المرور أعلاه.
+                </p>
+              ) : (
+                <div data-diwan-stagger-item="true" className="space-y-2">
+                  <button
+                    type="button"
+                    data-testid="passkey-signin-btn"
+                    disabled={isIntroActive || isLoading || isPasskeyLoading || passkeySupport === 'checking'}
+                    onClick={() => handlePasskeySignIn(isIntroActive)}
+                    className={`w-full py-2.5 px-[12px] bg-white hover:bg-[#F5F9F6] text-[#11574B] border border-[#74877E] font-semibold rounded-[9px] transition-colors inline-flex items-center justify-center gap-2 focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 min-h-[44px] ${
+                      isIntroActive || isLoading || isPasskeyLoading || passkeySupport === 'checking'
+                        ? 'opacity-50 cursor-not-allowed'
+                        : ''
+                    }`}
+                  >
+                    <svg
+                      aria-hidden="true"
+                      focusable="false"
+                      className="w-[18px] h-[18px] shrink-0"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <circle cx="8" cy="12" r="4" />
+                      <path d="M12 12h9" />
+                      <path d="M18 12v3" />
+                      <path d="M21 12v2" />
+                    </svg>
+                    <span>{isPasskeyLoading ? 'جارٍ التحقق بمفتاح المرور...' : 'الدخول بمفتاح مرور'}</span>
+                  </button>
+                  <p className="text-[11px] text-[#586E68] text-center leading-relaxed">
+                    يستخدم مفتاح المرور وسيلة التحقق المتاحة في نظام التشغيل دون تخزين أي بيانات حيوية في ديوان.
+                  </p>
+                </div>
+              )}
             </fieldset>
           </form>
 

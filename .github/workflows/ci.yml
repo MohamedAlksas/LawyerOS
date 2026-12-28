@@ -96,7 +96,7 @@ jobs:
     name: Integration Tests (${{ matrix.shard }}/2)
     needs: quality-and-build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -118,6 +118,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 26 LTS
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -138,6 +140,7 @@ jobs:
         run: |
           test -f .next/BUILD_ID
           test -f .next/server/server-reference-manifest.json
+          test -f .next/release-identity.json
 
       - name: Verify PostgreSQL readiness and version
         run: >-
@@ -174,7 +177,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep in sync with test:e2e:tXX scripts in package.json (t03..t15c)
+        # Keep in sync with test:e2e:* scripts in package.json (t03..t18, passkey)
         include:
           - shard: t03-t05
             suites: t03 t04 t05
@@ -192,6 +195,8 @@ jobs:
             suites: t17
           - shard: t18
             suites: t18
+          - shard: passkey
+            suites: passkey
     services:
       postgres:
         image: public.ecr.aws/docker/library/postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c

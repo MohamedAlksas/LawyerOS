@@ -11,9 +11,11 @@ import {
   assertBundleRootEntries,
   assertSafeRestoreDestination,
   computeRecoveryTimings,
+  parsePostgresUrl,
   parseStrictBooleanValue,
   parseStrictIsoTimestamp,
   readSecretEnvOrFile,
+  redactSecretsInText,
   REQUIRED_MANIFEST_TABLES,
   resolveContainedFile,
   resolveEffectiveRestoreMode,
@@ -27,17 +29,13 @@ import {
 } from './backup-lib.mjs';
 import { decryptKeyEscrowBundle, readEscrowBundleFile } from './key-escrow.mjs';
 import {
+  computeGitBlobSha1,
   REVIEWED_FORWARD_SAFE_MIGRATIONS,
   verifyAdditiveForwardSafeSql,
 } from './release-baseline.mjs';
 
 const { Client } = pg;
 const INSPECT_DB_TIMEOUT_MS = 10_000;
-const DB_URL_CRED_RE = /\b(postgres(?:ql)?):\/\/([^:@/\s]+):([^@/\s]+)@/gi;
-
-function redactDatabaseCredentials(text) {
-  return String(text ?? '').replace(DB_URL_CRED_RE, '$1://[REDACTED]:[REDACTED]@');
-}
 
 async function queryDestinationDbCatalogCounts(client, preBaseline = null) {
   const tblRes = await client.query(
@@ -149,8 +147,11 @@ const NON_NEGATIVE_INT_STRING_RE = /^(?:0|[1-9][0-9]*)$/;
 const LEGACY_52_MIGRATION_COUNT = 52;
 const LEGACY_52_LATEST_MIGRATION = '20261221010000_t19_restore_drill_evidence';
 const STAGE_METRICS_MIGRATION_NAME = '20261222000000_t19_restore_stage_metrics';
-const EXPECTED_UPGRADED_MIGRATION_COUNT = 53;
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
+const CANONICAL_PRISMA_DIR = path.join(REPO_ROOT, 'prisma');
+const CANONICAL_MIGRATIONS_DIR = path.join(CANONICAL_PRISMA_DIR, 'migrations');
+const CANONICAL_SCHEMA_PATH = path.join(CANONICAL_PRISMA_DIR, 'schema.prisma');
+const CANONICAL_PRISMA_CONFIG_PATH = path.join(REPO_ROOT, 'prisma.config.ts');
 const FORBIDDEN_RESTORE_SECRET_FLAGS = new Set([
   'target-database-url',
   'source-database-url',
@@ -261,28 +262,99 @@ export function parseRestoreCliArgs(argv) {
   };
 }
 
-function readRepoMigrationNames(migrationsDir) {
+function assertRegularDirectoryNoSymlink(dirPath, errorPrefix, label) {
+  let stat;
+  try {
+    stat = fs.lstatSync(dirPath);
+  } catch (err) {
+    const code = err && typeof err === 'object' && typeof err.code === 'string' ? ` (${err.code})` : '';
+    throw new Error(`${errorPrefix}: ${label} is missing or unreadable${code}`);
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`${errorPrefix}: ${label} must be a regular non-symlink directory`);
+  }
+  return stat;
+}
+
+function assertRegularFileNoSymlink(filePath, errorPrefix, label) {
+  let stat;
+  try {
+    stat = fs.lstatSync(filePath);
+  } catch (err) {
+    const code = err && typeof err === 'object' && typeof err.code === 'string' ? ` (${err.code})` : '';
+    throw new Error(`${errorPrefix}: ${label} is missing or unreadable${code}`);
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`${errorPrefix}: ${label} must be a regular non-symlink file`);
+  }
+  return stat;
+}
+
+function sha256Hex(bytes) {
+  return crypto.createHash('sha256').update(bytes).digest('hex');
+}
+
+function computeMigrationInventoryDigest({ migrationFiles, migrationLockSha256, schemaSha256 }) {
+  const hash = crypto.createHash('sha256');
+  hash.update(`schema:${schemaSha256}\n`, 'utf8');
+  hash.update(`lock:${migrationLockSha256 ?? 'NONE'}\n`, 'utf8');
+  for (const item of migrationFiles) {
+    hash.update(`mig:${item.name}:${item.sha256}\n`, 'utf8');
+  }
+  return hash.digest('hex');
+}
+
+function readMigrationDirectoryStrict(migrationsDir, errorPrefix = 'CONTROLLED_UPGRADE_REJECTED') {
+  assertRegularDirectoryNoSymlink(migrationsDir, errorPrefix, 'prisma/migrations directory');
   const entries = fs.readdirSync(migrationsDir, { withFileTypes: true });
   const names = [];
+  let hasMigrationLock = false;
   for (const entry of entries) {
     const entryPath = path.join(migrationsDir, entry.name);
     const stat = fs.lstatSync(entryPath);
     if (stat.isSymbolicLink()) {
-      throw new Error(`UNSUPPORTED_LEGACY_SCHEMA_HISTORY: symlink rejected in prisma/migrations (${entry.name})`);
+      throw new Error(`${errorPrefix}: symlink rejected in prisma/migrations (${entry.name})`);
     }
-    if (!stat.isDirectory()) continue;
-    const sqlPath = path.join(entryPath, 'migration.sql');
-    if (!fs.existsSync(sqlPath)) continue;
-    const sqlStat = fs.lstatSync(sqlPath);
-    if (sqlStat.isSymbolicLink() || !sqlStat.isFile()) {
-      throw new Error(
-        `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: migration.sql must be a regular non-symlink file (${entry.name})`
-      );
+    if (stat.isDirectory()) {
+      const sqlPath = path.join(entryPath, 'migration.sql');
+      let sqlStat;
+      try {
+        sqlStat = fs.lstatSync(sqlPath);
+      } catch (err) {
+        const code = err && typeof err === 'object' ? err.code : '';
+        if (code === 'ENOENT') {
+          throw new Error(`${errorPrefix}: directory "${entry.name}" is missing migration.sql`);
+        }
+        throw new Error(`${errorPrefix}: unable to inspect "${entry.name}/migration.sql"`);
+      }
+      if (sqlStat.isSymbolicLink() || !sqlStat.isFile()) {
+        throw new Error(
+          `${errorPrefix}: migration.sql must be a regular non-symlink file (${entry.name})`
+        );
+      }
+      const subEntries = fs.readdirSync(entryPath, { withFileTypes: true });
+      for (const subEntry of subEntries) {
+        if (subEntry.name !== 'migration.sql') {
+          throw new Error(
+            `${errorPrefix}: unexpected entry "${subEntry.name}" in migration directory "${entry.name}"`
+          );
+        }
+      }
+      names.push(entry.name);
+      continue;
     }
-    names.push(entry.name);
+    if (stat.isFile() && entry.name === 'migration_lock.toml') {
+      hasMigrationLock = true;
+      continue;
+    }
+    throw new Error(`${errorPrefix}: unexpected entry in prisma/migrations (${entry.name})`);
   }
   names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  return names;
+  return { names, hasMigrationLock };
+}
+
+function readRepoMigrationNames(migrationsDir, errorPrefix = 'UNSUPPORTED_LEGACY_SCHEMA_HISTORY') {
+  return readMigrationDirectoryStrict(migrationsDir, errorPrefix).names;
 }
 
 function verifyLegacy52UpgradePlan({
@@ -290,7 +362,7 @@ function verifyLegacy52UpgradePlan({
   appliedMigrationNames,
   recTbl,
   evTbl,
-  migrationsDir = path.join(REPO_ROOT, 'prisma', 'migrations'),
+  migrationsDir = CANONICAL_MIGRATIONS_DIR,
 }) {
   if (allowLegacyMissingReleaseMetadata !== true) {
     throw new Error(
@@ -312,13 +384,10 @@ function verifyLegacy52UpgradePlan({
       'UNSUPPORTED_LEGACY_SCHEMA_HISTORY: legacy dump is missing required restore_verification_record or restore_drill_evidence table'
     );
   }
-  if (!fs.existsSync(migrationsDir) || fs.lstatSync(migrationsDir).isSymbolicLink()) {
-    throw new Error('UNSUPPORTED_LEGACY_SCHEMA_HISTORY: prisma/migrations directory is missing or unsafe');
-  }
-  const repoMigrations = readRepoMigrationNames(migrationsDir);
-  if (repoMigrations.length !== EXPECTED_UPGRADED_MIGRATION_COUNT) {
+  const repoMigrations = readRepoMigrationNames(migrationsDir, 'UNSUPPORTED_LEGACY_SCHEMA_HISTORY');
+  if (repoMigrations.length <= LEGACY_52_MIGRATION_COUNT) {
     throw new Error(
-      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: expected ${EXPECTED_UPGRADED_MIGRATION_COUNT} repository migrations, found ${repoMigrations.length}`
+      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: expected at least ${LEGACY_52_MIGRATION_COUNT + 1} repository migrations, found ${repoMigrations.length}`
     );
   }
   for (let i = 0; i < LEGACY_52_MIGRATION_COUNT; i += 1) {
@@ -328,31 +397,569 @@ function verifyLegacy52UpgradePlan({
       );
     }
   }
-  const pendingMigration = repoMigrations[LEGACY_52_MIGRATION_COUNT];
-  if (pendingMigration !== STAGE_METRICS_MIGRATION_NAME) {
+  const pendingMigrations = repoMigrations.slice(LEGACY_52_MIGRATION_COUNT);
+  if (pendingMigrations.length < 1 || pendingMigrations[0] !== STAGE_METRICS_MIGRATION_NAME) {
     throw new Error(
-      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: unexpected pending migration "${pendingMigration}" (expected "${STAGE_METRICS_MIGRATION_NAME}")`
+      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: unexpected pending migration "${pendingMigrations[0] ?? null}" (expected "${STAGE_METRICS_MIGRATION_NAME}")`
     );
   }
-  const pin = REVIEWED_FORWARD_SAFE_MIGRATIONS[STAGE_METRICS_MIGRATION_NAME];
-  if (!pin) {
-    throw new Error(
-      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: missing reviewed pin for "${STAGE_METRICS_MIGRATION_NAME}"`
+  for (const migName of pendingMigrations) {
+    if (!Object.hasOwn(REVIEWED_FORWARD_SAFE_MIGRATIONS, migName)) {
+      throw new Error(
+        `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: missing reviewed pin for "${migName}"`
+      );
+    }
+    const pin = REVIEWED_FORWARD_SAFE_MIGRATIONS[migName];
+    const pendingSqlPath = path.join(migrationsDir, migName, 'migration.sql');
+    assertRegularFileNoSymlink(
+      pendingSqlPath,
+      'UNSUPPORTED_LEGACY_SCHEMA_HISTORY',
+      `"${migName}" migration.sql`
     );
+    const pendingSqlBytes = fs.readFileSync(pendingSqlPath);
+    const actualSha256 = sha256Hex(pendingSqlBytes);
+    if (actualSha256 !== pin.sha256) {
+      throw new Error(
+        `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: "${migName}" SHA-256 mismatch (expected ${pin.sha256}, got ${actualSha256})`
+      );
+    }
+    const actualGitBlobSha = computeGitBlobSha1(pendingSqlBytes);
+    if (actualGitBlobSha !== pin.gitBlobSha) {
+      throw new Error(
+        `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: "${migName}" git blob SHA mismatch (expected ${pin.gitBlobSha}, got ${actualGitBlobSha})`
+      );
+    }
+    verifyAdditiveForwardSafeSql(pendingSqlBytes.toString('utf8'), pin);
   }
-  const pendingSqlPath = path.join(migrationsDir, STAGE_METRICS_MIGRATION_NAME, 'migration.sql');
-  const pendingSqlBytes = fs.readFileSync(pendingSqlPath);
-  const actualSha256 = crypto.createHash('sha256').update(pendingSqlBytes).digest('hex');
-  if (actualSha256 !== pin.sha256) {
-    throw new Error(
-      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: "${STAGE_METRICS_MIGRATION_NAME}" SHA-256 mismatch (expected ${pin.sha256}, got ${actualSha256})`
-    );
-  }
-  verifyAdditiveForwardSafeSql(pendingSqlBytes.toString('utf8'), pin);
   return {
-    pendingMigrationName: STAGE_METRICS_MIGRATION_NAME,
-    pendingMigrationSha256: actualSha256,
+    pendingMigrations,
+    expectedUpgradedCount: LEGACY_52_MIGRATION_COUNT + pendingMigrations.length,
+    expectedLatestMigrationName: pendingMigrations[pendingMigrations.length - 1],
   };
+}
+
+function validatePendingMigrationsCore({
+  appliedMigrationNames,
+  expectedBaseMigrationCount,
+  expectedBaseLatestMigration,
+  migrationsDir,
+  errorPrefix = 'CONTROLLED_UPGRADE_REJECTED',
+}) {
+  if (!Array.isArray(appliedMigrationNames)) {
+    throw new Error(`${errorPrefix}: appliedMigrationNames must be an array`);
+  }
+  if (!Number.isInteger(expectedBaseMigrationCount) || expectedBaseMigrationCount < 1) {
+    throw new Error(`${errorPrefix}: expectedBaseMigrationCount must be a positive integer`);
+  }
+  if (typeof expectedBaseLatestMigration !== 'string' || !expectedBaseLatestMigration.trim()) {
+    throw new Error(`${errorPrefix}: expectedBaseLatestMigration must be a non-empty string`);
+  }
+  const actualLatestMig =
+    appliedMigrationNames.length > 0 ? appliedMigrationNames[appliedMigrationNames.length - 1] : null;
+  if (
+    appliedMigrationNames.length !== expectedBaseMigrationCount ||
+    actualLatestMig !== expectedBaseLatestMigration
+  ) {
+    throw new Error(
+      `${errorPrefix}: expected ${expectedBaseMigrationCount} migrations ending at ${expectedBaseLatestMigration}, got count=${appliedMigrationNames.length} latest=${actualLatestMig}`
+    );
+  }
+  const { names: repoMigrations, hasMigrationLock } = readMigrationDirectoryStrict(
+    migrationsDir,
+    errorPrefix
+  );
+  if (repoMigrations.length <= expectedBaseMigrationCount) {
+    throw new Error(
+      `${errorPrefix}: expected at least ${expectedBaseMigrationCount + 1} repository migrations, found ${repoMigrations.length}`
+    );
+  }
+  for (let i = 0; i < expectedBaseMigrationCount; i += 1) {
+    if (repoMigrations[i] !== appliedMigrationNames[i]) {
+      throw new Error(
+        `${errorPrefix}: migration history mismatch at index ${i} (db=${appliedMigrationNames[i]}, repo=${repoMigrations[i]})`
+      );
+    }
+  }
+  const pendingMigrations = repoMigrations.slice(expectedBaseMigrationCount);
+  if (pendingMigrations.length < 1) {
+    throw new Error(`${errorPrefix}: no pending migrations found`);
+  }
+  const verifiedPendingBytes = new Map();
+  for (const migName of pendingMigrations) {
+    if (!Object.hasOwn(REVIEWED_FORWARD_SAFE_MIGRATIONS, migName)) {
+      throw new Error(`${errorPrefix}: missing reviewed forward-safe pin for "${migName}"`);
+    }
+    const pin = REVIEWED_FORWARD_SAFE_MIGRATIONS[migName];
+    const pendingSqlPath = path.join(migrationsDir, migName, 'migration.sql');
+    assertRegularFileNoSymlink(pendingSqlPath, errorPrefix, `"${migName}" migration.sql`);
+    const pendingSqlBytes = fs.readFileSync(pendingSqlPath);
+    const actualSha256 = sha256Hex(pendingSqlBytes);
+    if (actualSha256 !== pin.sha256) {
+      throw new Error(
+        `${errorPrefix}: "${migName}" SHA-256 mismatch (expected ${pin.sha256}, got ${actualSha256})`
+      );
+    }
+    const actualGitBlobSha = computeGitBlobSha1(pendingSqlBytes);
+    if (actualGitBlobSha !== pin.gitBlobSha) {
+      throw new Error(
+        `${errorPrefix}: "${migName}" git blob SHA mismatch (expected ${pin.gitBlobSha}, got ${actualGitBlobSha})`
+      );
+    }
+    verifyAdditiveForwardSafeSql(pendingSqlBytes.toString('utf8'), pin);
+    verifiedPendingBytes.set(migName, { bytes: pendingSqlBytes, sha256: actualSha256 });
+  }
+  return {
+    repoMigrations,
+    hasMigrationLock,
+    pendingMigrations,
+    expectedUpgradedCount: expectedBaseMigrationCount + pendingMigrations.length,
+    expectedLatestMigrationName: pendingMigrations[pendingMigrations.length - 1],
+    verifiedPendingBytes,
+  };
+}
+
+export function verifyReviewedPendingMigrations({
+  appliedMigrationNames,
+  expectedBaseMigrationCount,
+  expectedBaseLatestMigration,
+  migrationsDir = CANONICAL_MIGRATIONS_DIR,
+} = {}) {
+  const core = validatePendingMigrationsCore({
+    appliedMigrationNames,
+    expectedBaseMigrationCount,
+    expectedBaseLatestMigration,
+    migrationsDir,
+    errorPrefix: 'CONTROLLED_UPGRADE_REJECTED',
+  });
+  return {
+    pendingMigrations: core.pendingMigrations,
+    expectedUpgradedCount: core.expectedUpgradedCount,
+    expectedLatestMigrationName: core.expectedLatestMigrationName,
+  };
+}
+
+export function captureReviewedMigrationPlan({
+  appliedMigrationNames,
+  expectedBaseMigrationCount,
+  expectedBaseLatestMigration,
+  migrationsDir = CANONICAL_MIGRATIONS_DIR,
+  schemaPath = CANONICAL_SCHEMA_PATH,
+  prismaConfigPath = CANONICAL_PRISMA_CONFIG_PATH,
+  errorPrefix = 'CONTROLLED_UPGRADE_REJECTED',
+} = {}) {
+  const resolvedMigrationsDir = path.resolve(migrationsDir);
+  const resolvedSchemaPath = path.resolve(schemaPath);
+  const resolvedPrismaConfigPath =
+    prismaConfigPath === undefined || prismaConfigPath === null
+      ? null
+      : path.resolve(prismaConfigPath);
+
+  const prismaDir = path.dirname(resolvedMigrationsDir);
+  assertRegularDirectoryNoSymlink(prismaDir, errorPrefix, 'prisma directory');
+  assertRegularFileNoSymlink(resolvedSchemaPath, errorPrefix, 'prisma/schema.prisma');
+  if (resolvedPrismaConfigPath !== null) {
+    assertRegularFileNoSymlink(resolvedPrismaConfigPath, errorPrefix, 'prisma.config.ts');
+  }
+
+  const core = validatePendingMigrationsCore({
+    appliedMigrationNames,
+    expectedBaseMigrationCount,
+    expectedBaseLatestMigration,
+    migrationsDir: resolvedMigrationsDir,
+    errorPrefix,
+  });
+
+  const schemaBytes = fs.readFileSync(resolvedSchemaPath);
+  const schemaSha256 = sha256Hex(schemaBytes);
+
+  let migrationLockBytes = null;
+  let migrationLockSha256 = null;
+  if (core.hasMigrationLock) {
+    const lockPath = path.join(resolvedMigrationsDir, 'migration_lock.toml');
+    assertRegularFileNoSymlink(lockPath, errorPrefix, 'prisma/migrations/migration_lock.toml');
+    migrationLockBytes = fs.readFileSync(lockPath);
+    migrationLockSha256 = sha256Hex(migrationLockBytes);
+  }
+
+  const migrationFiles = [];
+  for (const name of core.repoMigrations) {
+    const verifiedPending = core.verifiedPendingBytes.get(name);
+    if (verifiedPending) {
+      migrationFiles.push({
+        name,
+        sha256: verifiedPending.sha256,
+        bytes: verifiedPending.bytes,
+      });
+      continue;
+    }
+    const sqlPath = path.join(resolvedMigrationsDir, name, 'migration.sql');
+    assertRegularFileNoSymlink(sqlPath, errorPrefix, `"${name}" migration.sql`);
+    const bytes = fs.readFileSync(sqlPath);
+    migrationFiles.push({
+      name,
+      sha256: sha256Hex(bytes),
+      bytes,
+    });
+  }
+
+  const inventoryDigest = computeMigrationInventoryDigest({
+    migrationFiles,
+    migrationLockSha256,
+    schemaSha256,
+  });
+
+  return {
+    pendingMigrations: core.pendingMigrations,
+    expectedUpgradedCount: core.expectedUpgradedCount,
+    expectedLatestMigrationName: core.expectedLatestMigrationName,
+    appliedMigrationNames: [...appliedMigrationNames],
+    migrationsDir: resolvedMigrationsDir,
+    schemaPath: resolvedSchemaPath,
+    prismaConfigPath: resolvedPrismaConfigPath,
+    inventoryDigest,
+    schemaSha256,
+    migrationLockSha256,
+    migrationFiles,
+    migrationLockBytes,
+    schemaBytes,
+  };
+}
+
+export function assertMigrationPlanUnchanged(plan) {
+  const errorPrefix = 'MIGRATION_PLAN_DRIFT_DETECTED';
+  if (
+    !plan ||
+    typeof plan !== 'object' ||
+    typeof plan.migrationsDir !== 'string' ||
+    typeof plan.schemaPath !== 'string' ||
+    typeof plan.schemaSha256 !== 'string' ||
+    typeof plan.inventoryDigest !== 'string' ||
+    !Array.isArray(plan.migrationFiles)
+  ) {
+    throw new Error(`${errorPrefix}: invalid migration plan object`);
+  }
+
+  const prismaDir = path.dirname(plan.migrationsDir);
+  assertRegularDirectoryNoSymlink(prismaDir, errorPrefix, 'prisma directory');
+  const { names: currentNames, hasMigrationLock } = readMigrationDirectoryStrict(
+    plan.migrationsDir,
+    errorPrefix
+  );
+
+  assertRegularFileNoSymlink(plan.schemaPath, errorPrefix, 'prisma/schema.prisma');
+  const currentSchemaSha256 = sha256Hex(fs.readFileSync(plan.schemaPath));
+  if (currentSchemaSha256 !== plan.schemaSha256) {
+    throw new Error(`${errorPrefix}: prisma/schema.prisma checksum changed after validation`);
+  }
+
+  if (plan.prismaConfigPath !== null && plan.prismaConfigPath !== undefined) {
+    assertRegularFileNoSymlink(plan.prismaConfigPath, errorPrefix, 'prisma.config.ts');
+  }
+
+  const expectedHasLock = plan.migrationLockSha256 !== null && plan.migrationLockSha256 !== undefined;
+  if (hasMigrationLock !== expectedHasLock) {
+    throw new Error(`${errorPrefix}: migration_lock.toml presence changed after validation`);
+  }
+  let currentLockSha256 = null;
+  if (hasMigrationLock) {
+    const lockPath = path.join(plan.migrationsDir, 'migration_lock.toml');
+    assertRegularFileNoSymlink(lockPath, errorPrefix, 'prisma/migrations/migration_lock.toml');
+    currentLockSha256 = sha256Hex(fs.readFileSync(lockPath));
+    if (currentLockSha256 !== plan.migrationLockSha256) {
+      throw new Error(`${errorPrefix}: migration_lock.toml checksum changed after validation`);
+    }
+  }
+
+  if (currentNames.length !== plan.migrationFiles.length) {
+    throw new Error(
+      `${errorPrefix}: migration count changed (expected ${plan.migrationFiles.length}, found ${currentNames.length})`
+    );
+  }
+  const currentMigrationFiles = [];
+  for (let i = 0; i < currentNames.length; i += 1) {
+    const name = currentNames[i];
+    const expected = plan.migrationFiles[i];
+    if (!expected || name !== expected.name) {
+      throw new Error(
+        `${errorPrefix}: migration inventory changed at index ${i} (expected "${expected?.name ?? null}", found "${name}")`
+      );
+    }
+    const sqlPath = path.join(plan.migrationsDir, name, 'migration.sql');
+    assertRegularFileNoSymlink(sqlPath, errorPrefix, `"${name}" migration.sql`);
+    const currentSha256 = sha256Hex(fs.readFileSync(sqlPath));
+    if (currentSha256 !== expected.sha256) {
+      throw new Error(`${errorPrefix}: migration "${name}" SQL checksum changed after validation`);
+    }
+    currentMigrationFiles.push({ name, sha256: currentSha256 });
+  }
+
+  const currentDigest = computeMigrationInventoryDigest({
+    migrationFiles: currentMigrationFiles,
+    migrationLockSha256: currentLockSha256,
+    schemaSha256: currentSchemaSha256,
+  });
+  if (currentDigest !== plan.inventoryDigest) {
+    throw new Error(`${errorPrefix}: migration plan inventory digest mismatch`);
+  }
+}
+
+export function materializeVerifiedMigrationSnapshot(plan) {
+  if (
+    !plan ||
+    typeof plan !== 'object' ||
+    !Array.isArray(plan.migrationFiles) ||
+    !Buffer.isBuffer(plan.schemaBytes) ||
+    typeof plan.schemaSha256 !== 'string' ||
+    typeof plan.inventoryDigest !== 'string'
+  ) {
+    throw new Error('MIGRATION_PLAN_DRIFT_DETECTED: invalid verified migration plan');
+  }
+  if (sha256Hex(plan.schemaBytes) !== plan.schemaSha256) {
+    throw new Error('MIGRATION_PLAN_DRIFT_DETECTED: in-memory schema bytes do not match schemaSha256');
+  }
+  const expectedHasLock = plan.migrationLockSha256 !== null && plan.migrationLockSha256 !== undefined;
+  if (expectedHasLock) {
+    if (
+      !Buffer.isBuffer(plan.migrationLockBytes) ||
+      sha256Hex(plan.migrationLockBytes) !== plan.migrationLockSha256
+    ) {
+      throw new Error(
+        'MIGRATION_PLAN_DRIFT_DETECTED: in-memory migration_lock.toml bytes do not match migrationLockSha256'
+      );
+    }
+  }
+
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lawoffice-mig-exec-'));
+  try {
+    const prismaDir = path.join(rootDir, 'prisma');
+    const migrationsDir = path.join(prismaDir, 'migrations');
+    const schemaPath = path.join(prismaDir, 'schema.prisma');
+    const prismaConfigPath = path.join(rootDir, 'prisma.config.mjs');
+
+    fs.mkdirSync(migrationsDir, { recursive: true });
+    fs.writeFileSync(schemaPath, plan.schemaBytes);
+    if (expectedHasLock) {
+      fs.writeFileSync(path.join(migrationsDir, 'migration_lock.toml'), plan.migrationLockBytes);
+    }
+    for (const mig of plan.migrationFiles) {
+      if (
+        !mig ||
+        typeof mig.name !== 'string' ||
+        !mig.name ||
+        mig.name === '.' ||
+        mig.name === '..' ||
+        mig.name.includes('/') ||
+        mig.name.includes('\\') ||
+        !Buffer.isBuffer(mig.bytes) ||
+        sha256Hex(mig.bytes) !== mig.sha256
+      ) {
+        throw new Error('MIGRATION_PLAN_DRIFT_DETECTED: invalid in-memory migration entry');
+      }
+      const migDir = path.join(migrationsDir, mig.name);
+      fs.mkdirSync(migDir, { recursive: true });
+      fs.writeFileSync(path.join(migDir, 'migration.sql'), mig.bytes);
+    }
+
+    const prismaConfigModulePath = path.join(REPO_ROOT, 'node_modules', 'prisma', 'config.js');
+    assertRegularFileNoSymlink(
+      prismaConfigModulePath,
+      'LEGACY_UPGRADE_FAILED',
+      'node_modules/prisma/config.js'
+    );
+    const prismaConfigModuleUrl = pathToFileURL(prismaConfigModulePath).href;
+    const configSource = [
+      `import { defineConfig } from ${JSON.stringify(prismaConfigModuleUrl)};`,
+      'export default defineConfig({',
+      `  schema: ${JSON.stringify(schemaPath)},`,
+      `  migrations: { path: ${JSON.stringify(migrationsDir)} },`,
+      '  datasource: { url: process.env.DATABASE_URL },',
+      '});',
+      '',
+    ].join('\n');
+    fs.writeFileSync(prismaConfigPath, configSource, 'utf8');
+
+    const removeSnapshotDir = () => {
+      try {
+        fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      } catch (cleanupErr) {
+        if (
+          cleanupErr &&
+          typeof cleanupErr === 'object' &&
+          (cleanupErr.code === 'EPERM' || cleanupErr.code === 'EBUSY')
+        ) {
+          // On Windows, a just-exited Prisma engine or AV scanner may briefly hold a directory handle.
+          process.stderr.write(
+            `MIGRATION_SNAPSHOT_CLEANUP_RETRY_EXHAUSTED: ${path.basename(rootDir)} (${cleanupErr.code})\n`
+          );
+          return;
+        }
+        throw cleanupErr;
+      }
+    };
+
+    return {
+      rootDir,
+      schemaPath,
+      migrationsDir,
+      prismaConfigPath,
+      inventoryDigest: plan.inventoryDigest,
+      cleanup: removeSnapshotDir,
+    };
+  } catch (err) {
+    fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    throw err;
+  }
+}
+
+function parseValidatedDbUrl(rawUrl, errorCode, label) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    throw new Error(`${errorCode}: ${label} is required`);
+  }
+  try {
+    return parsePostgresUrl(rawUrl);
+  } catch (err) {
+    const detail = redactSecretsInText(
+      err instanceof Error ? err.message : 'invalid database URL',
+      [rawUrl]
+    ).replace(/^INVALID_DATABASE_URL:\s*/i, '');
+    throw new Error(`${errorCode}: ${label} is invalid (${detail})`);
+  }
+}
+
+export async function runControlledDestinationUpgrade(opts = {}) {
+  const {
+    targetDbUrl,
+    sourceDbUrl,
+    expectedBaseMigrationCount,
+    expectedBaseLatestMigration,
+    allowDbNames = [],
+    _beforeExecuteMigrationHook,
+  } = opts ?? {};
+
+  if (!resolveEffectiveRestoreMode().effective) {
+    throw new Error(
+      'RESTORE_MODE_REQUIRED: RESTORE_MODE=true must be explicitly set before controlled destination upgrade'
+    );
+  }
+  if (opts && Object.hasOwn(opts, 'migrationsDir') && opts.migrationsDir !== undefined) {
+    throw new Error(
+      'UNSUPPORTED_MIGRATION_SOURCE_OVERRIDE: runControlledDestinationUpgrade enforces canonical prisma/migrations and does not accept migrationsDir overrides'
+    );
+  }
+
+  parseValidatedDbUrl(targetDbUrl, 'INVALID_TARGET_DB_URL', 'targetDbUrl');
+
+  if (typeof sourceDbUrl !== 'string' || !sourceDbUrl.trim()) {
+    throw new Error(
+      'MISSING_SOURCE_DB_URL: sourceDbUrl is required for controlled destination upgrade to enforce source/destination isolation'
+    );
+  }
+  parseValidatedDbUrl(sourceDbUrl, 'INVALID_SOURCE_DB_URL', 'sourceDbUrl');
+
+  if (areDbUrlsSameTarget(targetDbUrl, sourceDbUrl)) {
+    throw new Error(
+      'UNSAFE_RESTORE_DESTINATION: refusing to run controlled upgrade against source database target'
+    );
+  }
+  assertSafeRestoreDestination({
+    targetDbUrl,
+    sourceDbUrl,
+    allowDbNames: Array.isArray(allowDbNames) ? allowDbNames : [],
+  });
+
+  try {
+    let appliedMigrationNames;
+    let latestMigrationName;
+    let plan;
+
+    const preClient = new Client({ connectionString: targetDbUrl });
+    await preClient.connect();
+    try {
+      const initialMigs = await queryMigrationState(preClient);
+      if (initialMigs.incompleteCount > 0) {
+        throw new Error(
+          `RESTORE_FAILED_MIGRATIONS_PRESENT: destination database has ${initialMigs.incompleteCount} unfinished/failed Prisma migration(s)`
+        );
+      }
+      appliedMigrationNames = initialMigs.appliedMigrationNames;
+      latestMigrationName = initialMigs.latestMigrationName;
+      plan = captureReviewedMigrationPlan({
+        appliedMigrationNames,
+        expectedBaseMigrationCount,
+        expectedBaseLatestMigration,
+        migrationsDir: CANONICAL_MIGRATIONS_DIR,
+        schemaPath: CANONICAL_SCHEMA_PATH,
+        prismaConfigPath: CANONICAL_PRISMA_CONFIG_PATH,
+        errorPrefix: 'CONTROLLED_UPGRADE_REJECTED',
+      });
+    } finally {
+      await preClient.end().catch(() => {});
+    }
+
+    if (typeof _beforeExecuteMigrationHook === 'function') {
+      await _beforeExecuteMigrationHook({ plan, targetDbUrl, sourceDbUrl });
+    }
+
+    runBoundedDestinationMigration({
+      targetDbUrl,
+      sourceDbUrl,
+      requireSourceDbUrl: true,
+      plan,
+    });
+
+    const postClient = new Client({ connectionString: targetDbUrl });
+    await postClient.connect();
+    try {
+      const postMigs = await queryMigrationState(postClient);
+      const expectedAppliedMigrationNames = [
+        ...appliedMigrationNames,
+        ...plan.pendingMigrations,
+      ];
+      const exactListMatches =
+        postMigs.appliedMigrationNames.length === expectedAppliedMigrationNames.length &&
+        postMigs.appliedMigrationNames.every(
+          (name, idx) => name === expectedAppliedMigrationNames[idx]
+        );
+      if (
+        postMigs.incompleteCount > 0 ||
+        postMigs.appliedMigrationNames.length !== plan.expectedUpgradedCount ||
+        postMigs.latestMigrationName !== plan.expectedLatestMigrationName ||
+        !exactListMatches
+      ) {
+        throw new Error(
+          `CONTROLLED_UPGRADE_FAILED: post-upgrade verification failed (count=${postMigs.appliedMigrationNames.length}, expectedCount=${plan.expectedUpgradedCount}, latest=${postMigs.latestMigrationName}, expectedLatest=${plan.expectedLatestMigrationName}, exactListMatches=${exactListMatches}, incomplete=${postMigs.incompleteCount})`
+        );
+      }
+      return {
+        ok: true,
+        originalSchemaMigrationCount: appliedMigrationNames.length,
+        originalLatestMigrationName: latestMigrationName,
+        destinationSchemaMigrationCount: postMigs.appliedMigrationNames.length,
+        destinationLatestMigrationName: postMigs.latestMigrationName,
+        appliedMigrations: [...plan.pendingMigrations],
+        destinationSchemaUpgraded: true,
+        validatedMigrationsDir: CANONICAL_MIGRATIONS_DIR,
+        executionSourceBound: true,
+        inventoryDigest: plan.inventoryDigest,
+      };
+    } finally {
+      await postClient.end().catch(() => {});
+    }
+  } catch (err) {
+    const secrets = [targetDbUrl, sourceDbUrl];
+    const redactedMessage = redactSecretsInText(
+      err instanceof Error ? err.message : String(err),
+      secrets
+    );
+    const wrapped = new Error(redactedMessage);
+    if (err instanceof Error && err.stack) {
+      wrapped.stack = redactSecretsInText(err.stack, secrets);
+    }
+    if (err && typeof err === 'object' && typeof err.errorCode === 'string') {
+      wrapped.errorCode = err.errorCode;
+    }
+    throw wrapped;
+  }
 }
 
 function buildPrismaMigrateChildEnv(targetDbUrl) {
@@ -386,28 +993,56 @@ function buildPrismaMigrateChildEnv(targetDbUrl) {
   return childEnv;
 }
 
-function runBoundedDestinationMigration(targetDbUrl, sourceDbUrl) {
-  if (sourceDbUrl && areDbUrlsSameTarget(targetDbUrl, sourceDbUrl)) {
-    throw new Error('UNSAFE_RESTORE_DESTINATION: refusing to run migration against source database URL');
+function runBoundedDestinationMigration({
+  targetDbUrl,
+  sourceDbUrl,
+  requireSourceDbUrl = false,
+  plan,
+} = {}) {
+  parseValidatedDbUrl(targetDbUrl, 'INVALID_TARGET_DB_URL', 'targetDbUrl');
+  if (requireSourceDbUrl && (typeof sourceDbUrl !== 'string' || !sourceDbUrl.trim())) {
+    throw new Error(
+      'MISSING_SOURCE_DB_URL: sourceDbUrl is required before executing destination migration'
+    );
   }
+  if (sourceDbUrl !== undefined && sourceDbUrl !== null) {
+    parseValidatedDbUrl(sourceDbUrl, 'INVALID_SOURCE_DB_URL', 'sourceDbUrl');
+    if (areDbUrlsSameTarget(targetDbUrl, sourceDbUrl)) {
+      throw new Error(
+        'UNSAFE_RESTORE_DESTINATION: refusing to run migration against source database target'
+      );
+    }
+  }
+
+  assertMigrationPlanUnchanged(plan);
+
   const prismaCliPath = path.join(REPO_ROOT, 'node_modules', 'prisma', 'build', 'index.js');
-  if (!fs.existsSync(prismaCliPath)) {
-    throw new Error('LEGACY_UPGRADE_FAILED: Prisma CLI not found at node_modules/prisma/build/index.js');
-  }
-  const res = spawnSync(process.execPath, [prismaCliPath, 'migrate', 'deploy'], {
-    cwd: REPO_ROOT,
-    env: buildPrismaMigrateChildEnv(targetDbUrl),
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 120_000,
-  });
-  if (res.error) {
-    throw new Error(`LEGACY_UPGRADE_FAILED: prisma migrate deploy failed to spawn (${res.error.message})`);
-  }
-  if (res.status !== 0) {
-    const rawDetail = String(res.stderr || res.stdout || '').replace(/\s+/g, ' ').trim();
-    const detail = rawDetail.replace(/(postgres(?:ql)?:\/\/)[^@\s]+@/gi, '$1[REDACTED]@').slice(0, 300);
-    throw new Error(`LEGACY_UPGRADE_FAILED: prisma migrate deploy exited ${res.status} (${detail})`);
+  assertRegularFileNoSymlink(prismaCliPath, 'LEGACY_UPGRADE_FAILED', 'Prisma CLI');
+
+  const snapshot = materializeVerifiedMigrationSnapshot(plan);
+  try {
+    const res = spawnSync(
+      process.execPath,
+      [prismaCliPath, 'migrate', 'deploy', '--config', snapshot.prismaConfigPath],
+      {
+        cwd: snapshot.rootDir,
+        env: buildPrismaMigrateChildEnv(targetDbUrl),
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 120_000,
+      }
+    );
+    if (res.error) {
+      const detail = redactSecretsInText(res.error.message, [targetDbUrl, sourceDbUrl]);
+      throw new Error(`LEGACY_UPGRADE_FAILED: prisma migrate deploy failed to spawn (${detail})`);
+    }
+    if (res.status !== 0) {
+      const rawDetail = String(res.stderr || res.stdout || '').replace(/\s+/g, ' ').trim();
+      const detail = redactSecretsInText(rawDetail, [targetDbUrl, sourceDbUrl]).slice(0, 300);
+      throw new Error(`LEGACY_UPGRADE_FAILED: prisma migrate deploy exited ${res.status} (${detail})`);
+    }
+  } finally {
+    snapshot.cleanup();
   }
 }
 
@@ -858,6 +1493,7 @@ export async function runCleanRestore(opts) {
     let destinationSchemaUpgraded = false;
     const destinationAppliedMigrations = [];
     let needsLegacyTimingUpgrade = false;
+    let legacyUpgradePlan = null;
     try {
       // 5a. Verify restored schema migration provenance & unfinished-migration absence BEFORE any destination DDL
       const initialMigs = await queryMigrationState(client);
@@ -896,7 +1532,7 @@ export async function runCleanRestore(opts) {
         }
       } else if (!timingTbl) {
         // Validate recognized 52-migration upgrade plan now, but DO NOT migrate until Steps 5b-5g pass on the untouched dump
-        verifyLegacy52UpgradePlan({
+        legacyUpgradePlan = verifyLegacy52UpgradePlan({
           allowLegacyMissingReleaseMetadata: opts.allowLegacyMissingReleaseMetadata === true,
           appliedMigrationNames,
           recTbl,
@@ -1121,27 +1757,61 @@ export async function runCleanRestore(opts) {
       await client.query(`UPDATE "user" SET "credentialVersion" = "credentialVersion" + 1`);
 
       // 5h. Only AFTER all original 52-migration validations pass, run bounded destination-only forward-safe upgrade
-      if (needsLegacyTimingUpgrade) {
-        runBoundedDestinationMigration(targetDbUrl, opts.sourceDbUrl);
+      if (needsLegacyTimingUpgrade && legacyUpgradePlan) {
+        const executionPlan = captureReviewedMigrationPlan({
+          appliedMigrationNames,
+          expectedBaseMigrationCount: LEGACY_52_MIGRATION_COUNT,
+          expectedBaseLatestMigration: LEGACY_52_LATEST_MIGRATION,
+          migrationsDir: CANONICAL_MIGRATIONS_DIR,
+          schemaPath: CANONICAL_SCHEMA_PATH,
+          prismaConfigPath: CANONICAL_PRISMA_CONFIG_PATH,
+          errorPrefix: 'UNSUPPORTED_LEGACY_SCHEMA_HISTORY',
+        });
+        if (
+          executionPlan.pendingMigrations.length !== legacyUpgradePlan.pendingMigrations.length ||
+          executionPlan.pendingMigrations.some(
+            (name, idx) => name !== legacyUpgradePlan.pendingMigrations[idx]
+          )
+        ) {
+          throw new Error(
+            'MIGRATION_PLAN_DRIFT_DETECTED: pending migration list changed between validation and execution'
+          );
+        }
+        runBoundedDestinationMigration({
+          targetDbUrl,
+          sourceDbUrl: opts.sourceDbUrl,
+          requireSourceDbUrl: false,
+          plan: executionPlan,
+        });
         const postUpgradeMigs = await queryMigrationState(client);
         const postTblRes = await client.query(
           `SELECT to_regclass('public.restore_drill_stage_timing') AS timing_tbl`
         );
         const postTimingTbl = postTblRes.rows[0]?.timing_tbl ?? null;
+        const expectedAppliedMigrationNames = [
+          ...appliedMigrationNames,
+          ...legacyUpgradePlan.pendingMigrations,
+        ];
+        const exactListMatches =
+          postUpgradeMigs.appliedMigrationNames.length === expectedAppliedMigrationNames.length &&
+          postUpgradeMigs.appliedMigrationNames.every(
+            (name, idx) => name === expectedAppliedMigrationNames[idx]
+          );
         if (
           postUpgradeMigs.incompleteCount > 0 ||
-          postUpgradeMigs.appliedMigrationNames.length !== EXPECTED_UPGRADED_MIGRATION_COUNT ||
-          postUpgradeMigs.latestMigrationName !== STAGE_METRICS_MIGRATION_NAME ||
+          postUpgradeMigs.appliedMigrationNames.length !== legacyUpgradePlan.expectedUpgradedCount ||
+          postUpgradeMigs.latestMigrationName !== legacyUpgradePlan.expectedLatestMigrationName ||
+          !exactListMatches ||
           !postTimingTbl
         ) {
           throw new Error(
-            `LEGACY_UPGRADE_FAILED: post-upgrade verification failed (count=${postUpgradeMigs.appliedMigrationNames.length}, latest=${postUpgradeMigs.latestMigrationName}, incomplete=${postUpgradeMigs.incompleteCount}, timingTable=${Boolean(postTimingTbl)})`
+            `LEGACY_UPGRADE_FAILED: post-upgrade verification failed (count=${postUpgradeMigs.appliedMigrationNames.length}, expectedCount=${legacyUpgradePlan.expectedUpgradedCount}, latest=${postUpgradeMigs.latestMigrationName}, expectedLatest=${legacyUpgradePlan.expectedLatestMigrationName}, exactListMatches=${exactListMatches}, incomplete=${postUpgradeMigs.incompleteCount}, timingTable=${Boolean(postTimingTbl)})`
           );
         }
         destinationSchemaMigrationCount = postUpgradeMigs.appliedMigrationNames.length;
         destinationLatestMigrationName = postUpgradeMigs.latestMigrationName;
         destinationSchemaUpgraded = true;
-        destinationAppliedMigrations.push(STAGE_METRICS_MIGRATION_NAME);
+        destinationAppliedMigrations.push(...legacyUpgradePlan.pendingMigrations);
       }
 
       // 6. Stage 1 record ONLY: status remains 'STARTED' until certifyRestoredEnvironment verifies observed runtime proof!
@@ -1399,9 +2069,20 @@ export async function runCleanRestore(opts) {
               ? 'Destination state could not be verified clean after failure (UNKNOWN/residual); treat as potentially populated and provision a new clean empty database and empty storage directory before retrying restore.'
               : 'Provision a new clean empty database and empty storage directory before retrying restore; do not reuse a populated destination.',
     };
-    const baseMessage = redactDatabaseCredentials(err instanceof Error ? err.message : String(err));
+    const redactionSecrets = [
+      targetDbUrl,
+      opts.sourceDbUrl,
+      opts.resticPassword,
+      opts.escrowPassphrase,
+    ];
+    const baseMessage = redactSecretsInText(
+      err instanceof Error ? err.message : String(err),
+      redactionSecrets
+    );
     const enhancedError = new Error(`${baseMessage} | ${residualState.recoveryAction}`);
-    if (err instanceof Error && err.stack) enhancedError.stack = redactDatabaseCredentials(err.stack);
+    if (err instanceof Error && err.stack) {
+      enhancedError.stack = redactSecretsInText(err.stack, redactionSecrets);
+    }
     throw Object.assign(enhancedError, { errorCode, residualState });
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
@@ -1691,22 +2372,30 @@ export async function certifyRestoredEnvironment({
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  let cliTargetDbUrl;
+  let cliSourceDbUrl;
+  let cliResticPassword;
+  let cliEscrowPassphrase;
   (async () => {
     if (!resolveEffectiveRestoreMode().effective) {
       throw new Error('RESTORE_MODE_REQUIRED: RESTORE_MODE=true must be explicitly set before running restore');
     }
     const parsed = parseRestoreCliArgs(process.argv.slice(2));
+    cliTargetDbUrl = readSecretEnvOrFile('RESTORE_DATABASE_URL', 'RESTORE_DATABASE_URL_FILE');
+    cliSourceDbUrl = readSecretEnvOrFile('SOURCE_DATABASE_URL', 'SOURCE_DATABASE_URL_FILE');
+    cliResticPassword = readSecretEnvOrFile('RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE');
+    cliEscrowPassphrase = readSecretEnvOrFile('KEY_ESCROW_PASSPHRASE', 'KEY_ESCROW_PASSPHRASE_FILE');
     const res = await runCleanRestore({
-      targetDbUrl: readSecretEnvOrFile('RESTORE_DATABASE_URL', 'RESTORE_DATABASE_URL_FILE'),
-      sourceDbUrl: readSecretEnvOrFile('SOURCE_DATABASE_URL', 'SOURCE_DATABASE_URL_FILE'),
+      targetDbUrl: cliTargetDbUrl,
+      sourceDbUrl: cliSourceDbUrl,
       targetStorageRoot: parsed.targetStorageRoot ?? process.env.RESTORE_STORAGE_ROOT,
       sourceStorageRoot: parsed.sourceStorageRoot ?? process.env.SOURCE_STORAGE_ROOT,
       resticRepo: parsed.resticRepo ?? process.env.RESTIC_REPOSITORY,
-      resticPassword: readSecretEnvOrFile('RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE'),
+      resticPassword: cliResticPassword,
       snapshotId: parsed.snapshotId ?? process.env.RESTIC_SNAPSHOT_ID,
       bundleDir: parsed.bundleDir,
       escrowBundlePath: parsed.escrowBundlePath ?? process.env.KEY_ESCROW_BUNDLE_PATH,
-      escrowPassphrase: readSecretEnvOrFile('KEY_ESCROW_PASSPHRASE', 'KEY_ESCROW_PASSPHRASE_FILE'),
+      escrowPassphrase: cliEscrowPassphrase,
       drillId: parsed.drillId,
       incidentAt: parsed.incidentAt,
       hostReadyAt: parsed.hostReadyAt,
@@ -1714,7 +2403,19 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     });
     process.stdout.write(JSON.stringify(res, null, 2) + '\n');
   })().catch((err) => {
-    process.stderr.write(`${redactDatabaseCredentials(err instanceof Error ? err.message : String(err))}\n`);
+    const cliSecrets = [
+      cliTargetDbUrl,
+      cliSourceDbUrl,
+      cliResticPassword,
+      cliEscrowPassphrase,
+      process.env.RESTORE_DATABASE_URL,
+      process.env.SOURCE_DATABASE_URL,
+      process.env.RESTIC_PASSWORD,
+      process.env.KEY_ESCROW_PASSPHRASE,
+    ];
+    process.stderr.write(
+      `${redactSecretsInText(err instanceof Error ? err.message : String(err), cliSecrets)}\n`
+    );
     if (err && typeof err === 'object' && err.residualState) {
       process.stderr.write(`RESTORE_RESIDUAL_STATE: ${JSON.stringify(err.residualState)}\n`);
     }

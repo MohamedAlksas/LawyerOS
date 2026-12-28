@@ -25,6 +25,7 @@ model User {
   sessions          Session[]
   accounts          Account[]
   twoFactors        TwoFactor[]
+  passkeys          Passkey[]
   exportJobs        ExportJob[]
   importBatches     ImportBatch[]
 
@@ -91,6 +92,24 @@ model TwoFactor {
 
   @@index([userId])
   @@map("twoFactor")
+}
+
+model Passkey {
+  id           String    @id
+  name         String?
+  publicKey    String
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  credentialID String    @unique
+  counter      Int
+  deviceType   String
+  backedUp     Boolean
+  transports   String?
+  createdAt    DateTime? @default(now())
+  aaguid       String?
+
+  @@index([userId])
+  @@map("passkey")
 }
 
 model OfficeBootstrap {
