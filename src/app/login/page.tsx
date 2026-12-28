@@ -35,6 +35,8 @@ function LoginForm() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorSource, setErrorSource] = useState<'password' | 'passkey'>('password');
+  const passwordError = errorSource === 'password' && error;
   const [errorFocusTick, setErrorFocusTick] = useState(0);
   const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
   const [isLoading, setIsLoading] = useState(false);
@@ -113,6 +115,7 @@ function LoginForm() {
   const handleSubmit = async (e: React.FormEvent, isIntroActive: boolean) => {
     e.preventDefault();
     if (isIntroActive || submittingRef.current) return;
+    setErrorSource('password');
     setError(null);
 
     const trimmedEmail = email.trim().toLowerCase();
@@ -174,6 +177,7 @@ function LoginForm() {
 
   const handlePasskeySignIn = async (isIntroActive: boolean) => {
     if (isIntroActive || submittingRef.current || passkeySupport !== 'supported') return;
+    setErrorSource('passkey');
     setError(null);
     setFieldErrors({});
     submittingRef.current = true;
@@ -288,8 +292,8 @@ function LoginForm() {
                       setEmail(e.target.value);
                       if (fieldErrors.email) setFieldErrors((prev) => ({ ...prev, email: undefined }));
                     }}
-                    aria-invalid={Boolean(fieldErrors.email || error)}
-                    aria-describedby={fieldErrors.email ? 'login-email-error' : error ? 'login-error-alert' : undefined}
+                    aria-invalid={Boolean(fieldErrors.email || passwordError)}
+                    aria-describedby={fieldErrors.email ? 'login-email-error' : passwordError ? 'login-error-alert' : undefined}
                     className="w-full pr-[40px] pl-[12px] py-2 border border-[#74877E] rounded-[9px] text-[#102F2B] text-base bg-white focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus:border-[#11574B] text-left min-h-[44px]"
                     placeholder="lawyer@example.com"
                   />
@@ -332,8 +336,8 @@ function LoginForm() {
                       setPassword(e.target.value);
                       if (fieldErrors.password) setFieldErrors((prev) => ({ ...prev, password: undefined }));
                     }}
-                    aria-invalid={Boolean(fieldErrors.password || error)}
-                    aria-describedby={fieldErrors.password ? 'login-password-error' : error ? 'login-error-alert' : undefined}
+                    aria-invalid={Boolean(fieldErrors.password || passwordError)}
+                    aria-describedby={fieldErrors.password ? 'login-password-error' : passwordError ? 'login-error-alert' : undefined}
                     className="w-full pr-[40px] pl-[48px] py-2 border border-[#74877E] rounded-[9px] text-[#102F2B] text-base bg-white focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus:border-[#11574B] text-left min-h-[44px]"
                   />
                   <button

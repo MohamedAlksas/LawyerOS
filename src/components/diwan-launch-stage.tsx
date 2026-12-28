@@ -45,10 +45,6 @@ const DUST_PARTICLES_MOBILE: ReadonlyArray<DustParticle> = Array.from(
   (_, i) => DUST_PARTICLES[Math.floor((i * DUST_PARTICLES.length) / 28)]
 );
 
-const DUST_BUCKET_COUNT = 4;
-const DUST_BUCKET_BASE_ALPHAS: ReadonlyArray<number> = [0.1975, 0.2925, 0.3875, 0.4825];
-const DUST_FILL_COLOR = '#F4D38F';
-
 function isLowCapabilityDevice(viewW: number): boolean {
   if (viewW <= 768) return true;
   if (
@@ -61,34 +57,50 @@ function isLowCapabilityDevice(viewW: number): boolean {
   return false;
 }
 
-interface DustBuckets {
-  xs: Float32Array[];
-  ys: Float32Array[];
-  rs: Float32Array[];
-  counts: Int16Array;
-}
-
-function createDustBuckets(): DustBuckets {
-  return {
-    xs: Array.from({ length: DUST_BUCKET_COUNT }, () => new Float32Array(DUST_PARTICLES.length)),
-    ys: Array.from({ length: DUST_BUCKET_COUNT }, () => new Float32Array(DUST_PARTICLES.length)),
-    rs: Array.from({ length: DUST_BUCKET_COUNT }, () => new Float32Array(DUST_PARTICLES.length)),
-    counts: new Int16Array(DUST_BUCKET_COUNT),
+// Rasterize once per launch. Move the transparent layer on the compositor
+// instead of clearing and uploading a viewport-sized bitmap on every frame.
+function startLaunchDust(canvas: HTMLCanvasElement | null): () => void {
+  if (!canvas) return () => {};
+  let drift: Animation | undefined;
+  const release = () => {
+    drift?.cancel();
+    drift = undefined;
+    if (canvas.width) canvas.width = 0;
+    if (canvas.height) canvas.height = 0;
   };
-}
-
-function releaseCanvas(cv: HTMLCanvasElement | null, ctx: CanvasRenderingContext2D | null): void {
-  if (!cv) return;
   try {
-    if (ctx && cv.width > 0 && cv.height > 0) {
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, cv.width, cv.height);
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    const lowCap = isLowCapabilityDevice(width);
+    const scale = Math.min(
+      window.devicePixelRatio || 1,
+      lowCap ? 1 : 1.5,
+      1920 / Math.max(width, height)
+    );
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.scale(scale, scale);
+      ctx.fillStyle = '#F4D38F';
+      for (const [x, y, radius, phase] of lowCap ? DUST_PARTICLES_MOBILE : DUST_PARTICLES) {
+        ctx.globalAlpha = 0.34 + 0.19 * Math.cos(phase);
+        ctx.beginPath();
+        ctx.arc(x * width + 8 * Math.sin(phase), y * height, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      drift = canvas.animate([
+        { transform: 'translate3d(0,0,0)', opacity: 0.9 },
+        { transform: 'translate3d(5px,-10px,0)', opacity: 0.75, offset: 0.32 },
+        { transform: 'translate3d(1px,-20px,0)', opacity: 1, offset: 0.65 },
+        { transform: 'translate3d(-4px,-32px,0)', opacity: 0 },
+      ], { duration: DIWAN_LAUNCH_DURATION_MS, delay: -getLaunchElapsedMs(), fill: 'both' });
     }
-    cv.width = 0;
-    cv.height = 0;
   } catch {
-    // Ignore canvas cleanup errors during teardown
+    // Decorative layer only. The logo and unlock timer remain independent.
+    release();
   }
+  return release;
 }
 
 function clearWillChange(el: HTMLElement | SVGElement | null): void {
@@ -543,75 +555,6 @@ function paintSealAt(
   }
 }
 
-function paintDustCanvas(
-  ctx: CanvasRenderingContext2D | null,
-  buckets: DustBuckets,
-  particles: ReadonlyArray<DustParticle>,
-  width: number,
-  height: number,
-  t: number,
-  fadeFactor: number
-): void {
-  if (!ctx || width <= 0 || height <= 0) return;
-  try {
-    const fadeScale = 1 - fadeFactor * 0.74;
-    if (fadeScale <= 0.002) {
-      ctx.clearRect(0, 0, width, height);
-      return;
-    }
-
-    const { xs, ys, rs, counts } = buckets;
-    counts[0] = 0;
-    counts[1] = 0;
-    counts[2] = 0;
-    counts[3] = 0;
-
-    const driftT = t * 0.001;
-    const riseT = t * 0.012;
-    const twinkleT = t * 0.0027;
-
-    for (let i = 0; i < particles.length; i += 1) {
-      const [x0, y0, r, ph] = particles[i];
-      const baseAlpha = 0.15 + 0.38 * (0.5 + 0.5 * Math.cos(ph + twinkleT));
-      const b = Math.min(
-        DUST_BUCKET_COUNT - 1,
-        Math.max(0, Math.floor(((baseAlpha - 0.15) / 0.38) * DUST_BUCKET_COUNT))
-      );
-      const idx = counts[b];
-      xs[b][idx] = x0 * width + 8 * Math.sin(driftT + ph);
-      ys[b][idx] = y0 * height - riseT * r;
-      rs[b][idx] = r;
-      counts[b] = idx + 1;
-    }
-
-    ctx.clearRect(0, 0, width, height);
-    ctx.fillStyle = DUST_FILL_COLOR;
-
-    for (let b = 0; b < DUST_BUCKET_COUNT; b += 1) {
-      const count = counts[b];
-      if (count === 0) continue;
-      const alpha = DUST_BUCKET_BASE_ALPHAS[b] * fadeScale;
-      if (alpha <= 0.002) continue;
-      ctx.globalAlpha = alpha;
-      ctx.beginPath();
-      const bx = xs[b];
-      const by = ys[b];
-      const br = rs[b];
-      for (let j = 0; j < count; j += 1) {
-        const px = bx[j];
-        const py = by[j];
-        const pr = br[j];
-        ctx.moveTo(px + pr, py);
-        ctx.arc(px, py, pr, 0, Math.PI * 2);
-      }
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-  } catch {
-    // Gracefully skip canvas drawing if context fails mid-frame
-  }
-}
-
 const DiwanArchitecturalArches = React.memo(function DiwanArchitecturalArches({
   idPrefix,
   hallRef,
@@ -717,7 +660,7 @@ const DiwanArchitecturalArches = React.memo(function DiwanArchitecturalArches({
   );
 });
 
-function DiwanAnimatedSeal({
+const DiwanAnimatedSeal = React.memo(function DiwanAnimatedSeal({
   idPrefix,
   svgRef,
   className,
@@ -740,7 +683,7 @@ function DiwanAnimatedSeal({
       className={className}
     >
       <defs>
-        <mask id={`${idPrefix}-dmDal`} maskUnits="userSpaceOnUse" x="0" y="0" width="800" height="258">
+        <mask id={`${idPrefix}-dmDal`} maskUnits="userSpaceOnUse" style={{ maskType: 'alpha' }} x="378" y="0" width="185" height="258">
           <path
             data-diwan-trace="Dal"
             d="M469 59 C530 115 539 163 495 163 H430 Q397 163 418 128"
@@ -753,7 +696,7 @@ function DiwanAnimatedSeal({
             strokeLinecap="round"
           />
         </mask>
-        <mask id={`${idPrefix}-dmYa_and_Waw`} maskUnits="userSpaceOnUse" x="0" y="0" width="800" height="258">
+        <mask id={`${idPrefix}-dmYa_and_Waw`} maskUnits="userSpaceOnUse" style={{ maskType: 'alpha' }} x="110" y="0" width="291" height="258">
           <path
             data-diwan-trace="Ya_and_Waw"
             d="M363 97 Q396 163 340 163 H225 C177 163 203 107 227 111 C276 113 261 236 147 220"
@@ -766,7 +709,7 @@ function DiwanAnimatedSeal({
             strokeLinecap="round"
           />
         </mask>
-        <mask id={`${idPrefix}-dmAlif`} maskUnits="userSpaceOnUse" x="0" y="0" width="800" height="258">
+        <mask id={`${idPrefix}-dmAlif`} maskUnits="userSpaceOnUse" style={{ maskType: 'alpha' }} x="128" y="0" width="65" height="258">
           <path
             data-diwan-trace="Alif"
             d="M159 22 L159 184"
@@ -779,7 +722,7 @@ function DiwanAnimatedSeal({
             strokeLinecap="round"
           />
         </mask>
-        <mask id={`${idPrefix}-dmNun`} maskUnits="userSpaceOnUse" x="0" y="0" width="800" height="258">
+        <mask id={`${idPrefix}-dmNun`} maskUnits="userSpaceOnUse" style={{ maskType: 'alpha' }} x="0" y="0" width="184" height="258">
           <path
             data-diwan-trace="Nun"
             d="M114 100 C177 238 -12 259 39 135"
@@ -792,7 +735,7 @@ function DiwanAnimatedSeal({
             strokeLinecap="round"
           />
         </mask>
-        <mask id={`${idPrefix}-dmVault_L`} maskUnits="userSpaceOnUse" x="0" y="0" width="800" height="258">
+        <mask id={`${idPrefix}-dmVault_L`} maskUnits="userSpaceOnUse" style={{ maskType: 'alpha' }} x="550" y="0" width="145" height="258">
           <path
             data-diwan-trace="Vault_L"
             d="M668 24 C624 55 582 50 582 96 L582 178"
@@ -805,7 +748,7 @@ function DiwanAnimatedSeal({
             strokeLinecap="round"
           />
         </mask>
-        <mask id={`${idPrefix}-dmVault_R`} maskUnits="userSpaceOnUse" x="0" y="0" width="800" height="258">
+        <mask id={`${idPrefix}-dmVault_R`} maskUnits="userSpaceOnUse" style={{ maskType: 'alpha' }} x="641" y="0" width="145" height="258">
           <path
             data-diwan-trace="Vault_R"
             d="M667 24 C711 55 753 50 753 96 L753 178"
@@ -818,7 +761,7 @@ function DiwanAnimatedSeal({
             strokeLinecap="round"
           />
         </mask>
-        <mask id={`${idPrefix}-dmFolio_L`} maskUnits="userSpaceOnUse" x="0" y="0" width="800" height="258">
+        <mask id={`${idPrefix}-dmFolio_L`} maskUnits="userSpaceOnUse" style={{ maskType: 'alpha' }} x="540" y="0" width="161" height="258">
           <path
             data-diwan-trace="Folio_L"
             d="M574 182 L669 232"
@@ -831,7 +774,7 @@ function DiwanAnimatedSeal({
             strokeLinecap="round"
           />
         </mask>
-        <mask id={`${idPrefix}-dmFolio_R`} maskUnits="userSpaceOnUse" x="0" y="0" width="800" height="258">
+        <mask id={`${idPrefix}-dmFolio_R`} maskUnits="userSpaceOnUse" style={{ maskType: 'alpha' }} x="630" y="0" width="167" height="258">
           <path
             data-diwan-trace="Folio_R"
             d="M761 182 L666 232"
@@ -995,7 +938,7 @@ function DiwanAnimatedSeal({
       </g>
     </svg>
   );
-}
+});
 
 interface LaunchErrorBoundaryProps {
   fallback: React.ReactNode;
@@ -1114,7 +1057,6 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
         clearWillChange(mottoEl);
         mottoEl.hidden = true;
       }
-      releaseCanvas(cvEl, null);
       if (cardEl) {
         cardEl.inert = false;
         cardEl.removeAttribute('inert');
@@ -1145,16 +1087,12 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
 
     let rafId = 0;
     let settled = false;
-    let canvasCtx: CanvasRenderingContext2D | null = null;
-    const dustBuckets = createDustBuckets();
-    let activeParticles: ReadonlyArray<DustParticle> = DUST_PARTICLES;
+    const releaseDust = startLaunchDust(cvEl);
     let viewW = typeof window !== 'undefined' ? window.innerWidth : 1024;
     let viewH = typeof window !== 'undefined' ? window.innerHeight : 768;
     let slotCenterX = viewW / 2;
     let slotCenterY = 74;
     let compactW = Math.min(180, viewW * 0.54);
-    let lastCanvasW = -1;
-    let lastCanvasH = -1;
 
     // Dirty-tracking state so unchanged layers/DOM nodes are skipped every frame
     let lastLogoDxQ = 999999;
@@ -1204,8 +1142,7 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
           nextH !== viewH ||
           Math.abs(nextCompactW - compactW) > 0.25 ||
           Math.abs(nextSlotCenterX - slotCenterX) > 0.25 ||
-          Math.abs(nextSlotCenterY - slotCenterY) > 0.25 ||
-          lastCanvasW < 0;
+          Math.abs(nextSlotCenterY - slotCenterY) > 0.25;
 
         viewW = nextW;
         viewH = nextH;
@@ -1218,32 +1155,8 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
           lastMottoYQ = 999999;
         }
 
-        if (cvEl) {
-          const lowCap = isLowCapabilityDevice(viewW);
-          activeParticles = lowCap ? DUST_PARTICLES_MOBILE : DUST_PARTICLES;
-          const dpr = Math.min(window.devicePixelRatio || 1, lowCap ? 1 : 1.5);
-          const targetW = Math.max(1, Math.round(viewW * dpr));
-          const targetH = Math.max(1, Math.round(viewH * dpr));
-          if (targetW !== lastCanvasW || targetH !== lastCanvasH) {
-            cvEl.width = targetW;
-            cvEl.height = targetH;
-            lastCanvasW = targetW;
-            lastCanvasH = targetH;
-            if (!canvasCtx) {
-              try {
-                canvasCtx = cvEl.getContext('2d');
-              } catch {
-                canvasCtx = null;
-              }
-            }
-            if (canvasCtx && typeof canvasCtx.setTransform === 'function') {
-              canvasCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            }
-          }
-        }
         return layoutChanged;
       } catch {
-        canvasCtx = null;
         return true;
       }
     };
@@ -1420,10 +1333,6 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
           }
         }
       }
-
-      if (!isComplete) {
-        paintDustCanvas(canvasCtx, dustBuckets, activeParticles, viewW, viewH, clampedT, fly);
-      }
     };
 
     const finishIntro = () => {
@@ -1438,8 +1347,7 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
       } catch {
         // Ensure unlock even if final paint fails
       }
-      releaseCanvas(cvEl, canvasCtx);
-      canvasCtx = null;
+      releaseDust();
       if (cardEl) {
         cardEl.inert = false;
         cardEl.removeAttribute('inert');
@@ -1532,8 +1440,7 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
       window.removeEventListener('resize', onWindowResize);
       resizeObserver?.disconnect();
       unsubscribeReducedMotion();
-      releaseCanvas(cvEl, canvasCtx);
-      canvasCtx = null;
+      releaseDust();
       clearAllCompositorHints();
     };
   }, [isIntroActive, idPrefix]);
@@ -1566,6 +1473,8 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
         <canvas
           ref={canvasRef}
           aria-hidden="true"
+          width={0}
+          height={0}
           className="block absolute inset-0 w-full h-full pointer-events-none"
         />
         <div
@@ -1680,13 +1589,7 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
 
     let rafId = 0;
     let settled = false;
-    let canvasCtx: CanvasRenderingContext2D | null = null;
-    const dustBuckets = createDustBuckets();
-    let activeParticles: ReadonlyArray<DustParticle> = DUST_PARTICLES;
-    let viewW = typeof window !== 'undefined' ? window.innerWidth : 1024;
-    let viewH = typeof window !== 'undefined' ? window.innerHeight : 768;
-    let lastCanvasW = -1;
-    let lastCanvasH = -1;
+    const releaseDust = startLaunchDust(cvEl);
 
     let lastLogoDyQ = 999999;
     let lastLogoScaleQ = -1;
@@ -1706,46 +1609,8 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
       clearWillChange(overlayEl);
     };
 
-    const measureCanvas = (): boolean => {
-      try {
-        const nextW = window.innerWidth || 1024;
-        const nextH = window.innerHeight || 768;
-        const changed = nextW !== viewW || nextH !== viewH || lastCanvasW < 0;
-        viewW = nextW;
-        viewH = nextH;
-        if (cvEl) {
-          const lowCap = isLowCapabilityDevice(viewW);
-          activeParticles = lowCap ? DUST_PARTICLES_MOBILE : DUST_PARTICLES;
-          const dpr = Math.min(window.devicePixelRatio || 1, lowCap ? 1 : 1.5);
-          const targetW = Math.max(1, Math.round(viewW * dpr));
-          const targetH = Math.max(1, Math.round(viewH * dpr));
-          if (targetW !== lastCanvasW || targetH !== lastCanvasH) {
-            cvEl.width = targetW;
-            cvEl.height = targetH;
-            lastCanvasW = targetW;
-            lastCanvasH = targetH;
-            if (!canvasCtx) {
-              try {
-                canvasCtx = cvEl.getContext('2d');
-              } catch {
-                canvasCtx = null;
-              }
-            }
-            if (canvasCtx && typeof canvasCtx.setTransform === 'function') {
-              canvasCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            }
-          }
-        }
-        return changed;
-      } catch {
-        canvasCtx = null;
-        return true;
-      }
-    };
-
     const paintOverlayFrame = (t: number) => {
       const clampedT = Math.max(0, Math.min(DIWAN_LAUNCH_DURATION_MS, t));
-      const isComplete = clampedT >= DIWAN_LAUNCH_DURATION_MS;
       const shift = smooth(clampedT, 920, 740);
       const dissolve = smooth(clampedT, 2750, 850);
       const scale = (1.22 - 0.22 * shift) * (1 + 0.03 * dissolve);
@@ -1828,10 +1693,6 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
           lastOverlayScaleQ = ovScaleQ;
         }
       }
-
-      if (!isComplete) {
-        paintDustCanvas(canvasCtx, dustBuckets, activeParticles, viewW, viewH, clampedT, dissolve);
-      }
     };
 
     const finishOverlay = () => {
@@ -1841,8 +1702,7 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
         window.cancelAnimationFrame(rafId);
         rafId = 0;
       }
-      releaseCanvas(cvEl, canvasCtx);
-      canvasCtx = null;
+      releaseDust();
       clearAllCompositorHints();
       if (typeof document !== 'undefined') {
         document.documentElement.removeAttribute('data-diwan-launch');
@@ -1866,7 +1726,6 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
       }
     };
 
-    measureCanvas();
     try {
       const initialElapsed = getLaunchElapsedMs();
       paintOverlayFrame(initialElapsed);
@@ -1878,17 +1737,6 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
       finishOverlay();
       return;
     }
-
-    const onResize = () => {
-      if (settled) return;
-      if (!measureCanvas()) return;
-      try {
-        paintOverlayFrame(getLaunchElapsedMs());
-      } catch {
-        finishOverlay();
-      }
-    };
-    window.addEventListener('resize', onResize);
 
     const unsubscribeReducedMotion = subscribeLaunchReducedMotion(finishOverlay);
     const remainingFallbackMs = Math.max(
@@ -1909,10 +1757,8 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
         window.cancelAnimationFrame(rafId);
       }
       window.clearTimeout(fallbackTimer);
-      window.removeEventListener('resize', onResize);
       unsubscribeReducedMotion();
-      releaseCanvas(cvEl, canvasCtx);
-      canvasCtx = null;
+      releaseDust();
       clearAllCompositorHints();
     };
   }, [idPrefix]);
@@ -1961,4 +1807,3 @@ export function DiwanAppLaunchOverlay({ onComplete }: DiwanAppLaunchOverlayProps
     </DiwanLaunchErrorBoundary>
   );
 }
-

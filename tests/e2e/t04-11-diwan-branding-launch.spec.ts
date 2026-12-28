@@ -617,6 +617,10 @@ test.describe('Diwan official branding & 3.6s launch animation @once', () => {
       await expect(loginError).toBeVisible();
       await expect(loginError).toContainText('تعذر تسجيل الدخول بمفتاح المرور');
       await expect(loginError).toBeFocused();
+      for (const field of ['#email', '#password']) {
+        await expect(page.locator(field)).toHaveAttribute('aria-invalid', 'false');
+        await expect(page.locator(field)).not.toHaveAttribute('aria-describedby', 'login-error-alert');
+      }
       await expect(stage).toHaveAttribute('data-diwan-launch-state', 'complete');
 
       // Simulated WebAuthn user cancellation (NotAllowedError) shows Arabic cancellation banner
@@ -708,4 +712,3 @@ test.describe('Diwan official branding & 3.6s launch animation @once', () => {
     }
   });
 });
-

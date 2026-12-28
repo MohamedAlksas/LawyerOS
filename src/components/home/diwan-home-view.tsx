@@ -265,7 +265,11 @@ export function DiwanHomeView({
     lastRolloverAttemptDateRef.current = null;
     invalidatePrintSnapshot();
     setOverview(null);
-    setLoadError(null);
+    // A successful recheck of the same session does not remount the dashboard.
+    // Leave a recovery action behind the session lock, never a stale snapshot.
+    setLoadError(options?.blockPinnedRetries
+      ? 'تعذر التحقق من صلاحية عرض اللوحة. أعد المحاولة لتحميل البيانات.'
+      : null);
   }, [invalidatePrintSnapshot]);
 
   const refreshHome = useCallback(async (opts?: { silent?: boolean; rolloverForDate?: string }) => {
@@ -302,6 +306,7 @@ export function DiwanHomeView({
       });
       setLiveNowMs(nextNow);
       setLoadError(null);
+      pinnedAuthBlockedRef.current = false;
       setOverview(body.data);
       if (!opts?.silent || Boolean(opts?.rolloverForDate)) {
         pinnedSeqRef.current += 1;

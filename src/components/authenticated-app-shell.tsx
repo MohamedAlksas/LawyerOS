@@ -87,6 +87,10 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
   const [viewUser, setViewUser] = useState<{ name?: string; email?: string; role?: UserRole } | null>(null);
   const [actorKey, setActorKey] = useState<string | null>(null);
   const [refreshingSession, startSessionRefresh] = useTransition();
+  const refreshingSessionRef = useRef(refreshingSession);
+  useIsomorphicLayoutEffect(() => {
+    refreshingSessionRef.current = refreshingSession;
+  }, [refreshingSession]);
   const privateViewRef = useRef<HTMLDivElement>(null);
   const topBarRef = useRef<HTMLDivElement>(null);
   const mobileNavRef = useRef<HTMLElement>(null);
@@ -250,7 +254,8 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
         })
         .catch(() => {
           pendingChromeLoad = false;
-          if (cancelled) return;
+          // A late chunk failure must not replace the expired-session login action.
+          if (cancelled || sessionStatusRef.current === 'expired') return;
           conceal();
           sessionStatusRef.current = 'unavailable';
           setSessionStatus('unavailable');
@@ -319,7 +324,8 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
           return;
         }
         if (privateViewRef.current) {
-          privateViewRef.current.hidden = isLaunchOverlayActiveRef.current || !shellChromeRef.current;
+          privateViewRef.current.hidden =
+            isLaunchOverlayActiveRef.current || refreshingSessionRef.current || !shellChromeRef.current;
         }
         sessionStatusRef.current = 'ready';
         setSessionStatus('ready');

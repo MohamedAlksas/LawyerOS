@@ -415,6 +415,43 @@ test.describe('permanent homepage independence & presentation states @once', () 
     }
   );
 
+  for (const status of [401, 403]) {
+    test(`home denial ${status} with a valid session clears private data and offers one retry @once`,
+      async ({ t04Page: page }) => {
+        await page.goto(T04_ROUTES.home);
+        await expectShellReady(page);
+        const dashboard = page.getByTestId(T04_TEST_IDS.dashboardHome);
+        await expect(dashboard).toHaveAttribute('data-snapshot-generated-at', /.+/);
+
+        let requests = 0;
+        await page.route((url) => url.pathname === '/api/home', async (route) => {
+          requests += 1;
+          if (requests === 1) {
+            await route.fulfill({ status, contentType: 'text/plain', body: 'Denied' });
+          } else {
+            await route.continue();
+          }
+        });
+        const checked = page.waitForResponse((res) =>
+          new URL(res.url()).pathname === '/api/auth/view-session' && res.ok()
+        );
+        await page.getByTestId('home-refresh-button').click();
+        await checked;
+        const retry = dashboard.getByTestId(T04_TEST_IDS.errorRetryButton);
+        await expect(retry).toBeVisible();
+        await expect(dashboard).not.toHaveAttribute('data-snapshot-generated-at', /.+/);
+        await expect(page.getByTestId('home-refresh-button')).toHaveCount(0);
+        expect(requests).toBe(1);
+
+        await retry.click();
+        await expect(dashboard).toHaveAttribute('data-snapshot-generated-at', /.+/);
+        await expect(page.getByTestId('home-refresh-button')).toBeVisible();
+        await expect(retry).toHaveCount(0);
+        expect(requests).toBe(2);
+      }
+    );
+  }
+
   test(
     '401 auth failure on /api/home and /api/auth/view-session clears private overview and locks view @once',
     async ({ t04Page: page }) => {
