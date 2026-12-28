@@ -174,7 +174,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep in sync with test:e2e:tXX scripts in package.json (t03..t15c)
+        # Keep in sync with test:e2e:* scripts in package.json (t03..t18, passkey)
         include:
           - shard: t03-t05
             suites: t03 t04 t05
@@ -192,6 +192,8 @@ jobs:
             suites: t17
           - shard: t18
             suites: t18
+          - shard: passkey
+            suites: passkey
     services:
       postgres:
         image: public.ecr.aws/docker/library/postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c
