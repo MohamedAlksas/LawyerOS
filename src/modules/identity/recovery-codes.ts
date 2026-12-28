@@ -4,6 +4,7 @@ import { recordAuditEvent } from '@/lib/audit';
 import { verifyPassword, symmetricEncrypt, generateRandomString } from 'better-auth/crypto';
 import { Actor, AuthenticationError } from './types';
 import { assertAuthorized } from './authorize';
+import { revokeAllRememberedBrowsersForUser } from './remembered-browsers';
 import {
   ACCOUNT_MAX_FAILED_ATTEMPTS,
   isAccountLocked,
@@ -129,6 +130,15 @@ export async function regenerateRecoveryCodes(
           failedVerificationCount: 0,
           lockedUntil: null,
         },
+      });
+
+      await revokeAllRememberedBrowsersForUser(actor.id, {
+        tx,
+        keepSessionId: actor.sessionId,
+        actorId: actor.id,
+        action: 'REVOKE_ALL_REMEMBERED_BROWSERS',
+        reason: 'RECOVERY_CODES_REGENERATED',
+        now,
       });
 
       await recordAuditEvent(tx, {

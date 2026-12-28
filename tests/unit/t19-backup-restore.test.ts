@@ -947,6 +947,36 @@ describe('T19 unit: Restore destination isolation, R2 estimator & forward-safe m
       forwardSafeAppliedCount: 4,
       allMatched: false,
     });
+
+    // Remembered-browser migration (50 + 5 = 55) is pinned with exact hash/blob and same-migration FKs
+    const rbPin = REVIEWED_FORWARD_SAFE_MIGRATIONS['20261229000000_add_remembered_browser'];
+    expect(rbPin).toBeTruthy();
+    expect(rbPin.sha256).toBe('73cd468db545752cf4055eeadce1055141bba04791e6aebd6c06b7b5a9769136');
+    expect(rbPin.gitBlobSha).toBe('ed86d7e4ea601e16b806287ec272e41b0bbdf1b4');
+    const rbSql = fs.readFileSync(path.resolve(process.cwd(), rbPin.path), 'utf8');
+    expect(verifyAdditiveForwardSafeSql(rbSql, rbPin).ok).toBe(true);
+
+    const allApplied55 = [
+      ...allApplied54,
+      { name: rbPin.name, checksum: rbPin.sha256 },
+    ];
+    expect(() =>
+      verifyMigrationCompatibility({ baselineInfo, appliedMigrations: allApplied55 })
+    ).toThrow(/INCOMPATIBLE_MIGRATION_ABSENT/);
+
+    const ok55 = verifyMigrationCompatibility({
+      baselineInfo,
+      appliedMigrations: allApplied55,
+      allowedForwardSafeMigrations: REVIEWED_FORWARD_SAFE_MIGRATIONS,
+      repoRoot: process.cwd(),
+    });
+    expect(ok55).toEqual({
+      ok: true,
+      checkedCount: 55,
+      baselineMigrationCount: 50,
+      forwardSafeAppliedCount: 5,
+      allMatched: false,
+    });
   }, 60_000);
 });
 

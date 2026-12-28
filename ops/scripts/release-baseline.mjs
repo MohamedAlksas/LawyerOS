@@ -66,6 +66,17 @@ export const REVIEWED_FORWARD_SAFE_MIGRATIONS = Object.freeze({
     ]),
     allowedTypes: Object.freeze([]),
   }),
+  '20261229000000_add_remembered_browser': Object.freeze({
+    name: '20261229000000_add_remembered_browser',
+    path: 'prisma/migrations/20261229000000_add_remembered_browser/migration.sql',
+    sha256: '73cd468db545752cf4055eeadce1055141bba04791e6aebd6c06b7b5a9769136',
+    gitBlobSha: 'ed86d7e4ea601e16b806287ec272e41b0bbdf1b4',
+    allowedTables: Object.freeze([
+      'remembered_browser',
+      'remembered_browser_session',
+    ]),
+    allowedTypes: Object.freeze([]),
+  }),
 });
 
 const HEX_40_RE = /^[0-9a-f]{40}$/;

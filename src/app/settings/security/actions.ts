@@ -1,10 +1,15 @@
 'use server';
 
+import { cookies } from 'next/headers';
 import { verifyActionSecurity } from '@/modules/identity/action-security';
 import {
   revokeSession,
   revokeOtherSessions,
   regenerateRecoveryCodes,
+  REMEMBERED_BROWSER_COOKIE_HTTP,
+  REMEMBERED_BROWSER_COOKIE_HTTPS,
+  revokeRememberedBrowser,
+  revokeAllRememberedBrowsers,
 } from '@/modules/identity';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 
@@ -24,6 +29,14 @@ export type RevokeOtherSessionsResult =
   | { success: true; count: number }
   | { success: false; code: SecurityActionErrorCode; message: string };
 
+export type RevokeRememberedBrowserResult =
+  | { success: true; revokedCurrent: boolean }
+  | { success: false; code: SecurityActionErrorCode; message: string };
+
+export type RevokeAllRememberedBrowsersResult =
+  | { success: true; count: number; revokedCurrent: boolean }
+  | { success: false; code: SecurityActionErrorCode; message: string };
+
 export type RegenerateBackupCodesResult =
   | { success: true; backupCodes: string[] }
   | {
@@ -32,6 +45,19 @@ export type RegenerateBackupCodesResult =
       message: string;
       remainingAttempts?: number;
     };
+
+async function clearRememberedBrowserCookiesInAction(): Promise<void> {
+  const cookieStore = await cookies();
+  for (const name of [REMEMBERED_BROWSER_COOKIE_HTTP, REMEMBERED_BROWSER_COOKIE_HTTPS]) {
+    cookieStore.set(name, '', {
+      path: '/',
+      maxAge: 0,
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: name.startsWith('__Secure-'),
+    });
+  }
+}
 
 export async function revokeSessionAction(
   sessionId: string
@@ -95,6 +121,82 @@ export async function revokeOtherSessionsAction(): Promise<RevokeOtherSessionsRe
       success: false,
       code: 'ERROR',
       message: 'حدث خطأ أثناء إنهاء الجلسات الأخرى. يرجى المحاولة لاحقاً.',
+    };
+  }
+}
+
+export async function revokeRememberedBrowserAction(
+  grantId: string
+): Promise<RevokeRememberedBrowserResult> {
+  try {
+    if (!grantId || typeof grantId !== 'string') {
+      return {
+        success: false,
+        code: 'ERROR',
+        message: 'معرّف المتصفح المتذكّر غير صالح.',
+      };
+    }
+
+    const actor = await verifyActionSecurity('MANAGE_SECURITY');
+    const result = await revokeRememberedBrowser(grantId, actor);
+    if (result.revokedCurrent) {
+      await clearRememberedBrowserCookiesInAction();
+    }
+    return { success: true, revokedCurrent: result.revokedCurrent };
+  } catch (err: unknown) {
+    if (err instanceof AuthenticationError) {
+      return {
+        success: false,
+        code: 'UNAUTHENTICATED',
+        message: err.message || 'انتهت صلاحية الجلسة، يرجى إعادة تسجيل الدخول.',
+      };
+    }
+    if (err instanceof AuthorizationError) {
+      return {
+        success: false,
+        code: 'FORBIDDEN',
+        message: err.message || 'غير مصرح للقيام بهذه العملية.',
+      };
+    }
+    return {
+      success: false,
+      code: 'ERROR',
+      message: 'حدث خطأ أثناء إلغاء تذكّر المتصفح. يرجى المحاولة لاحقاً.',
+    };
+  }
+}
+
+export async function revokeAllRememberedBrowsersAction(): Promise<RevokeAllRememberedBrowsersResult> {
+  try {
+    const actor = await verifyActionSecurity('MANAGE_SECURITY');
+    const result = await revokeAllRememberedBrowsers(actor);
+    if (result.revokedCurrent) {
+      await clearRememberedBrowserCookiesInAction();
+    }
+    return {
+      success: true,
+      count: result.count,
+      revokedCurrent: result.revokedCurrent,
+    };
+  } catch (err: unknown) {
+    if (err instanceof AuthenticationError) {
+      return {
+        success: false,
+        code: 'UNAUTHENTICATED',
+        message: err.message || 'انتهت صلاحية الجلسة، يرجى إعادة تسجيل الدخول.',
+      };
+    }
+    if (err instanceof AuthorizationError) {
+      return {
+        success: false,
+        code: 'FORBIDDEN',
+        message: err.message || 'غير مصرح للقيام بهذه العملية.',
+      };
+    }
+    return {
+      success: false,
+      code: 'ERROR',
+      message: 'حدث خطأ أثناء إلغاء جميع المتصفحات المتذكَّرة. يرجى المحاولة لاحقاً.',
     };
   }
 }

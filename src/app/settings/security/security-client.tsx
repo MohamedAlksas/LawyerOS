@@ -12,9 +12,14 @@ import {
   AccessibleDialogTitle,
 } from '@/components/accessible-dialog';
 import { formatCairoInstantArabic } from '@/lib/cairo-date';
+import { clearSearchSessionStore } from '@/lib/search-session-store';
+import { bypassBeforeUnload } from '@/components/navigation-guard';
+import type { SerializedRememberedBrowserSummary } from '@/modules/identity/remembered-browsers';
 import {
   revokeSessionAction,
   revokeOtherSessionsAction,
+  revokeRememberedBrowserAction,
+  revokeAllRememberedBrowsersAction,
   regenerateBackupCodesAction,
 } from './actions';
 
@@ -40,6 +45,7 @@ interface PasskeyItem {
 interface SecurityClientProps {
   initialSessions: SessionItem[];
   initialPasskeys: PasskeyItem[];
+  initialRememberedBrowsers: SerializedRememberedBrowserSummary[];
   initialSessionFreshUntil: string | null;
   actor: {
     name: string;
@@ -47,6 +53,12 @@ interface SecurityClientProps {
     role: string;
     twoFactorVerified: boolean;
   };
+}
+
+function formatRememberedAuthMethod(authMethod: string): string {
+  if (authMethod === 'passkey_uv') return 'مفتاح مرور (تحقق الجهاز)';
+  if (authMethod === 'password_totp') return 'كلمة مرور + رمز تحقق';
+  return 'مصادقة موثقة';
 }
 
 const noopSubscribe = () => () => {};
@@ -65,6 +77,7 @@ function getPasskeySupportServerSnapshot(): 'checking' {
 export default function SecurityClient({
   initialSessions,
   initialPasskeys,
+  initialRememberedBrowsers,
   initialSessionFreshUntil,
   actor,
 }: SecurityClientProps) {
@@ -81,6 +94,25 @@ export default function SecurityClient({
     setPrevInitialPasskeys(initialPasskeys);
     setPasskeys(initialPasskeys);
   }
+  const [rememberedBrowsers, setRememberedBrowsers] = useState<SerializedRememberedBrowserSummary[]>(
+    initialRememberedBrowsers
+  );
+  const [prevInitialRememberedBrowsers, setPrevInitialRememberedBrowsers] = useState<
+    SerializedRememberedBrowserSummary[]
+  >(initialRememberedBrowsers);
+  if (prevInitialRememberedBrowsers !== initialRememberedBrowsers) {
+    setPrevInitialRememberedBrowsers(initialRememberedBrowsers);
+    setRememberedBrowsers(initialRememberedBrowsers);
+  }
+  const [isMutatingRemembered, setIsMutatingRemembered] = useState(false);
+  const [rememberedSuccess, setRememberedSuccess] = useState<string | null>(null);
+  const [rememberedError, setRememberedError] = useState<string | null>(null);
+  const [confirmRememberedAction, setConfirmRememberedAction] = useState<
+    | { kind: 'revokeOne'; item: SerializedRememberedBrowserSummary }
+    | { kind: 'revokeAll' }
+    | null
+  >(null);
+  const rememberedMutationRef = useRef(false);
   const [sessionFreshUntil, setSessionFreshUntil] = useState<string | null>(initialSessionFreshUntil);
   const [prevInitialFreshUntil, setPrevInitialFreshUntil] = useState<string | null>(initialSessionFreshUntil);
   if (prevInitialFreshUntil !== initialSessionFreshUntil) {
@@ -539,6 +571,83 @@ export default function SecurityClient({
     setConfirmSessionAction({ kind: 'revokeOthers' });
   };
 
+  const handleCurrentRememberedRevoked = () => {
+    clearSearchSessionStore();
+    bypassBeforeUnload();
+    window.dispatchEvent(new Event('lawoffice:session-ended'));
+    window.location.replace('/login');
+  };
+
+  const executeRevokeRemembered = async (item: SerializedRememberedBrowserSummary) => {
+    if (rememberedMutationRef.current) return;
+    rememberedMutationRef.current = true;
+    setIsMutatingRemembered(true);
+    setRememberedError(null);
+    setRememberedSuccess(null);
+    try {
+      const res = await revokeRememberedBrowserAction(item.id);
+      if (!res.success) {
+        if (res.code === 'UNAUTHENTICATED') {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
+        setRememberedError(res.message || 'تعذر إلغاء تذكّر المتصفح.');
+        return;
+      }
+      if (res.revokedCurrent) {
+        handleCurrentRememberedRevoked();
+        return;
+      }
+      setRememberedBrowsers((prev) => prev.filter((row) => row.id !== item.id));
+      setRememberedSuccess('تم إلغاء تذكّر المتصفح وإنهاء جلساته بنجاح.');
+      router.refresh();
+    } catch {
+      setRememberedError('تعذر الاتصال بالخادم لإلغاء تذكّر المتصفح.');
+    } finally {
+      rememberedMutationRef.current = false;
+      setIsMutatingRemembered(false);
+    }
+  };
+
+  const executeRevokeAllRemembered = async () => {
+    if (rememberedMutationRef.current) return;
+    rememberedMutationRef.current = true;
+    setIsMutatingRemembered(true);
+    setRememberedError(null);
+    setRememberedSuccess(null);
+    try {
+      const res = await revokeAllRememberedBrowsersAction();
+      if (!res.success) {
+        if (res.code === 'UNAUTHENTICATED') {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
+        setRememberedError(res.message || 'تعذر إلغاء المتصفحات المتذكَّرة.');
+        return;
+      }
+      if (res.revokedCurrent) {
+        handleCurrentRememberedRevoked();
+        return;
+      }
+      setRememberedBrowsers([]);
+      setRememberedSuccess(
+        res.count === 0
+          ? 'لا توجد متصفحات متذكَّرة لإلغائها.'
+          : res.count === 1
+            ? 'تم إلغاء تذكّر متصفح واحد بنجاح.'
+            : res.count === 2
+              ? 'تم إلغاء تذكّر متصفحين بنجاح.'
+              : res.count <= 10
+                ? `تم إلغاء تذكّر ${res.count} متصفحات بنجاح.`
+                : `تم إلغاء تذكّر ${res.count} متصفحاً بنجاح.`
+      );
+      router.refresh();
+    } catch {
+      setRememberedError('تعذر الاتصال بالخادم لإلغاء المتصفحات المتذكَّرة.');
+    } finally {
+      rememberedMutationRef.current = false;
+      setIsMutatingRemembered(false);
+    }
+  };
+
   const handleRegenerateCodes = async (e: React.FormEvent) => {
     e.preventDefault();
     if (regeneratingRef.current) return;
@@ -818,6 +927,141 @@ export default function SecurityClient({
                 className="p-4 text-center text-sm text-[#586B65]"
               >
                 لا توجد مفاتيح مرور مسجلة لهذا الحساب بعد.
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Remembered Browsers (7-day) Section */}
+        <section
+          aria-labelledby="remembered-browsers-title"
+          data-testid="remembered-browsers-section"
+          className="bg-white rounded-lg border border-[#E1E5DF] p-5 sm:p-6 shadow-sm space-y-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1 min-w-0 flex-1">
+              <h2 id="remembered-browsers-title" className="text-lg font-bold text-[#182E2A]">
+                المتصفحات المتذكَّرة (٧ أيام)
+              </h2>
+              <p className="text-sm text-[#586B65] leading-relaxed">
+                قائمة المتصفحات التي تم اختيار «تذكّر هذا الجهاز لمدة ٧ أيام» عليها. لا تتجدد المدة تلقائياً وتنتهي بعد ٧ أيام كاملة من تاريخ التفعيل.
+              </p>
+            </div>
+
+            {rememberedBrowsers.length > 0 && (
+              <button
+                type="button"
+                data-testid="revoke-all-remembered-browsers-btn"
+                disabled={isMutatingRemembered}
+                onClick={() => {
+                  if (rememberedMutationRef.current) return;
+                  setConfirmRememberedAction({ kind: 'revokeAll' });
+                }}
+                className="px-3.5 py-2 text-sm font-medium text-[#A4262C] bg-red-50 hover:bg-red-100 disabled:opacity-50 border border-red-200 rounded transition-colors focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 min-h-[44px] max-w-full break-words"
+              >
+                إلغاء جميع المتصفحات المتذكَّرة
+              </button>
+            )}
+          </div>
+
+          <div
+            role="note"
+            className="text-xs text-[#735116] bg-[#FDF6E7] border border-[#E3C88F] rounded p-3 leading-relaxed break-words"
+          >
+            تنبيه أمني: أي شخص يستخدم ملف المتصفح نفسه على الجهاز المتذكَّر يمكنه فتح ديوان حتى انتهاء المهلة أو إلغاء التذكّر، خصوصاً إذا تُرك الحاسوب مفتوحاً دون قفل شاشة <bdi dir="ltr">Windows</bdi>. ألغِ التذكّر فوراً لأي جهاز لم تعد تستخدمه.
+          </div>
+
+          {rememberedSuccess && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="remembered-browsers-success-alert"
+              className="p-3 bg-green-50 border border-green-200 text-[#206452] text-sm rounded flex flex-wrap items-center justify-between gap-2"
+            >
+              <span className="break-words">{rememberedSuccess}</span>
+              <button
+                type="button"
+                onClick={() => setRememberedSuccess(null)}
+                className="text-xs text-[#206452] hover:underline focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#206452] focus-visible:outline-offset-1 px-2 min-h-[44px] shrink-0"
+              >
+                إغلاق
+              </button>
+            </div>
+          )}
+
+          {rememberedError && (
+            <div
+              role="alert"
+              aria-live="assertive"
+              data-testid="remembered-browsers-error-alert"
+              className="p-3 bg-red-50 border border-red-200 text-[#A4262C] text-sm rounded flex flex-wrap items-center justify-between gap-2"
+            >
+              <span className="break-words">{rememberedError}</span>
+              <button
+                type="button"
+                onClick={() => setRememberedError(null)}
+                className="text-xs text-[#A4262C] hover:underline focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#A4262C] focus-visible:outline-offset-1 px-2 min-h-[44px] shrink-0"
+              >
+                إغلاق
+              </button>
+            </div>
+          )}
+
+          <div className="divide-y divide-[#E1E5DF] border border-[#E1E5DF] rounded overflow-hidden">
+            {rememberedBrowsers.map((item) => (
+              <div
+                key={item.id}
+                data-testid={`remembered-browser-row-${item.id}`}
+                className={`p-4 flex flex-wrap items-center justify-between gap-3 ${
+                  item.isCurrent ? 'bg-blue-50/40' : 'bg-white'
+                }`}
+              >
+                <div className="space-y-1 min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="text-sm font-semibold text-[#182E2A] break-words">
+                      <bdi dir="ltr">{item.deviceLabel}</bdi>
+                    </span>
+                    {item.isCurrent && (
+                      <span className="text-xs px-2 py-0.5 bg-[#15594B] text-white rounded font-medium max-w-full">
+                        المتصفح الحالي
+                      </span>
+                    )}
+                    <span className="text-xs px-2 py-0.5 bg-[#E9F3ED] text-[#15594B] rounded font-medium max-w-full">
+                      {formatRememberedAuthMethod(item.authMethod)}
+                    </span>
+                  </div>
+
+                  <div className="text-xs text-[#586B65] flex flex-wrap gap-x-4 gap-y-1">
+                    <span>
+                      ينتهي (توقيت القاهرة): {formatCairoInstantArabic(item.expiresAt)}
+                    </span>
+                    <span>
+                      آخر استخدام (توقيت القاهرة): {formatCairoInstantArabic(item.lastUsedAt)}
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid={`revoke-remembered-browser-${item.id}`}
+                  disabled={isMutatingRemembered}
+                  onClick={() => {
+                    if (rememberedMutationRef.current) return;
+                    setConfirmRememberedAction({ kind: 'revokeOne', item });
+                  }}
+                  className="px-3 py-2 text-xs font-medium text-[#A4262C] hover:bg-red-50 disabled:opacity-50 border border-[#E1E5DF] hover:border-red-300 rounded transition-colors focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 min-h-[44px] shrink-0"
+                >
+                  إلغاء التذكّر
+                </button>
+              </div>
+            ))}
+
+            {rememberedBrowsers.length === 0 && (
+              <div
+                data-testid="remembered-browsers-empty-state"
+                className="p-4 text-center text-sm text-[#586B65]"
+              >
+                لا توجد متصفحات متذكَّرة نشطة حالياً.
               </div>
             )}
           </div>
@@ -1249,6 +1493,38 @@ export default function SecurityClient({
           </div>
         </form>
       </AccessibleDialog>
+
+      <ConfirmModal
+        isOpen={Boolean(confirmRememberedAction)}
+        title={
+          confirmRememberedAction?.kind === 'revokeAll'
+            ? 'إلغاء جميع المتصفحات المتذكَّرة'
+            : 'تأكيد إلغاء تذكّر المتصفح'
+        }
+        message={
+          confirmRememberedAction?.kind === 'revokeAll'
+            ? rememberedBrowsers.some((item) => item.isCurrent)
+              ? 'هل أنت متأكد من إلغاء جميع المتصفحات المتذكَّرة؟ سيتم تسجيل خروج هذا المتصفح فوراً وستحتاج لإعادة تسجيل الدخول على كل الأجهزة.'
+              : 'هل أنت متأكد من إلغاء جميع المتصفحات المتذكَّرة وإنهاء جلساتها المرتبطة فوراً؟'
+            : confirmRememberedAction?.item.isCurrent
+              ? `هل أنت متأكد من إلغاء تذكّر المتصفح الحالي (${confirmRememberedAction.item.deviceLabel})؟ سيتم تسجيل خروجك فوراً من هذا المتصفح.`
+              : confirmRememberedAction
+                ? `هل أنت متأكد من إلغاء تذكّر المتصفح (${confirmRememberedAction.item.deviceLabel})؟ سيتم إنهاء جلساته المرتبطة فوراً.`
+                : ''
+        }
+        confirmLabel={
+          confirmRememberedAction?.kind === 'revokeAll' ? 'إلغاء الكل' : 'إلغاء التذكّر'
+        }
+        isSubmitting={isMutatingRemembered}
+        onCancel={() => setConfirmRememberedAction(null)}
+        onConfirm={() => {
+          const pending = confirmRememberedAction;
+          setConfirmRememberedAction(null);
+          if (!pending) return;
+          if (pending.kind === 'revokeAll') void executeRevokeAllRemembered();
+          else void executeRevokeRemembered(pending.item);
+        }}
+      />
 
       <ConfirmModal
         isOpen={Boolean(confirmSessionAction)}

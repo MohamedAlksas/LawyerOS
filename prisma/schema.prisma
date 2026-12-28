@@ -25,9 +25,10 @@ model User {
   sessions          Session[]
   accounts          Account[]
   twoFactors        TwoFactor[]
-  passkeys          Passkey[]
-  exportJobs        ExportJob[]
-  importBatches     ImportBatch[]
+  passkeys           Passkey[]
+  rememberedBrowsers RememberedBrowser[]
+  exportJobs         ExportJob[]
+  importBatches      ImportBatch[]
 
   @@map("user")
 }
@@ -40,9 +41,10 @@ model Session {
   updatedAt         DateTime @updatedAt
   ipAddress         String?
   userAgent         String?
-  userId            String
-  credentialVersion Int      @default(1)
-  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId                   String
+  credentialVersion        Int                       @default(1)
+  user                     User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  rememberedBrowserSession RememberedBrowserSession?
 
   @@index([userId])
   @@map("session")
@@ -110,6 +112,39 @@ model Passkey {
 
   @@index([userId])
   @@map("passkey")
+}
+
+model RememberedBrowser {
+  id                String                     @id
+  tokenHash         String                     @unique
+  userId            String
+  credentialVersion Int                        @default(1)
+  deviceLabel       String
+  userAgent         String?
+  ipAddress         String?
+  authMethod        String
+  createdAt         DateTime                   @default(now())
+  expiresAt         DateTime
+  lastUsedAt        DateTime                   @default(now())
+  revokedAt         DateTime?
+  user              User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessions          RememberedBrowserSession[]
+
+  @@index([userId])
+  @@index([userId, revokedAt, expiresAt])
+  @@map("remembered_browser")
+}
+
+model RememberedBrowserSession {
+  sessionId           String            @id
+  rememberedBrowserId String
+  freshUntil          DateTime?
+  createdAt           DateTime          @default(now())
+  session             Session           @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  rememberedBrowser   RememberedBrowser @relation(fields: [rememberedBrowserId], references: [id], onDelete: Cascade)
+
+  @@index([rememberedBrowserId])
+  @@map("remembered_browser_session")
 }
 
 model OfficeBootstrap {

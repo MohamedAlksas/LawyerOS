@@ -293,7 +293,7 @@ async function getAuthEndpoint(pathname: string, cookie?: string) {
   );
 }
 
-describe('Passkey backup & clean restore compatibility (54 migrations)', () => {
+describe('Passkey backup & clean restore compatibility (55 migrations)', () => {
   const savedEnv: Record<string, string | undefined> = {};
   const ownedEnvKeys = [
     'TEST_DATABASE_URL',
@@ -333,7 +333,7 @@ describe('Passkey backup & clean restore compatibility (54 migrations)', () => {
     }
   }, 60_000);
 
-  it('backs up and restores enrolled passkey + documents + encrypted identity, revokes pre-restore session, and preserves mandatory TOTP on passkey sign-in', async () => {
+  it('backs up and restores enrolled passkey + documents + encrypted identity, revokes pre-restore session and remembered browser, and allows direct UV=1 passkey sign-in', async () => {
     const suffix = `${process.pid}-${Date.now()}`;
     const resticRepo = path.join(workRoot, 'restic-repo');
     const srcStorageRoot = path.join(workRoot, 'src-storage');
@@ -366,11 +366,11 @@ describe('Passkey backup & clean restore compatibility (54 migrations)', () => {
     srcDb = await createDedicatedTestDatabase();
     runPrismaMigrateDeploy(srcDb.url);
 
-    // Confirm all 54 migrations applied cleanly via prisma migrate deploy
+    // Confirm all 55 migrations applied cleanly via prisma migrate deploy
     const migCountRes = await srcDb.pool.query(
       `SELECT COUNT(*)::int AS cnt FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL AND "rolled_back_at" IS NULL`
     );
-    expect(migCountRes.rows[0]?.cnt).toBe(54);
+    expect(migCountRes.rows[0]?.cnt).toBe(55);
 
     const srcPrisma = new PrismaClient({ adapter: createPrismaPgAdapter(srcDb.url) });
     const ownerId = randomUUID();
@@ -383,6 +383,7 @@ describe('Passkey backup & clean restore compatibility (54 migrations)', () => {
     const docSha256 = sha256Buffer(docBytes);
     const authnr = createSoftwareAuthenticator();
     let preRestoreSessionToken = '';
+    let preRestoreRememberedToken = '';
     let srcPasskeyRow: Record<string, unknown> | null = null;
     let srcCredentialVersion = 0;
 
@@ -547,10 +548,28 @@ describe('Passkey backup & clean restore compatibility (54 migrations)', () => {
       srcCredentialVersion = Number(cvRes.rows[0]?.credentialVersion);
 
       preRestoreSessionToken = randomBytes(32).toString('base64url');
+      const preRestoreSessionId = randomUUID();
       await srcDb.pool.query(
         `INSERT INTO "session" (id, token, "userId", "createdAt", "updatedAt", "expiresAt")
          VALUES ($1, $2, $3, NOW(), NOW(), NOW() + interval '12 hours')`,
-        [randomUUID(), preRestoreSessionToken, ownerId]
+        [preRestoreSessionId, preRestoreSessionToken, ownerId]
+      );
+
+      preRestoreRememberedToken = randomBytes(32).toString('base64url');
+      const preRestoreGrantId = randomUUID();
+      const preRestoreTokenHash = crypto
+        .createHmac('sha256', betterAuthSecret)
+        .update(preRestoreRememberedToken)
+        .digest('hex');
+      await srcDb.pool.query(
+        `INSERT INTO "remembered_browser" (id, "tokenHash", "userId", "credentialVersion", "deviceLabel", "authMethod", "createdAt", "expiresAt", "lastUsedAt")
+         VALUES ($1, $2, $3, $4, 'Windows · Chrome', 'password_totp', NOW(), NOW() + interval '7 days', NOW())`,
+        [preRestoreGrantId, preRestoreTokenHash, ownerId, srcCredentialVersion]
+      );
+      await srcDb.pool.query(
+        `INSERT INTO "remembered_browser_session" ("sessionId", "rememberedBrowserId", "freshUntil", "createdAt")
+         VALUES ($1, $2, NULL, NOW())`,
+        [preRestoreSessionId, preRestoreGrantId]
       );
     } finally {
       await srcPrisma.$disconnect().catch(() => {});
@@ -590,9 +609,10 @@ describe('Passkey backup & clean restore compatibility (54 migrations)', () => {
         drillId: `drill-passkey-${suffix}`,
       })) as Record<string, unknown>;
       expect(rstRes.ok).toBe(true);
-      expect(rstRes.originalSchemaMigrationCount).toBe(54);
-      expect(rstRes.destinationSchemaMigrationCount).toBe(54);
-      expect(rstRes.destinationLatestMigrationName).toBe('20261227000000_add_passkey');
+      expect(rstRes.originalSchemaMigrationCount).toBe(55);
+      expect(rstRes.destinationSchemaMigrationCount).toBe(55);
+      expect(rstRes.destinationLatestMigrationName).toBe('20261229000000_add_remembered_browser');
+      expect(rstRes.revokedRememberedBrowsersCount).toBe(1);
     } finally {
       if (prevRestoreMode === undefined) delete process.env.RESTORE_MODE;
       else process.env.RESTORE_MODE = prevRestoreMode;
@@ -619,6 +639,13 @@ describe('Passkey backup & clean restore compatibility (54 migrations)', () => {
 
       const sessRes = await dstClient.query(`SELECT COUNT(*)::int AS cnt FROM "session"`);
       expect(sessRes.rows[0]?.cnt).toBe(0);
+
+      const rbRes = await dstClient.query(`SELECT COUNT(*)::int AS cnt FROM "remembered_browser"`);
+      expect(rbRes.rows[0]?.cnt).toBe(0);
+      const rbsRes = await dstClient.query(
+        `SELECT COUNT(*)::int AS cnt FROM "remembered_browser_session"`
+      );
+      expect(rbsRes.rows[0]?.cnt).toBe(0);
 
       const dstCvRes = await dstClient.query(
         `SELECT "credentialVersion" FROM "user" WHERE "id" = $1`,
@@ -669,6 +696,15 @@ describe('Passkey backup & clean restore compatibility (54 migrations)', () => {
       requireActor({ headers: new Headers({ cookie: preRestoreCookie }) })
     ).rejects.toBeInstanceOf(AuthenticationError);
 
+    // Pre-restore remembered-browser cookie must also be rejected with 401
+    const oldRememberedCookie = `lawoffice.remembered_browser=${preRestoreRememberedToken}`;
+    const vsOldRb = await viewSessionGET(
+      new Request(`${TEST_ORIGIN}/api/auth/view-session`, {
+        headers: { cookie: oldRememberedCookie, host: new URL(TEST_ORIGIN).host },
+      })
+    );
+    expect(vsOldRb.status).toBe(401);
+
     const optRes = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
     expect(optRes.status).toBe(200);
     const opt = (await optRes.json()) as { challenge: string; userVerification: string; rpId: string };
@@ -684,37 +720,31 @@ describe('Passkey backup & clean restore compatibility (54 migrations)', () => {
     expect(verifyRes.status).toBe(200);
     const verifyBody = (await verifyRes.json()) as {
       twoFactorRedirect?: boolean;
-      twoFactorMethods?: string[];
+      authMethod?: string;
+      rememberBrowserExpiresAt?: string | null;
     };
-    expect(verifyBody.twoFactorRedirect).toBe(true);
-    expect(verifyBody.twoFactorMethods).toContain('totp');
+    expect(verifyBody.twoFactorRedirect).not.toBe(true);
+    expect(verifyBody.authMethod).toBe('passkey_uv');
+    expect(verifyBody.rememberBrowserExpiresAt).toBeNull();
 
     const setCookies = verifyRes.headers.getSetCookie?.() || [];
     const activeSessionCookie = setCookies.find(
       (c) => c.startsWith('better-auth.session_token=') && !/max-age=0/i.test(c)
     );
-    expect(activeSessionCookie).toBeUndefined();
+    expect(activeSessionCookie).toBeDefined();
 
-    // Confirm ZERO premature sessions in restored DB
+    // Confirm exactly one direct session exists in restored DB
     const verifyDstClient = new Client({ connectionString: restoreDbUrl });
     await verifyDstClient.connect();
     try {
       const premSess = await verifyDstClient.query(`SELECT COUNT(*)::int AS cnt FROM "session"`);
-      expect(premSess.rows[0]?.cnt).toBe(0);
+      expect(premSess.rows[0]?.cnt).toBe(1);
     } finally {
       await verifyDstClient.end().catch(() => {});
     }
 
-    // Complete TOTP verification -> authenticated session accepted by view-session
-    const mfaCookie = mergeCookies('', verifyRes);
-    const totpCompleteRes = await postAuth(
-      '/api/auth/two-factor/verify-totp',
-      { code: await generateTotpCode(OWNER_TOTP_SECRET) },
-      mfaCookie
-    );
-    expect(totpCompleteRes.status).toBe(200);
-    const fullCookie = mergeCookies(mfaCookie, totpCompleteRes);
-
+    // Authenticated direct UV=1 session accepted by view-session
+    const fullCookie = mergeCookies('', verifyRes);
     const vsRes = await viewSessionGET(
       new Request(`${TEST_ORIGIN}/api/auth/view-session`, {
         headers: { cookie: fullCookie, host: new URL(TEST_ORIGIN).host },

@@ -7,6 +7,10 @@ import {
   listUserPasskeys,
   serializePasskeySummary,
 } from '@/modules/identity/passkeys';
+import {
+  listRememberedBrowsers,
+  serializeRememberedBrowserSummary,
+} from '@/modules/identity/remembered-browsers';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 
@@ -35,10 +39,11 @@ export default async function SecuritySettingsPage() {
     throw error;
   }
 
-  const [activeSessions, userPasskeys, freshness] = await Promise.all([
+  const [activeSessions, userPasskeys, freshness, activeRememberedBrowsers] = await Promise.all([
     listActiveSessions(actor.id, actor.sessionId),
     listUserPasskeys(actor.id),
     getSessionFreshnessInfo(actor.sessionId, actor.id),
+    listRememberedBrowsers(actor.id, actor.rememberedBrowserId ?? undefined),
   ]);
   const sessions = activeSessions.map((s) => ({
     id: s.id,
@@ -49,6 +54,7 @@ export default async function SecuritySettingsPage() {
     isCurrent: s.isCurrent,
   }));
   const passkeys = userPasskeys.map(serializePasskeySummary);
+  const rememberedBrowsers = activeRememberedBrowsers.map(serializeRememberedBrowserSummary);
 
   return (
     <div className="max-w-4xl mx-auto space-y-6" dir="rtl" lang="ar-EG">
@@ -68,7 +74,8 @@ export default async function SecuritySettingsPage() {
         key={`${actor.id}:${actor.sessionId}`}
         initialSessions={sessions}
         initialPasskeys={passkeys}
-        initialSessionFreshUntil={freshness?.freshUntil.toISOString() ?? null}
+        initialRememberedBrowsers={rememberedBrowsers}
+        initialSessionFreshUntil={freshness?.freshUntil?.toISOString() ?? null}
         actor={{
           name: actor.name,
           email: actor.email,

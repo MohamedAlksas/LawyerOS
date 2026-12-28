@@ -19,6 +19,7 @@ export interface Actor {
   role: UserRole;
   sessionId: string;
   twoFactorVerified: boolean;
+  rememberedBrowserId?: string | null;
 }
 
 export type AuthErrorCode =
@@ -28,6 +29,7 @@ export type AuthErrorCode =
   | 'SESSION_INACTIVE'
   | 'SESSION_NOT_FRESH'
   | 'INVALID_CREDENTIALS'
+  | 'PASSKEY_UV_REQUIRED'
   | 'RATE_LIMITED'
   | 'ACCOUNT_LOCKED';
 

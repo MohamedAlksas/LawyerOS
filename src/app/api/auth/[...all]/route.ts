@@ -5,12 +5,27 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireActor } from '@/modules/identity/require-actor';
 import { regenerateRecoveryCodes } from '@/modules/identity/recovery-codes';
 import {
+  PASSKEY_FRESH_AUTH_WINDOW_MS,
   PASSKEY_MAX_NAME_LENGTH,
   assertFreshSessionForPasskeyManagement,
   listUserPasskeys,
   reauthenticateForFreshSession,
   serializePasskeySummary,
+  verifyPasskeyAssertionServerSide,
 } from '@/modules/identity/passkeys';
+import {
+  REMEMBERED_BROWSER_COOKIE_HTTP,
+  REMEMBERED_BROWSER_COOKIE_HTTPS,
+  REMEMBERED_BROWSER_MFA_INTENT_PREFIX,
+  doesCookieMatchGrantHash,
+  getRememberedBrowserCookieAttributes,
+  hasAnyRememberedBrowserCookie,
+  isRememberedBrowserWithinCap,
+  issueRememberedBrowser,
+  markPasskeyUvSession,
+  revokeAllRememberedBrowsersForUser,
+  revokeRememberedBrowserByHeadersOrSession,
+} from '@/modules/identity/remembered-browsers';
 import {
   ACCOUNT_MAX_FAILED_ATTEMPTS,
   isAccountLocked,
@@ -282,6 +297,25 @@ function clearAuthCookie(res: NextResponse, name: string): void {
   });
 }
 
+function clearRememberedBrowserCookies(res: NextResponse): void {
+  clearAuthCookie(res, REMEMBERED_BROWSER_COOKIE_HTTP);
+  clearAuthCookie(res, REMEMBERED_BROWSER_COOKIE_HTTPS);
+}
+
+function appendSetCookies(target: NextResponse, source: Response): void {
+  const cookies = source.headers.getSetCookie?.() ?? [];
+  if (cookies.length > 0) {
+    for (const cookie of cookies) {
+      target.headers.append('set-cookie', cookie);
+    }
+    return;
+  }
+  const single = source.headers.get('set-cookie');
+  if (single) {
+    target.headers.append('set-cookie', single);
+  }
+}
+
 function isHttpsAuthUrl(): boolean {
   return new URL(getEnv().BETTER_AUTH_URL).protocol === 'https:';
 }
@@ -491,7 +525,7 @@ async function handleAuthSecurityGuards(
           const response = noStoreJson(
             {
               error: isInactive
-                ? 'تم قفل الجلسة لعدم النشاط لمدة تتجاوز 30 دقيقة.'
+                ? 'تم قفل الجلسة لعدم النشاط لمدة تتجاوز 60 دقيقة.'
                 : isCredentialInvalidated
                   ? 'تم تغيير كلمة المرور الخاصة بالحساب. يلزم إعادة تسجيل الدخول.'
                   : 'انتهت مدة صلاحية الجلسة (الحد الأقصى 12 ساعة).',
@@ -500,7 +534,59 @@ async function handleAuthSecurityGuards(
           );
           clearAuthCookie(response, 'better-auth.session_token');
           clearAuthCookie(response, '__Secure-better-auth.session_token');
+          if (isCredentialInvalidated) {
+            await revokeAllRememberedBrowsersForUser(session.userId, {
+              actorId: session.userId,
+              reason: 'CREDENTIAL_INVALIDATED',
+            }).catch(() => {});
+            clearRememberedBrowserCookies(response);
+          }
           return response;
+        }
+
+        const rbLink = await prisma.rememberedBrowserSession.findUnique({
+          where: { sessionId: session.id },
+          select: {
+            freshUntil: true,
+            rememberedBrowser: {
+              select: {
+                id: true,
+                tokenHash: true,
+                userId: true,
+                credentialVersion: true,
+                createdAt: true,
+                expiresAt: true,
+                revokedAt: true,
+              },
+            },
+          },
+        });
+        if (rbLink) {
+          const grant = rbLink.rememberedBrowser;
+          const grantValid =
+            Boolean(grant) &&
+            grant.userId === session.userId &&
+            !isVersionMismatched &&
+            isRememberedBrowserWithinCap(grant, now);
+          const cookieMatches =
+            grantValid && doesCookieMatchGrantHash(request.headers, grant.tokenHash);
+          if (!grantValid || (!cookieMatches && rbLink.freshUntil === null)) {
+            await prisma.session.delete({ where: { id: session.id } }).catch(() => {});
+            const response = noStoreJson(
+              {
+                error: !grantValid
+                  ? 'انتهت صلاحية المتصفح المتذكّر أو تم إلغاؤه. يلزم إعادة تسجيل الدخول.'
+                  : 'تم فقدان رمز المتصفح المتذكّر. يلزم إعادة تسجيل الدخول.',
+              },
+              { status: 401 }
+            );
+            clearAuthCookie(response, 'better-auth.session_token');
+            clearAuthCookie(response, '__Secure-better-auth.session_token');
+            if (!grantValid) {
+              clearRememberedBrowserCookies(response);
+            }
+            return response;
+          }
         }
 
         const dbUser = await prisma.user.findUnique({
@@ -520,6 +606,10 @@ async function handleAuthSecurityGuards(
 
         if (!dbUser || mfaRequiredForOwner || mfaIncomplete) {
           await prisma.session.delete({ where: { id: session.id } }).catch(() => {});
+          await revokeAllRememberedBrowsersForUser(session.userId, {
+            actorId: session.userId,
+            reason: 'MFA_REQUIRED',
+          }).catch(() => {});
           const response = noStoreJson(
             {
               error: mfaRequiredForOwner
@@ -530,6 +620,7 @@ async function handleAuthSecurityGuards(
           );
           clearAuthCookie(response, 'better-auth.session_token');
           clearAuthCookie(response, '__Secure-better-auth.session_token');
+          clearRememberedBrowserCookies(response);
           return response;
         }
       }
@@ -665,6 +756,27 @@ export async function GET(request: NextRequest) {
     } catch (err) {
       return mapPasskeyAuthError(err);
     }
+  }
+
+  if (normalizedPath === '/api/auth/passkey/generate-authenticate-options') {
+    const authRes = await auth.handler(request);
+    if (authRes.ok && request.nextUrl.searchParams.get('hint') === 'hybrid') {
+      const payload = (await authRes.clone().json().catch(() => null)) as
+        | Record<string, unknown>
+        | null;
+      if (payload) {
+        const res = noStoreJson(
+          {
+            ...payload,
+            hints: ['hybrid'],
+          },
+          { status: authRes.status }
+        );
+        appendSetCookies(res, authRes);
+        return res;
+      }
+    }
+    return privateAuthResponse(authRes);
   }
 
   return privateAuthResponse(await auth.handler(request));
@@ -846,10 +958,12 @@ export async function POST(request: NextRequest) {
     }
     const passkeyId = body.id.trim();
     let actorId: string;
+    let actorSessionId: string;
     try {
       const actor = await requireActor({ headers: boundedRequest.headers });
       await assertFreshSessionForPasskeyManagement(actor.sessionId, actor.id);
       actorId = actor.id;
+      actorSessionId = actor.sessionId;
     } catch (err) {
       return mapPasskeyAuthError(err);
     }
@@ -871,9 +985,22 @@ export async function POST(request: NextRequest) {
     }
     const delRes = await auth.handler(boundedRequest);
     if (delRes.ok) {
+      await revokeAllRememberedBrowsersForUser(actorId, {
+        keepSessionId: actorSessionId,
+        actorId,
+        action: 'REVOKE_ALL_REMEMBERED_BROWSERS',
+        reason: 'PASSKEY_DELETED',
+      }).catch(() => {});
       await auditIdentityOutcome(actorId, 'DELETE_PASSKEY', {
         changedFields: { passkeyId },
       });
+      if (hasAnyRememberedBrowserCookie(boundedRequest.headers)) {
+        const payload = (await delRes.clone().json().catch(() => null)) ?? { status: true };
+        const res = noStoreJson(payload, { status: delRes.status });
+        appendSetCookies(res, delRes);
+        clearRememberedBrowserCookies(res);
+        return privateAuthResponse(res);
+      }
     }
     return privateAuthResponse(delRes);
   }
@@ -1009,6 +1136,8 @@ export async function POST(request: NextRequest) {
   let signInUserId: string | null = null;
   let normalizedSignInEmail: string | null = null;
   let signInJsonBody: Record<string, unknown> | null = null;
+  let parsedPasskeyJsonBody: Record<string, unknown> | null = null;
+  let rememberBrowserRequested = false;
   const isPasskeySignIn = normalizedPath === '/api/auth/passkey/verify-authentication';
   if (isPasskeySignIn) {
     const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
@@ -1024,6 +1153,14 @@ export async function POST(request: NextRequest) {
     ) {
       return noStoreJson({ error: 'صيغة طلب مفتاح المرور غير صالحة.' }, { status: 400 });
     }
+    if (
+      parsedPasskeyBody.rememberBrowser !== undefined &&
+      typeof parsedPasskeyBody.rememberBrowser !== 'boolean'
+    ) {
+      return noStoreJson({ error: 'قيمة خيار تذكّر المتصفح غير صالحة.' }, { status: 400 });
+    }
+    rememberBrowserRequested = parsedPasskeyBody.rememberBrowser === true;
+    parsedPasskeyJsonBody = parsedPasskeyBody;
     const respObj = parsedPasskeyBody.response as Record<string, unknown>;
     if (typeof respObj.id === 'string' && respObj.id.trim().length > 0) {
       try {
@@ -1045,6 +1182,61 @@ export async function POST(request: NextRequest) {
         );
       }
     }
+
+    const passkeyConfig = getPasskeyConfig();
+    const assertionCheck = verifyPasskeyAssertionServerSide({
+      response: respObj,
+      expectedRpId: passkeyConfig.rpID,
+      allowedOrigins: passkeyConfig.origins,
+    });
+    if (!assertionCheck.ok) {
+      if (assertionCheck.reason === 'INVALID_FORMAT') {
+        return noStoreJson({ error: 'صيغة استجابة مفتاح المرور غير صالحة.' }, { status: 400 });
+      }
+      if (assertionCheck.reason === 'ORIGIN_MISMATCH') {
+        if (signInUserId) {
+          await auditIdentityOutcome(signInUserId, 'SIGN_IN_PASSKEY_FAILED', {
+            changedFields: { reason: assertionCheck.reason },
+          });
+        }
+        return noStoreJson({ error: 'مصدر الطلب غير مسموح به لمفتاح المرور.' }, { status: 403 });
+      }
+      if (signInUserId) {
+        try {
+          const lockRes = await recordSignInAuthFailure(signInUserId, clientIp);
+          await auditIdentityOutcome(signInUserId, 'SIGN_IN_PASSKEY_FAILED', {
+            changedFields: { reason: assertionCheck.reason, locked: lockRes.locked },
+          });
+          if (lockRes.locked) {
+            return noStoreJson(
+              {
+                error: `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${ACCOUNT_MAX_FAILED_ATTEMPTS} محاولات). تم قفل الحساب مؤقتاً لمدة 15 دقيقة.`,
+                code: 'RATE_LIMITED',
+              },
+              { status: 429 }
+            );
+          }
+        } catch {
+          console.error('[Identity Audit] Failed to record failed passkey assertion');
+        }
+      }
+      if (assertionCheck.reason === 'UV_REQUIRED' || assertionCheck.reason === 'UP_REQUIRED') {
+        return noStoreJson(
+          {
+            error: 'يتطلب تسجيل الدخول بمفتاح المرور التحقق الحيوي أو رمز قفل الجهاز (UV).',
+            code: 'PASSKEY_UV_REQUIRED',
+          },
+          { status: 401 }
+        );
+      }
+      return noStoreJson(
+        {
+          error: 'فشل التحقق من مفتاح المرور.',
+          code: 'AUTHENTICATION_FAILED',
+        },
+        { status: 401 }
+      );
+    }
   }
   if (normalizedPath === '/api/auth/sign-in/email') {
     const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
@@ -1059,11 +1251,20 @@ export async function POST(request: NextRequest) {
         return noStoreJson({ error: 'أدخل عنوان بريد إلكتروني واحداً.' }, { status: 400 });
       }
       email = emailFields[0];
+      const rbRaw = formParams.get('rememberBrowser')?.trim().toLowerCase();
+      rememberBrowserRequested = rbRaw === 'true' || rbRaw === '1' || rbRaw === 'on';
     } else {
       signInJsonBody = parseBoundedJsonObject(bodyBytes);
       if (!signInJsonBody) {
         return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
       }
+      if (
+        signInJsonBody.rememberBrowser !== undefined &&
+        typeof signInJsonBody.rememberBrowser !== 'boolean'
+      ) {
+        return noStoreJson({ error: 'قيمة خيار تذكّر المتصفح غير صالحة.' }, { status: 400 });
+      }
+      rememberBrowserRequested = signInJsonBody.rememberBrowser === true;
       email = signInJsonBody.email;
     }
     if (typeof email === 'string' && email.trim()) {
@@ -1201,7 +1402,9 @@ export async function POST(request: NextRequest) {
       const companionCandidates = Array.from(
         new Set([
           `2fa-cred-ver-${targetUserId}-${rawToken}`,
+          `${REMEMBERED_BROWSER_MFA_INTENT_PREFIX}${targetUserId}-${rawToken}`,
           ...candidateIdentifiers.map((id) => `2fa-cred-ver-${targetUserId}-${id}`),
+          ...candidateIdentifiers.map((id) => `${REMEMBERED_BROWSER_MFA_INTENT_PREFIX}${targetUserId}-${id}`),
         ])
       );
 
@@ -1238,7 +1441,14 @@ export async function POST(request: NextRequest) {
       }
 
       const credVerRecord = await prisma.verification.findFirst({
-        where: { identifier: { in: companionCandidates } },
+        where: {
+          identifier: {
+            in: [
+              `2fa-cred-ver-${targetUserId}-${rawToken}`,
+              ...candidateIdentifiers.map((id) => `2fa-cred-ver-${targetUserId}-${id}`),
+            ],
+          },
+        },
       });
 
       let currentCredVer: number;
@@ -1314,12 +1524,22 @@ export async function POST(request: NextRequest) {
 
   // R10-01: Change password pre-handler: ensure Better Auth receives revokeOtherSessions flag
   let reqToExecute = boundedRequest;
+  if (isPasskeySignIn && parsedPasskeyJsonBody) {
+    const nextHeaders = new Headers(boundedRequest.headers);
+    nextHeaders.delete('content-length');
+    reqToExecute = new NextRequest(boundedRequest.url, {
+      method: boundedRequest.method,
+      headers: nextHeaders,
+      body: JSON.stringify({ response: parsedPasskeyJsonBody.response }),
+    });
+  }
   if (normalizedPath === '/api/auth/sign-in/email') {
     const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
     if (contentType === 'application/x-www-form-urlencoded') {
       const formParams = new URLSearchParams(bodyBytes ? bodyBytes.toString('utf8') : '');
-      if (formParams.has('rememberMe')) {
+      if (formParams.has('rememberMe') || formParams.has('rememberBrowser')) {
         formParams.delete('rememberMe');
+        formParams.delete('rememberBrowser');
         const nextHeaders = new Headers(boundedRequest.headers);
         nextHeaders.delete('content-length');
         reqToExecute = new NextRequest(boundedRequest.url, {
@@ -1331,6 +1551,7 @@ export async function POST(request: NextRequest) {
     } else if (contentType === 'application/json' && signInJsonBody) {
       const sanitizedBody = { ...signInJsonBody };
       delete sanitizedBody.rememberMe;
+      delete sanitizedBody.rememberBrowser;
       const nextHeaders = new Headers(boundedRequest.headers);
       nextHeaders.delete('content-length');
       reqToExecute = new NextRequest(boundedRequest.url, {
@@ -1401,8 +1622,9 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  // Capture userId before sign-out so successful sign-out can be audited without blocking cookie clearing
+  // Capture userId & sessionId before sign-out so grant revocation and auditing execute cleanly
   let signOutUserId: string | null = null;
+  let signOutSessionId: string | null = null;
   if (normalizedPath === '/api/auth/sign-out') {
     try {
       const sessionData = await auth.api.getSession({
@@ -1413,6 +1635,7 @@ export async function POST(request: NextRequest) {
         },
       });
       signOutUserId = sessionData?.session?.userId ?? null;
+      signOutSessionId = sessionData?.session?.id ?? null;
     } catch {
       // Non-blocking: sign-out must still execute via Better Auth
     }
@@ -1564,6 +1787,11 @@ export async function POST(request: NextRequest) {
         }
       } else {
         await resetAccountAuthFailure(passwordChangeUserId).catch(() => {});
+        await revokeAllRememberedBrowsersForUser(passwordChangeUserId, {
+          actorId: passwordChangeUserId,
+          action: 'REVOKE_ALL_REMEMBERED_BROWSERS',
+          reason: 'PASSWORD_CHANGED',
+        }).catch(() => {});
       }
     }
 
@@ -1652,8 +1880,28 @@ export async function POST(request: NextRequest) {
     return earlyReturn;
   }
 
-  if (normalizedPath === '/api/auth/sign-out' && response.ok && signOutUserId) {
-    await auditIdentityOutcome(signOutUserId, 'SIGN_OUT');
+  if (normalizedPath === '/api/auth/change-password' && response.ok) {
+    const payload = (await response.clone().json().catch(() => null)) ?? { status: true };
+    const res = noStoreJson(payload, { status: response.status });
+    appendSetCookies(res, response);
+    clearRememberedBrowserCookies(res);
+    return privateAuthResponse(res);
+  }
+
+  if (normalizedPath === '/api/auth/sign-out') {
+    await revokeRememberedBrowserByHeadersOrSession({
+      headers: boundedRequest.headers,
+      sessionId: signOutSessionId,
+      userId: signOutUserId,
+    }).catch(() => {});
+    if (response.ok && signOutUserId) {
+      await auditIdentityOutcome(signOutUserId, 'SIGN_OUT');
+    }
+    const payload = (await response.clone().json().catch(() => null)) ?? { success: true };
+    const res = noStoreJson(payload, { status: response.status });
+    appendSetCookies(res, response);
+    clearRememberedBrowserCookies(res);
+    return privateAuthResponse(res);
   }
 
   // R11-01 & R12-01: In POST /api/auth/sign-in/email and /api/auth/passkey/verify-authentication:
@@ -1686,7 +1934,10 @@ export async function POST(request: NextRequest) {
         }
         verifRecordId = verifRecord.id;
         verifUserId = verifRecord.value;
-        companionCandidates = candidateIdentifiers.map((id) => `2fa-cred-ver-${verifUserId}-${id}`);
+        companionCandidates = [
+          ...candidateIdentifiers.map((id) => `2fa-cred-ver-${verifUserId}-${id}`),
+          ...candidateIdentifiers.map((id) => `${REMEMBERED_BROWSER_MFA_INTENT_PREFIX}${verifUserId}-${id}`),
+        ];
 
         const expiresAt =
           verifRecord.expiresAt || new Date(Date.now() + 10 * 60 * 1000);
@@ -1710,6 +1961,16 @@ export async function POST(request: NextRequest) {
             expiresAt,
           },
         });
+        if (rememberBrowserRequested && !isPasskeySignIn) {
+          await prisma.verification.create({
+            data: {
+              id: randomUUID(),
+              identifier: `${REMEMBERED_BROWSER_MFA_INTENT_PREFIX}${verifUserId}-${rawToken}`,
+              value: '1',
+              expiresAt,
+            },
+          });
+        }
         await auditIdentityOutcome(
           verifUserId,
           isPasskeySignIn
@@ -1777,12 +2038,41 @@ export async function POST(request: NextRequest) {
         directSessionId = session.id;
         const postUser = await prisma.user.findUnique({
           where: { id: session.userId },
-          select: { role: true, twoFactorEnabled: true, credentialVersion: true },
+          select: {
+            role: true,
+            twoFactorEnabled: true,
+            credentialVersion: true,
+            twoFactors: { orderBy: { id: 'asc' }, select: { verified: true } },
+          },
         });
         if (!postUser) {
           throw new Error('Issued session user not found');
         }
-        if (postUser.role === 'OWNER' || postUser.twoFactorEnabled === true) {
+        const postTwoFactor = postUser.twoFactors?.[0];
+        const mfaRequiredForOwner =
+          postUser.role === 'OWNER' && postUser.twoFactorEnabled !== true;
+        const mfaIncomplete =
+          postUser.twoFactorEnabled === true &&
+          (!postTwoFactor || postTwoFactor.verified !== true);
+
+        if (isPasskeySignIn) {
+          if (mfaRequiredForOwner || mfaIncomplete) {
+            await prisma.session.delete({ where: { id: session.id } }).catch(() => {});
+            const mfaBlockedRes = noStoreJson(
+              {
+                error: mfaRequiredForOwner
+                  ? 'المصادقة الثنائية إلزامية لحساب المالك ولا يمكن تجاوزها.'
+                  : 'حساب التحقق الثنائي غير مفعل أو غير مكتمل التأكيد.',
+                code: 'MFA_REQUIRED',
+              },
+              { status: 403 }
+            );
+            clearAuthCookie(mfaBlockedRes, 'better-auth.session_token');
+            clearAuthCookie(mfaBlockedRes, '__Secure-better-auth.session_token');
+            await auditIdentityOutcome(session.userId, 'REJECT_PASSKEY_SIGN_IN_DIRECT');
+            return mfaBlockedRes;
+          }
+        } else if (postUser.role === 'OWNER' || postUser.twoFactorEnabled === true) {
           await prisma.session.delete({ where: { id: session.id } }).catch(() => {});
           const mfaBlockedRes = noStoreJson(
             { error: 'المصادقة الثنائية إلزامية لحساب المالك ولا يمكن تجاوزها.' },
@@ -1790,10 +2080,7 @@ export async function POST(request: NextRequest) {
           );
           clearAuthCookie(mfaBlockedRes, 'better-auth.session_token');
           clearAuthCookie(mfaBlockedRes, '__Secure-better-auth.session_token');
-          await auditIdentityOutcome(
-            session.userId,
-            isPasskeySignIn ? 'REJECT_PASSKEY_SIGN_IN_DIRECT' : 'REJECT_SIGN_IN_DIRECT'
-          );
+          await auditIdentityOutcome(session.userId, 'REJECT_SIGN_IN_DIRECT');
           return mfaBlockedRes;
         }
         if (postUser.credentialVersion !== signInUserCredentialVersion) {
@@ -1815,11 +2102,49 @@ export async function POST(request: NextRequest) {
           session.id,
           signInUserCredentialVersion
         );
-        await auditIdentityOutcome(
-          session.userId,
-          isPasskeySignIn ? 'SIGN_IN_PASSKEY_DIRECT' : 'SIGN_IN_DIRECT',
-          { failClosed: true }
-        );
+        if (isPasskeySignIn) {
+          let issuedGrant: Awaited<ReturnType<typeof issueRememberedBrowser>> | null = null;
+          if (rememberBrowserRequested) {
+            issuedGrant = await issueRememberedBrowser({
+              userId: session.userId,
+              sessionId: session.id,
+              authMethod: 'passkey_uv',
+              freshUntil: null,
+              ipAddress: clientIp,
+              userAgent: boundedRequest.headers.get('user-agent'),
+            });
+          } else {
+            await markPasskeyUvSession(session.id, session.expiresAt);
+          }
+          await auditIdentityOutcome(session.userId, 'SIGN_IN_PASSKEY_UV', {
+            changedFields: {
+              rememberBrowser: Boolean(issuedGrant),
+              ...(issuedGrant ? { rememberedBrowserId: issuedGrant.id } : {}),
+            },
+            failClosed: true,
+          });
+          const providerBody = (await response.clone().json().catch(() => null)) as
+            | Record<string, unknown>
+            | null;
+          const res = noStoreJson(
+            {
+              ...(providerBody ?? {}),
+              authMethod: 'passkey_uv',
+              rememberBrowserExpiresAt: issuedGrant?.expiresAt.toISOString() ?? null,
+            },
+            { status: 200 }
+          );
+          appendSetCookies(res, response);
+          if (issuedGrant) {
+            res.cookies.set(
+              issuedGrant.cookieName,
+              issuedGrant.rawToken,
+              getRememberedBrowserCookieAttributes(issuedGrant.expiresAt)
+            );
+          }
+          return privateAuthResponse(res);
+        }
+        await auditIdentityOutcome(session.userId, 'SIGN_IN_DIRECT', { failClosed: true });
       } catch {
         if (directSessionId) {
           await prisma.session.delete({ where: { id: directSessionId } }).catch(() => {});
@@ -1906,18 +2231,80 @@ export async function POST(request: NextRequest) {
           return errRes;
         }
 
-        // Clean up user-scoped companion verification record
+        // Clean up user-scoped companion verification records and read remembered-browser intent
+        let mfaRememberBrowserIntent = false;
         if (mfaRawToken && targetUserId) {
+          const intentIdentifiers = [
+            `${REMEMBERED_BROWSER_MFA_INTENT_PREFIX}${targetUserId}-${mfaRawToken}`,
+            `${REMEMBERED_BROWSER_MFA_INTENT_PREFIX}${targetUserId}-2fa-${mfaRawToken}`,
+          ];
+          const intentRecord = await prisma.verification.findFirst({
+            where: { identifier: { in: intentIdentifiers } },
+            select: { id: true, value: true },
+          });
+          mfaRememberBrowserIntent = Boolean(intentRecord && intentRecord.value === '1');
           await prisma.verification.deleteMany({
             where: {
               OR: [
                 { identifier: `2fa-cred-ver-${targetUserId}-${mfaRawToken}` },
                 { identifier: `2fa-cred-ver-${targetUserId}-2fa-${mfaRawToken}` },
+                { identifier: { in: intentIdentifiers } },
               ],
             },
           }).catch(() => {});
         }
         await auditSignInMfa(targetUserId, true, mfaMethod, true);
+
+        if (mfaMethod === 'backup_code') {
+          // Emergency recovery invalidates all prior remembered-browser trust and never issues a new grant.
+          await revokeAllRememberedBrowsersForUser(targetUserId, {
+            keepSessionId: newSession.id,
+            actorId: targetUserId,
+            action: 'REVOKE_ALL_REMEMBERED_BROWSERS',
+            reason: 'BACKUP_CODE_RECOVERY',
+          });
+          const providerBody = (await response.clone().json().catch(() => null)) as
+            | Record<string, unknown>
+            | null;
+          const res = noStoreJson(
+            {
+              ...(providerBody ?? {}),
+              rememberBrowserExpiresAt: null,
+            },
+            { status: 200 }
+          );
+          appendSetCookies(res, response);
+          clearRememberedBrowserCookies(res);
+          return privateAuthResponse(res);
+        }
+
+        if (mfaMethod === 'totp' && mfaRememberBrowserIntent) {
+          const issuedGrant = await issueRememberedBrowser({
+            userId: targetUserId,
+            sessionId: newSession.id,
+            authMethod: 'password_totp',
+            freshUntil: new Date(newSession.createdAt.getTime() + PASSKEY_FRESH_AUTH_WINDOW_MS),
+            ipAddress: clientIp,
+            userAgent: boundedRequest.headers.get('user-agent'),
+          });
+          const providerBody = (await response.clone().json().catch(() => null)) as
+            | Record<string, unknown>
+            | null;
+          const res = noStoreJson(
+            {
+              ...(providerBody ?? {}),
+              rememberBrowserExpiresAt: issuedGrant.expiresAt.toISOString(),
+            },
+            { status: 200 }
+          );
+          appendSetCookies(res, response);
+          res.cookies.set(
+            issuedGrant.cookieName,
+            issuedGrant.rawToken,
+            getRememberedBrowserCookieAttributes(issuedGrant.expiresAt)
+          );
+          return privateAuthResponse(res);
+        }
       } else {
         throw new Error('Expected session cookie missing after 2FA verification');
       }
@@ -1965,6 +2352,8 @@ export async function POST(request: NextRequest) {
             OR: [
               { identifier: `2fa-cred-ver-${targetUserId}-${mfaRawToken}` },
               { identifier: `2fa-cred-ver-${targetUserId}-2fa-${mfaRawToken}` },
+              { identifier: `${REMEMBERED_BROWSER_MFA_INTENT_PREFIX}${targetUserId}-${mfaRawToken}` },
+              { identifier: `${REMEMBERED_BROWSER_MFA_INTENT_PREFIX}${targetUserId}-2fa-${mfaRawToken}` },
             ],
           },
         }).catch(() => {});

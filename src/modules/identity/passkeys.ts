@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { getAuthenticatorName } from '@better-auth/passkey';
 import { base32 } from '@better-auth/utils/base32';
 import { createOTP } from '@better-auth/utils/otp';
@@ -7,6 +7,11 @@ import { getPrismaClient } from '@/lib/auth';
 import { getEnv } from '@/lib/env';
 import { recordAuditEvent } from '@/lib/audit';
 import { parseAndValidateOtp } from './otp-input';
+import {
+  clearPasskeyUvSessionMarker,
+  isPasskeyUvSession,
+  isRememberedBrowserWithinCap,
+} from './remembered-browsers';
 import {
   ACCOUNT_MAX_FAILED_ATTEMPTS,
   isAccountLocked,
@@ -102,25 +107,145 @@ export async function listUserPasskeys(userId: string): Promise<SafePasskeySumma
   return rows.map(sanitizePasskeyRecord);
 }
 
+export type PasskeyAssertionCheckResult =
+  | { ok: true; userPresent: true; userVerified: true }
+  | {
+      ok: false;
+      reason:
+        | 'INVALID_FORMAT'
+        | 'UP_REQUIRED'
+        | 'UV_REQUIRED'
+        | 'RP_ID_MISMATCH'
+        | 'TYPE_MISMATCH'
+        | 'ORIGIN_MISMATCH';
+    };
+
+function decodeBase64Url(input: unknown): Buffer | null {
+  if (typeof input !== 'string' || !input.trim()) {
+    return null;
+  }
+  const clean = input.trim();
+  if (!/^[A-Za-z0-9_-]+=*$/.test(clean)) {
+    return null;
+  }
+  try {
+    return Buffer.from(clean, 'base64url');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Defense-in-depth server-side assertion inspection before Better Auth executes.
+ * Verifies WebAuthn authenticatorData length (>= 37 bytes), UP (0x01) and UV (0x04) flags,
+ * SHA-256 RP ID hash, clientDataJSON type ('webauthn.get'), and exact origin membership.
+ * Cryptographic signature verification remains enforced by @simplewebauthn/server inside Better Auth.
+ */
+export function verifyPasskeyAssertionServerSide(input: {
+  response: Record<string, unknown>;
+  expectedRpId: string;
+  allowedOrigins: readonly string[];
+}): PasskeyAssertionCheckResult {
+  const nested = input.response.response;
+  if (!nested || typeof nested !== 'object' || Array.isArray(nested)) {
+    return { ok: false, reason: 'INVALID_FORMAT' };
+  }
+  const assertion = nested as Record<string, unknown>;
+  const authData = decodeBase64Url(assertion.authenticatorData);
+  const clientDataBytes = decodeBase64Url(assertion.clientDataJSON);
+  if (!authData || authData.length < 37 || !clientDataBytes || clientDataBytes.length === 0) {
+    return { ok: false, reason: 'INVALID_FORMAT' };
+  }
+
+  let clientData: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(clientDataBytes.toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, reason: 'INVALID_FORMAT' };
+    }
+    clientData = parsed as Record<string, unknown>;
+  } catch {
+    return { ok: false, reason: 'INVALID_FORMAT' };
+  }
+
+  if (clientData.type !== 'webauthn.get') {
+    return { ok: false, reason: 'TYPE_MISMATCH' };
+  }
+
+  if (
+    typeof clientData.origin !== 'string' ||
+    !input.allowedOrigins.includes(clientData.origin)
+  ) {
+    return { ok: false, reason: 'ORIGIN_MISMATCH' };
+  }
+
+  const expectedRpHash = createHash('sha256')
+    .update(input.expectedRpId, 'utf8')
+    .digest();
+  const actualRpHash = authData.subarray(0, 32);
+  if (
+    actualRpHash.length !== expectedRpHash.length ||
+    !timingSafeEqual(actualRpHash, expectedRpHash)
+  ) {
+    return { ok: false, reason: 'RP_ID_MISMATCH' };
+  }
+
+  const flags = authData[32] ?? 0;
+  if ((flags & 0x01) === 0) {
+    return { ok: false, reason: 'UP_REQUIRED' };
+  }
+  if ((flags & 0x04) === 0) {
+    return { ok: false, reason: 'UV_REQUIRED' };
+  }
+
+  return { ok: true, userPresent: true, userVerified: true };
+}
+
 /**
  * Returns session creation time and freshness deadline for passkey management step-up checks.
+ * Passkey-UV sign-in sessions and silently resumed remembered-browser sessions are never fresh.
  */
 export async function getSessionFreshnessInfo(
   sessionId: string,
-  userId: string
-): Promise<{ isFresh: boolean; createdAt: Date; freshUntil: Date } | null> {
+  userId: string,
+  now: Date = new Date()
+): Promise<{ isFresh: boolean; createdAt: Date; freshUntil: Date | null } | null> {
+  if (sessionId.startsWith('rb:')) {
+    return { isFresh: false, createdAt: now, freshUntil: null };
+  }
   const prisma = getPrismaClient();
   const session = await prisma.session.findFirst({
     where: { id: sessionId, userId },
-    select: { createdAt: true },
+    select: {
+      createdAt: true,
+      rememberedBrowserSession: {
+        select: { freshUntil: true },
+      },
+    },
   });
   if (!session) {
     return null;
   }
   const createdAt = new Date(session.createdAt);
+  if (await isPasskeyUvSession(sessionId)) {
+    return { isFresh: false, createdAt, freshUntil: null };
+  }
+  if (session.rememberedBrowserSession) {
+    const rbFreshUntil = session.rememberedBrowserSession.freshUntil
+      ? new Date(session.rememberedBrowserSession.freshUntil)
+      : null;
+    if (!rbFreshUntil) {
+      return { isFresh: false, createdAt, freshUntil: null };
+    }
+    return {
+      isFresh: now.getTime() < rbFreshUntil.getTime(),
+      createdAt,
+      freshUntil: rbFreshUntil,
+    };
+  }
   const freshUntil = new Date(createdAt.getTime() + PASSKEY_FRESH_AUTH_WINDOW_MS);
   return {
-    isFresh: Date.now() - createdAt.getTime() < PASSKEY_FRESH_AUTH_WINDOW_MS,
+    isFresh: now.getTime() - createdAt.getTime() < PASSKEY_FRESH_AUTH_WINDOW_MS,
     createdAt,
     freshUntil,
   };
@@ -287,9 +412,66 @@ export async function reauthenticateForFreshSession(
       await resetAccountAuthFailure(actor.id, tx);
 
       const now = new Date();
-      const expiresAt = new Date(now.getTime() + PASSKEY_SESSION_LIFETIME_MS);
+      const freshUntil = new Date(now.getTime() + PASSKEY_FRESH_AUTH_WINDOW_MS);
       const sessionId = randomUUID();
       const sessionToken = randomBytes(32).toString('base64url');
+
+      let activeGrantId: string | null = null;
+      let expiresAt = new Date(now.getTime() + PASSKEY_SESSION_LIFETIME_MS);
+
+      if (actor.sessionId.startsWith('rb:')) {
+        const candidateGrantId = actor.rememberedBrowserId ?? actor.sessionId.slice(3);
+        const grant = await tx.rememberedBrowser.findUnique({
+          where: { id: candidateGrantId },
+          select: {
+            id: true,
+            userId: true,
+            credentialVersion: true,
+            createdAt: true,
+            expiresAt: true,
+            revokedAt: true,
+          },
+        });
+        if (
+          grant &&
+          grant.userId === actor.id &&
+          grant.credentialVersion === user.credentialVersion &&
+          isRememberedBrowserWithinCap(grant, now.getTime())
+        ) {
+          activeGrantId = grant.id;
+          expiresAt = new Date(
+            Math.min(now.getTime() + PASSKEY_SESSION_LIFETIME_MS, grant.expiresAt.getTime())
+          );
+        }
+      } else {
+        const existingLink = await tx.rememberedBrowserSession.findUnique({
+          where: { sessionId: actor.sessionId },
+          select: {
+            rememberedBrowser: {
+              select: {
+                id: true,
+                userId: true,
+                credentialVersion: true,
+                createdAt: true,
+                expiresAt: true,
+                revokedAt: true,
+              },
+            },
+          },
+        });
+        const grant = existingLink?.rememberedBrowser;
+        if (
+          grant &&
+          grant.userId === actor.id &&
+          grant.credentialVersion === user.credentialVersion &&
+          isRememberedBrowserWithinCap(grant, now.getTime())
+        ) {
+          activeGrantId = grant.id;
+          expiresAt = new Date(
+            Math.min(now.getTime() + PASSKEY_SESSION_LIFETIME_MS, grant.expiresAt.getTime())
+          );
+        }
+      }
 
       await tx.session.create({
         data: {
@@ -305,9 +487,23 @@ export async function reauthenticateForFreshSession(
         },
       });
 
-      await tx.session.deleteMany({
-        where: { id: actor.sessionId, userId: actor.id },
-      });
+      if (activeGrantId) {
+        await tx.rememberedBrowserSession.create({
+          data: {
+            sessionId,
+            rememberedBrowserId: activeGrantId,
+            freshUntil,
+            createdAt: now,
+          },
+        });
+      }
+
+      if (!actor.sessionId.startsWith('rb:')) {
+        await clearPasskeyUvSessionMarker(tx, actor.sessionId);
+        await tx.session.deleteMany({
+          where: { id: actor.sessionId, userId: actor.id },
+        });
+      }
 
       await recordAuditEvent(tx, {
         userId: actor.id,
@@ -324,7 +520,7 @@ export async function reauthenticateForFreshSession(
           sessionToken,
           createdAt: now,
           expiresAt,
-          freshUntil: new Date(now.getTime() + PASSKEY_FRESH_AUTH_WINDOW_MS),
+          freshUntil,
         },
       };
     });

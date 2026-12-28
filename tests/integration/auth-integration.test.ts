@@ -1376,18 +1376,37 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(parsedCodes.length).toBe(9);
   });
 
-  it('enforces 30-minute inactivity session expiry server-side', async () => {
+  it('enforces 60-minute inactivity session expiry server-side', async () => {
     const prisma = getPrismaClient();
 
-    // Create an inactive session with updatedAt older than 31 minutes
+    // Verify a session idle for 35 minutes remains active under the 60-minute policy
+    const midIdleToken = `mid-idle-token-${Date.now()}`;
+    const midIdleSession = await prisma.session.create({
+      data: {
+        id: `sess-mid-idle-${Date.now()}`,
+        userId: provisionedOwner.userId,
+        token: midIdleToken,
+        createdAt: new Date(Date.now() - 45 * 60 * 1000),
+        updatedAt: new Date(Date.now() - 35 * 60 * 1000), // Active within 60-minute limit
+        expiresAt: new Date(Date.now() + 10 * 3600 * 1000),
+      },
+    });
+    const midActor = await requireActor({
+      headers: makeSessionHeaders(midIdleToken),
+      touchSession: false,
+    });
+    expect(midActor.id).toBe(provisionedOwner.userId);
+    await prisma.session.delete({ where: { id: midIdleSession.id } });
+
+    // Create an inactive session with updatedAt older than 60 minutes
     const inactiveToken = `inactive-token-${Date.now()}`;
     const inactiveSession = await prisma.session.create({
       data: {
         id: `sess-inactive-${Date.now()}`,
         userId: provisionedOwner.userId,
         token: inactiveToken,
-        createdAt: new Date(Date.now() - 40 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 32 * 60 * 1000), // Inactive for 32 minutes
+        createdAt: new Date(Date.now() - 75 * 60 * 1000),
+        updatedAt: new Date(Date.now() - 62 * 60 * 1000), // Inactive for 62 minutes
         expiresAt: new Date(Date.now() + 10 * 3600 * 1000),
       },
     });
@@ -1533,15 +1552,15 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
   it('evicts inactive and expired sessions at route handler before library execution (R03)', async () => {
     const prisma = getPrismaClient();
 
-    // 1. Inactive session (> 30 mins)
+    // 1. Inactive session (> 60 mins)
     const inactiveToken = `route-inactive-${Date.now()}`;
     const inactiveSession = await prisma.session.create({
       data: {
         id: `sess-route-inactive-${Date.now()}`,
         userId: provisionedOwner.userId,
         token: inactiveToken,
-        createdAt: new Date(Date.now() - 40 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 32 * 60 * 1000),
+        createdAt: new Date(Date.now() - 75 * 60 * 1000),
+        updatedAt: new Date(Date.now() - 62 * 60 * 1000),
         expiresAt: new Date(Date.now() + 10 * 3600 * 1000),
       },
     });
@@ -1624,16 +1643,16 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       }
     }
 
-    // 1. Create a consistently aged session: 40 mins old, 31 mins idle (inactive), credentials predate login, 11h remaining
+    // 1. Create a consistently aged session: 75 mins old, 61 mins idle (inactive), credentials predate login, 10h remaining
     const idlePlainToken = `plain-idle-${Date.now()}`;
     const idlePlainSession = await prisma.session.create({
       data: {
         id: `sess-plain-idle-${Date.now()}`,
         userId: targetUserId,
         token: idlePlainToken,
-        createdAt: new Date(Date.now() - 40 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 31 * 60 * 1000), // 31 mins idle (> 30m timeout)
-        expiresAt: new Date(Date.now() + 11 * 3600 * 1000),
+        createdAt: new Date(Date.now() - 75 * 60 * 1000),
+        updatedAt: new Date(Date.now() - 61 * 60 * 1000), // 61 mins idle (> 60m timeout)
+        expiresAt: new Date(Date.now() + 10 * 3600 * 1000),
       },
     });
 
@@ -1665,9 +1684,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         id: `sess-plain-idle-2-${Date.now()}`,
         userId: targetUserId,
         token: idlePlainToken2,
-        createdAt: new Date(Date.now() - 40 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 31 * 60 * 1000),
-        expiresAt: new Date(Date.now() + 11 * 3600 * 1000),
+        createdAt: new Date(Date.now() - 75 * 60 * 1000),
+        updatedAt: new Date(Date.now() - 61 * 60 * 1000),
+        expiresAt: new Date(Date.now() + 10 * 3600 * 1000),
       },
     });
 
@@ -1736,15 +1755,15 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       })).id;
     }
 
-    // Create an idle session (> 30 mins)
+    // Create an idle session (> 60 mins)
     const idleToken = `secure-idle-${Date.now()}`;
     await prisma.session.create({
       data: {
         id: `sess-sec-idle-${Date.now()}`,
         userId: targetUserId,
         token: idleToken,
-        createdAt: new Date(Date.now() - 40 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 32 * 60 * 1000),
+        createdAt: new Date(Date.now() - 75 * 60 * 1000),
+        updatedAt: new Date(Date.now() - 62 * 60 * 1000),
         expiresAt: new Date(Date.now() + 10 * 3600 * 1000),
       },
     });
@@ -3857,13 +3876,13 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     // 3. POST /api/auth/sign-out and /api/auth/sign-in/email bypass inactivity 401 eviction
     const inactiveSignOutToken = `inactive-signout-${crypto.randomUUID()}`;
     const inactiveSignOutSessionId = `sess-so-${crypto.randomUUID()}`;
-    const inactiveUpdatedAt = new Date(Date.now() - 40 * 60 * 1000);
+    const inactiveUpdatedAt = new Date(Date.now() - 65 * 60 * 1000);
     await prisma.session.create({
       data: {
         id: inactiveSignOutSessionId,
         userId: provisionedOwner.userId,
         token: inactiveSignOutToken,
-        createdAt: new Date(Date.now() - 50 * 60 * 1000),
+        createdAt: new Date(Date.now() - 75 * 60 * 1000),
         updatedAt: inactiveUpdatedAt,
         expiresAt: new Date(Date.now() + 6 * 3600 * 1000),
         credentialVersion: 1,
@@ -3888,7 +3907,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         id: `sess-si-${crypto.randomUUID()}`,
         userId: provisionedOwner.userId,
         token: inactiveSignInToken,
-        createdAt: new Date(Date.now() - 50 * 60 * 1000),
+        createdAt: new Date(Date.now() - 75 * 60 * 1000),
         updatedAt: inactiveUpdatedAt,
         expiresAt: new Date(Date.now() + 6 * 3600 * 1000),
         credentialVersion: 1,

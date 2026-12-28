@@ -33,7 +33,16 @@ interface AuthenticatedAppShellProps {
   children: React.ReactNode;
 }
 
-type ViewSession = { actorId: string; sessionId: string; role: UserRole; name?: string; email?: string };
+type ViewSession = {
+  actorId: string;
+  sessionId: string;
+  role: UserRole;
+  name?: string;
+  email?: string;
+  resumed?: boolean;
+  sessionExpiresAt?: string | null;
+  rememberedBrowserExpiresAt?: string | null;
+};
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -316,7 +325,8 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
             window.location.reload();
             return;
           }
-          // Update session-scoped Server Component props while keeping same-actor drafts mounted.
+          // Silent remembered-browser resume (resumed: true) or same-actor rotation:
+          // refresh Server Component props while keeping same-actor drafts mounted and without redirecting to /login.
           startSessionRefresh(() => {
             router.refresh();
             setSessionStatus('ready');

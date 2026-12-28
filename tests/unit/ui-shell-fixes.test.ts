@@ -138,6 +138,17 @@ describe('UI shell & identity bug fixes', () => {
       twoFactor: {
         update: twoFactorUpdateSpy,
       },
+      rememberedBrowser: {
+        findMany: vi.fn(async () => []),
+        updateMany: vi.fn(async () => ({ count: 0 })),
+      },
+      rememberedBrowserSession: {
+        findMany: vi.fn(async () => []),
+        deleteMany: vi.fn(async () => ({ count: 0 })),
+      },
+      session: {
+        deleteMany: vi.fn(async () => ({ count: 0 })),
+      },
     };
 
     const prisma = {

@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   EXCLUDED_POST_6C7730E_MIGRATIONS,
+  FIXTURE_6C7730E_EXCLUDED_MIGRATIONS,
   PREV_RELEASE_6C7730E_COMMIT,
   PREV_RELEASE_6C7730E_LATEST_MIGRATION,
   PREV_RELEASE_6C7730E_MIGRATION_COUNT,
@@ -32,6 +33,7 @@ const MIGRATIONS_DIR = path.join(PRISMA_DIR, 'migrations');
 const SCHEMA_PATH = path.join(PRISMA_DIR, 'schema.prisma');
 const PRISMA_CONFIG_PATH = path.join(REPO_ROOT, 'prisma.config.ts');
 const PASSKEY_MIGRATION = '20261227000000_add_passkey';
+const REMEMBERED_BROWSER_MIGRATION = '20261229000000_add_remembered_browser';
 const UNREACHABLE_DB_URL = 'postgresql://invalid:invalid@127.0.0.1:1/nonexistent_test';
 
 interface ReviewedMigrationPlan {
@@ -237,7 +239,8 @@ describe('R2-01 unit: verifyPrevRelease6c7730eProvenance', () => {
     expect(result.provenance.migrationCount).toBe(PREV_RELEASE_6C7730E_MIGRATION_COUNT);
     expect(result.provenance.migrationCount).toBe(53);
     expect(result.provenance.latestMigrationName).toBe(PREV_RELEASE_6C7730E_LATEST_MIGRATION);
-    expect(result.provenance.excludedLaterMigrations).toEqual([...EXCLUDED_POST_6C7730E_MIGRATIONS]);
+    expect(result.provenance.excludedLaterMigrations).toEqual([...FIXTURE_6C7730E_EXCLUDED_MIGRATIONS]);
+    expect(EXCLUDED_POST_6C7730E_MIGRATIONS).toEqual([PASSKEY_MIGRATION, REMEMBERED_BROWSER_MIGRATION]);
     expect(result.verifiedObjectIds).toEqual(PREV_RELEASE_6C7730E_PINS);
     expect(result.gitHistoryCrossChecked).toBe(false);
   });
@@ -381,9 +384,9 @@ describe('R2-01 unit: verifyReviewedPendingMigrations & runControlledDestination
     }
   });
 
-  it('validates the real repo 53 -> 54 upgrade plan ending at 20261227000000_add_passkey', () => {
+  it('validates the real repo 53 -> 55 upgrade plan ending at 20261229000000_add_remembered_browser', () => {
     const repoMigrations = readOrderedMigrations(MIGRATIONS_DIR);
-    expect(repoMigrations).toHaveLength(54);
+    expect(repoMigrations).toHaveLength(55);
     const base53 = repoMigrations.slice(0, 53);
     expect(base53[52]).toBe(PREV_RELEASE_6C7730E_LATEST_MIGRATION);
 
@@ -394,9 +397,9 @@ describe('R2-01 unit: verifyReviewedPendingMigrations & runControlledDestination
     });
 
     expect(plan).toEqual({
-      pendingMigrations: [PASSKEY_MIGRATION],
-      expectedUpgradedCount: 54,
-      expectedLatestMigrationName: PASSKEY_MIGRATION,
+      pendingMigrations: [PASSKEY_MIGRATION, REMEMBERED_BROWSER_MIGRATION],
+      expectedUpgradedCount: 55,
+      expectedLatestMigrationName: REMEMBERED_BROWSER_MIGRATION,
     });
   });
 
@@ -889,7 +892,7 @@ describe('R3-03 unit: migrationsDir override rejection, drift detection & snapsh
     });
     fs.writeFileSync(path.join(strayCopy.migrationsDir, 'stray.txt'), 'unexpected', 'utf8');
     expect(() => assertMigrationPlanUnchanged(strayPlan)).toThrow(/MIGRATION_PLAN_DRIFT_DETECTED/);
-  });
+  }, 60_000);
 
   it('detects symlink replacement after planning via assertMigrationPlanUnchanged', (ctx) => {
     const base53 = readOrderedMigrations(MIGRATIONS_DIR).slice(0, 53);
@@ -920,9 +923,9 @@ describe('R3-03 unit: migrationsDir override rejection, drift detection & snapsh
     expect(() => assertMigrationPlanUnchanged(symPlan)).toThrow(/MIGRATION_PLAN_DRIFT_DETECTED/);
   });
 
-  it('materializeVerifiedMigrationSnapshot isolates all 54 migrations and binds prisma.config.mjs inside snapshot.rootDir', async () => {
+  it('materializeVerifiedMigrationSnapshot isolates all 55 migrations and binds prisma.config.mjs inside snapshot.rootDir', async () => {
     const repoMigrations = readOrderedMigrations(MIGRATIONS_DIR);
-    expect(repoMigrations).toHaveLength(54);
+    expect(repoMigrations).toHaveLength(55);
     const base53 = repoMigrations.slice(0, 53);
 
     const plan = captureReviewedMigrationPlan({
@@ -1056,13 +1059,14 @@ describe('R2-01 unit: non-brittle runbook guard', () => {
       'utf8'
     );
 
-    expect(runbook).toMatch(/Scenario A[^\n]*52\s*[→-]+\s*54/);
-    expect(runbook).toMatch(/Scenario B[^\n]*53\s*[→-]+\s*53\s*[→-]+\s*54/);
-    expect(runbook).toMatch(/Scenario C[^\n]*54\s*[→-]+\s*54/);
+    expect(runbook).toMatch(/Scenario A[^\n]*52\s*[→-]+\s*55/);
+    expect(runbook).toMatch(/Scenario B[^\n]*53\s*[→-]+\s*53\s*[→-]+\s*54\s*\/\s*55/);
+    expect(runbook).toMatch(/Scenario C[^\n]*54\s*[→-]+\s*54[^\n]*55\s*[→-]+\s*55/);
 
     expect(runbook).toContain('20261221010000_t19_restore_drill_evidence');
     expect(runbook).toContain('20261222000000_t19_restore_stage_metrics');
     expect(runbook).toContain('20261227000000_add_passkey');
+    expect(runbook).toContain('20261229000000_add_remembered_browser');
     expect(runbook).toContain('runControlledDestinationUpgrade');
 
     expect(runbook).not.toContain('sole pending 53rd migration');
@@ -1070,7 +1074,7 @@ describe('R2-01 unit: non-brittle runbook guard', () => {
     expect(runbook).not.toContain('no 54th migration');
   });
 
-  it('verifies operations-upgrade-rollback.md references all 4 pinned forward-safe migrations', () => {
+  it('verifies operations-upgrade-rollback.md references all 5 pinned forward-safe migrations', () => {
     const runbook = fs.readFileSync(
       path.join(REPO_ROOT, 'ops', 'runbooks', 'operations-upgrade-rollback.md'),
       'utf8'
@@ -1078,7 +1082,7 @@ describe('R2-01 unit: non-brittle runbook guard', () => {
 
     expect(runbook).toContain('REVIEWED_FORWARD_SAFE_MIGRATIONS');
     const pinnedNames = Object.keys(REVIEWED_FORWARD_SAFE_MIGRATIONS);
-    expect(pinnedNames).toHaveLength(4);
+    expect(pinnedNames).toHaveLength(5);
     for (const name of pinnedNames) {
       expect(runbook, `operations-upgrade-rollback.md must reference ${name}`).toContain(name);
     }

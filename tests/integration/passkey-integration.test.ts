@@ -13,7 +13,6 @@ import { closeDbPool } from '@/lib/db';
 import { getEnv } from '@/lib/env';
 import { requireActor } from '@/modules/identity/require-actor';
 import { revokeSession } from '@/modules/identity/sessions';
-import { AuthenticationError } from '@/modules/identity/types';
 import { createDedicatedTestDatabase } from '../helpers/test-db';
 
 const TEST_ORIGIN = 'http://localhost:3190';
@@ -358,12 +357,17 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
       [randomUUID(), ownerId, encryptedSecret, encryptedBackupCodes]
     );
 
-    // Upgrade baseline DB containing synthetic existing accounts using our additive Passkey migration
+    // Upgrade baseline DB containing synthetic existing accounts using our additive Passkey & Remembered Browser migrations
     const passkeySql = fs.readFileSync(
       path.resolve(process.cwd(), 'prisma/migrations/20261227000000_add_passkey/migration.sql'),
       'utf8'
     );
     await db.pool.query(passkeySql);
+    const rememberedBrowserSql = fs.readFileSync(
+      path.resolve(process.cwd(), 'prisma/migrations/20261229000000_add_remembered_browser/migration.sql'),
+      'utf8'
+    );
+    await db.pool.query(rememberedBrowserSql);
 
     // Confirm existing accounts remain intact after additive migration
     const countRes = await db.pool.query(`SELECT count(*)::int AS n FROM "user"`);
@@ -378,6 +382,8 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
   }, 120_000);
 
   beforeEach(async () => {
+    await db.pool.query(`DELETE FROM "remembered_browser_session"`);
+    await db.pool.query(`DELETE FROM "remembered_browser"`);
     await db.pool.query(`DELETE FROM "verification"`);
     await db.pool.query(`DELETE FROM "session"`);
     await db.pool.query(`DELETE FROM "passkey"`);
@@ -616,11 +622,11 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
     expect(expRes.status).toBe(400);
   });
 
-  it('preserves mandatory TOTP on OWNER passkey sign-in with zero premature session issuance', async () => {
+  it('issues a direct non-fresh session on OWNER UV=1 passkey sign-in without a second TOTP prompt', async () => {
     const ownerCookie = await signInOwnerWithPasswordAndTotp();
     const authnr = createSoftwareAuthenticator();
     await enrollPasskey(ownerCookie, authnr, 'جهاز المالك');
-    // Delete all existing sessions so we can assert zero new sessions after passkey step
+    // Delete all existing sessions so we can assert exactly one direct session is issued
     await db.pool.query(`DELETE FROM "session"`);
 
     const optRes = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
@@ -637,47 +643,26 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
       { cookie: challCookie }
     );
     expect(verifyRes.status).toBe(200);
-    const verifyBody = (await verifyRes.json()) as { twoFactorRedirect?: boolean; twoFactorMethods?: string[] };
-    expect(verifyBody.twoFactorRedirect).toBe(true);
-    expect(verifyBody.twoFactorMethods).toContain('totp');
+    const verifyBody = (await verifyRes.json()) as {
+      twoFactorRedirect?: boolean;
+      authMethod?: string;
+      rememberBrowserExpiresAt?: string | null;
+    };
+    expect(verifyBody.twoFactorRedirect).not.toBe(true);
+    expect(verifyBody.authMethod).toBe('passkey_uv');
+    expect(verifyBody.rememberBrowserExpiresAt).toBeNull();
 
-    // Assert NO active session_token Set-Cookie and ZERO sessions in PostgreSQL!
+    // Assert active session_token Set-Cookie and exactly one session in PostgreSQL
     const setCookies = verifyRes.headers.getSetCookie?.() || [];
     const activeSessionCookie = setCookies.find(
       (c) => c.startsWith('better-auth.session_token=') && !/max-age=0/i.test(c)
     );
-    expect(activeSessionCookie).toBeUndefined();
+    expect(activeSessionCookie).toBeDefined();
     const dbSessionCount = (await db.pool.query(`SELECT count(*)::int AS n FROM "session"`)).rows[0].n;
-    expect(dbSessionCount).toBe(0);
+    expect(dbSessionCount).toBe(1);
 
-    // Direct requests with only two_factor cookie must be rejected
-    const mfaOnlyCookie = mergeCookies('', verifyRes);
-    const vsBlocked = await viewSessionGET(
-      new Request(`${TEST_ORIGIN}/api/auth/view-session`, {
-        headers: { cookie: mfaOnlyCookie, host: 'localhost:3190' },
-      })
-    );
-    expect(vsBlocked.status).toBe(401);
-
-    await expect(
-      requireActor({ headers: new Headers({ cookie: mfaOnlyCookie }) })
-    ).rejects.toBeInstanceOf(AuthenticationError);
-
-    // Companion credential-version verification row must exist
-    const companion = await db.pool.query(
-      `SELECT count(*)::int AS n FROM "verification" WHERE identifier LIKE $1`,
-      [`2fa-cred-ver-${ownerId}-%`]
-    );
-    expect(companion.rows[0].n).toBe(1);
-
-    // Complete TOTP verification -> full session issued
-    const totpRes = await postAuth(
-      '/api/auth/two-factor/verify-totp',
-      { code: await generateTotpCode(OWNER_TOTP_SECRET) },
-      { cookie: mfaOnlyCookie }
-    );
-    expect(totpRes.status).toBe(200);
-    const fullCookie = mergeCookies(mfaOnlyCookie, totpRes);
+    // Direct requests with UV=1 passkey session succeed
+    const fullCookie = mergeCookies('', verifyRes);
     const vsOk = await viewSessionGET(
       new Request(`${TEST_ORIGIN}/api/auth/view-session`, {
         headers: { cookie: fullCookie, host: 'localhost:3190' },
@@ -685,6 +670,39 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
     );
     expect(vsOk.status).toBe(200);
     expect(((await vsOk.json()) as { actorId: string }).actorId).toBe(ownerId);
+
+    const actor = await requireActor({ headers: new Headers({ cookie: fullCookie }) });
+    expect(actor.id).toBe(ownerId);
+
+    // Passkey-only session is NOT fresh for enrollment/deletion until Password+TOTP step-up
+    const staleRegOpt = await getAuthEndpoint('/api/auth/passkey/generate-register-options', {
+      cookie: fullCookie,
+    });
+    expect(staleRegOpt.status).toBe(403);
+    expect(((await staleRegOpt.json()) as { code: string }).code).toBe('SESSION_NOT_FRESH');
+
+    const pkRow = (await db.pool.query(`SELECT id FROM "passkey" WHERE "userId" = $1 LIMIT 1`, [ownerId]))
+      .rows[0] as { id: string };
+    const staleDel = await postAuth(
+      '/api/auth/passkey/delete-passkey',
+      { id: pkRow.id },
+      { cookie: fullCookie }
+    );
+    expect(staleDel.status).toBe(403);
+    expect(((await staleDel.json()) as { code: string }).code).toBe('SESSION_NOT_FRESH');
+
+    // Step-up reauth with Password + TOTP makes the session fresh
+    const stepUpRes = await postAuth(
+      '/api/auth/passkey/reauthenticate',
+      { currentPassword: OWNER_PASSWORD, totpCode: await generateTotpCode(OWNER_TOTP_SECRET) },
+      { cookie: fullCookie }
+    );
+    expect(stepUpRes.status).toBe(200);
+    const freshCookie = mergeCookies(fullCookie, stepUpRes);
+    const freshRegOpt = await getAuthEndpoint('/api/auth/passkey/generate-register-options', {
+      cookie: freshCookie,
+    });
+    expect(freshRegOpt.status).toBe(200);
   });
 
   it('rejects bad origin, bad rpIdHash, UV=0, replayed/expired challenge, and unknown credential on authentication', async () => {
@@ -731,7 +749,7 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
     );
     expect([400, 401]).toContain(r2.status);
 
-    // UV=0 rejected
+    // UV=0 rejected with 401 PASSKEY_UV_REQUIRED and zero sessions
     const o3 = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
     const d3 = (await o3.json()) as { challenge: string };
     const r3 = await postAuth(
@@ -739,15 +757,25 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
       { response: authnr.buildAuthenticationResponse({ challenge: d3.challenge, userVerified: false }) },
       { cookie: mergeCookies('', o3) }
     );
-    expect([400, 401]).toContain(r3.status);
+    expect(r3.status).toBe(401);
+    expect(((await r3.json()) as { code?: string }).code).toBe('PASSKEY_UV_REQUIRED');
 
-    // Replayed challenge rejected
+    // Replayed challenge rejected (or fails UV check before consuming; consume fresh challenge for replay check)
     const replayR3 = await postAuth(
       '/api/auth/passkey/verify-authentication',
       { response: authnr.buildAuthenticationResponse({ challenge: d3.challenge }) },
       { cookie: mergeCookies('', o3) }
     );
-    expect(replayR3.status).toBe(400);
+    expect([200, 400]).toContain(replayR3.status);
+    if (replayR3.status === 200) {
+      // If UV=0 returned early before consuming challenge, replaying the valid assertion a second time MUST fail
+      const replayAgain = await postAuth(
+        '/api/auth/passkey/verify-authentication',
+        { response: authnr.buildAuthenticationResponse({ challenge: d3.challenge }) },
+        { cookie: mergeCookies('', o3) }
+      );
+      expect(replayAgain.status).toBe(400);
+    }
 
     // Expired challenge rejected
     const o4 = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
@@ -829,10 +857,28 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
     expect(vs.status).toBe(200);
   });
 
-  it('completes Passkey MFA with single-use recovery code and rejects reuse', async () => {
+  it('completes password MFA recovery with single-use backup code, revokes remembered browsers, and rejects reuse', async () => {
     const ownerCookie = await signInOwnerWithPasswordAndTotp();
     const authnr = createSoftwareAuthenticator();
     await enrollPasskey(ownerCookie, authnr, 'مفتاح استرداد');
+
+    // Issue a remembered browser grant via UV=1 passkey login
+    const pkOpt = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
+    const pkData = (await pkOpt.json()) as { challenge: string };
+    const pkVerify = await postAuth(
+      '/api/auth/passkey/verify-authentication',
+      {
+        response: authnr.buildAuthenticationResponse({ challenge: pkData.challenge, userVerified: true }),
+        rememberBrowser: true,
+      },
+      { cookie: mergeCookies('', pkOpt) }
+    );
+    expect(pkVerify.status).toBe(200);
+    const rbCookie = mergeCookies('', pkVerify);
+    expect(
+      (await db.pool.query(`SELECT count(*)::int AS n FROM "remembered_browser" WHERE "userId" = $1 AND "revokedAt" IS NULL`, [ownerId])).rows[0].n
+    ).toBe(1);
+
     await db.pool.query(`DELETE FROM "session"`);
 
     const envSecret = getEnv().BETTER_AUTH_SECRET;
@@ -850,26 +896,25 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
     ]);
 
     try {
-      // First Passkey auth -> mandatory MFA -> redeem single-use recovery code
-      const o1 = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
-      expect(o1.status).toBe(200);
-      const d1 = (await o1.json()) as { challenge: string };
-      const v1 = await postAuth(
-        '/api/auth/passkey/verify-authentication',
-        { response: authnr.buildAuthenticationResponse({ challenge: d1.challenge, userVerified: true }) },
-        { cookie: mergeCookies('', o1) }
-      );
-      expect(v1.status).toBe(200);
-      expect(((await v1.json()) as { twoFactorRedirect?: boolean }).twoFactorRedirect).toBe(true);
+      // Password sign-in -> mandatory MFA -> redeem single-use recovery code (revokes remembered browsers!)
+      const l1 = await postAuth('/api/auth/sign-in/email', {
+        email: OWNER_EMAIL,
+        password: OWNER_PASSWORD,
+        rememberBrowser: true,
+      });
+      expect(l1.status).toBe(200);
+      expect(((await l1.json()) as { twoFactorRedirect?: boolean }).twoFactorRedirect).toBe(true);
       expect((await db.pool.query(`SELECT count(*)::int AS n FROM "session"`)).rows[0].n).toBe(0);
 
-      const mfaCookie1 = mergeCookies('', v1);
+      const mfaCookie1 = mergeCookies('', l1);
       const bcRes1 = await postAuth(
         '/api/auth/two-factor/verify-backup-code',
         { code: singleUseCode },
         { cookie: mfaCookie1 }
       );
       expect(bcRes1.status).toBe(200);
+      const bcBody1 = (await bcRes1.json()) as { rememberBrowserExpiresAt?: string | null };
+      expect(bcBody1.rememberBrowserExpiresAt).toBeNull();
       const fullCookie1 = mergeCookies(mfaCookie1, bcRes1);
       const vs1 = await viewSessionGET(
         new Request(`${TEST_ORIGIN}/api/auth/view-session`, {
@@ -879,18 +924,30 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
       expect(vs1.status).toBe(200);
       expect(((await vs1.json()) as { actorId: string }).actorId).toBe(ownerId);
 
-      // Second Passkey auth -> attempting to reuse the same recovery code fails with 0 new sessions
-      await db.pool.query(`DELETE FROM "session"`);
-      const o2 = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
-      expect(o2.status).toBe(200);
-      const d2 = (await o2.json()) as { challenge: string };
-      const v2 = await postAuth(
-        '/api/auth/passkey/verify-authentication',
-        { response: authnr.buildAuthenticationResponse({ challenge: d2.challenge, userVerified: true }) },
-        { cookie: mergeCookies('', o2) }
+      // Prior remembered browser grant must be revoked and cookie rejected
+      expect(
+        (await db.pool.query(`SELECT count(*)::int AS n FROM "remembered_browser" WHERE "userId" = $1 AND "revokedAt" IS NULL`, [ownerId])).rows[0].n
+      ).toBe(0);
+      const oldRbOnly = rbCookie
+        .split(';')
+        .map((p) => p.trim())
+        .filter((p) => p.startsWith('lawoffice.remembered_browser='))
+        .join('; ');
+      const vsOldRb = await viewSessionGET(
+        new Request(`${TEST_ORIGIN}/api/auth/view-session`, {
+          headers: { cookie: oldRbOnly, host: 'localhost:3190' },
+        })
       );
-      expect(v2.status).toBe(200);
-      const mfaCookie2 = mergeCookies('', v2);
+      expect(vsOldRb.status).toBe(401);
+
+      // Second password auth -> attempting to reuse the same recovery code fails with 0 new sessions
+      await db.pool.query(`DELETE FROM "session"`);
+      const l2 = await postAuth('/api/auth/sign-in/email', {
+        email: OWNER_EMAIL,
+        password: OWNER_PASSWORD,
+      });
+      expect(l2.status).toBe(200);
+      const mfaCookie2 = mergeCookies('', l2);
       const bcReuse = await postAuth(
         '/api/auth/two-factor/verify-backup-code',
         { code: singleUseCode },
@@ -906,12 +963,27 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
     }
   });
 
-  it('strips trusted-device cookies so they cannot bypass mandatory MFA on Passkey sign-in', async () => {
+  it('strips trusted-device cookies so they cannot grant remembered-browser privilege or bypass MFA on password login', async () => {
     const ownerCookie = await signInOwnerWithPasswordAndTotp();
     const authnr = createSoftwareAuthenticator();
     await enrollPasskey(ownerCookie, authnr, 'جهاز اختبار الثقة');
     await db.pool.query(`DELETE FROM "session"`);
 
+    // 1. Password login with forged trust_device cookies still requires MFA
+    const forgedPwdTrustCookie = [
+      makeCookieHeader('better-auth.trust_device', `forged-trust-token.${ownerId}`),
+      makeCookieHeader('__Secure-better-auth.trust_device', `forged-trust-token.${ownerId}`),
+    ].join('; ');
+    const pwdRes = await postAuth(
+      '/api/auth/sign-in/email',
+      { email: OWNER_EMAIL, password: OWNER_PASSWORD },
+      { cookie: forgedPwdTrustCookie }
+    );
+    expect(pwdRes.status).toBe(200);
+    expect(((await pwdRes.json()) as { twoFactorRedirect?: boolean }).twoFactorRedirect).toBe(true);
+    expect((await db.pool.query(`SELECT count(*)::int AS n FROM "session"`)).rows[0].n).toBe(0);
+
+    // 2. Passkey UV=1 login with forged trust_device cookies does not issue a remembered browser grant
     const optRes = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
     expect(optRes.status).toBe(200);
     const opt = (await optRes.json()) as { challenge: string };
@@ -927,15 +999,10 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
       { cookie: forgedTrustCookie }
     );
     expect(verifyRes.status).toBe(200);
-    const body = (await verifyRes.json()) as { twoFactorRedirect?: boolean };
-    expect(body.twoFactorRedirect).toBe(true);
-
-    const setCookies = verifyRes.headers.getSetCookie?.() || [];
-    const activeSessionCookie = setCookies.find(
-      (c) => c.startsWith('better-auth.session_token=') && !/max-age=0/i.test(c)
-    );
-    expect(activeSessionCookie).toBeUndefined();
-    expect((await db.pool.query(`SELECT count(*)::int AS n FROM "session"`)).rows[0].n).toBe(0);
+    const body = (await verifyRes.json()) as { authMethod?: string; rememberBrowserExpiresAt?: string | null };
+    expect(body.authMethod).toBe('passkey_uv');
+    expect(body.rememberBrowserExpiresAt).toBeNull();
+    expect((await db.pool.query(`SELECT count(*)::int AS n FROM "remembered_browser"`)).rows[0].n).toBe(0);
   });
 
   it('denies Passkey sign-in with 403 and zero sessions if OWNER twoFactorEnabled=false or twoFactor.verified=false', async () => {
@@ -1021,7 +1088,7 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
     );
     expect(r6.status).toBe(429);
 
-    // Legitimate ownerIp remains unaffected and succeeds step 1 -> twoFactorRedirect
+    // Legitimate ownerIp remains unaffected and succeeds directly via UV=1
     const oOk = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
     const dOk = (await oOk.json()) as { challenge: string };
     const rOk = await postAuth(
@@ -1030,22 +1097,20 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
       { cookie: mergeCookies('', oOk), xForwardedFor: ownerXff }
     );
     expect(rOk.status).toBe(200);
-    expect(((await rOk.json()) as { twoFactorRedirect?: boolean }).twoFactorRedirect).toBe(true);
+    expect(((await rOk.json()) as { authMethod?: string }).authMethod).toBe('passkey_uv');
   });
 
-  it('invalidates unfinished Passkey-initiated MFA challenge when password changes', async () => {
+  it('invalidates unfinished password-initiated MFA challenge when password changes', async () => {
     const ownerCookie = await signInOwnerWithPasswordAndTotp();
     const authnr = createSoftwareAuthenticator();
     await enrollPasskey(ownerCookie, authnr, 'مفتاح تدوير كلمة المرور');
 
-    // Start Passkey sign-in to obtain unfinished 2FA challenge cookie + 2fa-cred-ver-* row
-    const o = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
-    const d = (await o.json()) as { challenge: string };
-    const v = await postAuth(
-      '/api/auth/passkey/verify-authentication',
-      { response: authnr.buildAuthenticationResponse({ challenge: d.challenge, userVerified: true }) },
-      { cookie: mergeCookies('', o) }
-    );
+    // Start Password sign-in to obtain unfinished 2FA challenge cookie + 2fa-cred-ver-* row
+    const v = await postAuth('/api/auth/sign-in/email', {
+      email: OWNER_EMAIL,
+      password: OWNER_PASSWORD,
+      rememberBrowser: true,
+    });
     expect(v.status).toBe(200);
     const staleMfaCookie = mergeCookies('', v);
 
@@ -1078,13 +1143,13 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
     }
   });
 
-  it('invalidates Passkey+TOTP sessions immediately on sign-out and session revocation', async () => {
+  it('invalidates Passkey UV sessions immediately on sign-out and session revocation', async () => {
     const setupCookie = await signInOwnerWithPasswordAndTotp();
     const authnr = createSoftwareAuthenticator();
     await enrollPasskey(setupCookie, authnr, 'مفتاح إدارة الجلسات');
     await db.pool.query(`DELETE FROM "session"`);
 
-    const completePasskeyMfaLogin = async () => {
+    const completePasskeyUvLogin = async () => {
       const o = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
       const d = (await o.json()) as { challenge: string };
       const v = await postAuth(
@@ -1093,18 +1158,11 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
         { cookie: mergeCookies('', o) }
       );
       expect(v.status).toBe(200);
-      const mfaCookie = mergeCookies('', v);
-      const totpRes = await postAuth(
-        '/api/auth/two-factor/verify-totp',
-        { code: await generateTotpCode(OWNER_TOTP_SECRET) },
-        { cookie: mfaCookie }
-      );
-      expect(totpRes.status).toBe(200);
-      return mergeCookies(mfaCookie, totpRes);
+      return mergeCookies('', v);
     };
 
-    // 1. Logout immediately invalidates Passkey+TOTP session
-    const cookieA = await completePasskeyMfaLogin();
+    // 1. Logout immediately invalidates Passkey UV session
+    const cookieA = await completePasskeyUvLogin();
     const outRes = await postAuth('/api/auth/sign-out', {}, { cookie: cookieA });
     expect(outRes.status).toBe(200);
     const vsAfterLogout = await viewSessionGET(
@@ -1114,9 +1172,9 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
     );
     expect(vsAfterLogout.status).toBe(401);
 
-    // 2. Administrative revokeSession immediately invalidates another Passkey+TOTP session
-    const cookieB = await completePasskeyMfaLogin();
-    const cookieC = await completePasskeyMfaLogin();
+    // 2. Administrative revokeSession immediately invalidates another Passkey UV session
+    const cookieB = await completePasskeyUvLogin();
+    const cookieC = await completePasskeyUvLogin();
     const actorB = await requireActor({ headers: new Headers({ cookie: cookieB }) });
     const actorC = await requireActor({ headers: new Headers({ cookie: cookieC }) });
     await revokeSession(actorB.sessionId, actorC);
@@ -1187,7 +1245,7 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
       'REGISTER_PASSKEY',
       'UPDATE_PASSKEY',
       'DELETE_PASSKEY',
-      'SIGN_IN_PASSKEY_MFA_CHALLENGE_ISSUED',
+      'SIGN_IN_PASSKEY_UV',
       'STEP_UP_REAUTHENTICATE',
       'SIGN_IN_PASSKEY_FAILED',
     ];

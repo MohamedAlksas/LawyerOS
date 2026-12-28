@@ -10,8 +10,12 @@ export const PREV_RELEASE_6C7730E_TREE_HASH = '5c92b12eb840801bbc3ba0e62e24790cf
 export const PREV_RELEASE_6C7730E_APP_RELEASE_VERSION = 'rel-0.1.0-6c7730efc91d';
 export const PREV_RELEASE_6C7730E_MIGRATION_COUNT = 53;
 export const PREV_RELEASE_6C7730E_LATEST_MIGRATION = '20261222000000_t19_restore_stage_metrics';
+export const FIXTURE_6C7730E_EXCLUDED_MIGRATIONS: readonly string[] = Object.freeze([
+  '20261227000000_add_passkey',
+]);
 export const EXCLUDED_POST_6C7730E_MIGRATIONS: readonly string[] = Object.freeze([
   '20261227000000_add_passkey',
+  '20261229000000_add_remembered_browser',
 ]);
 
 export const PREV_RELEASE_6C7730E_PINS = Object.freeze({
@@ -183,8 +187,8 @@ export function verifyPrevRelease6c7730eProvenance(opts?: {
   }
   if (
     !Array.isArray(provenance.excludedLaterMigrations) ||
-    provenance.excludedLaterMigrations.length !== EXCLUDED_POST_6C7730E_MIGRATIONS.length ||
-    !provenance.excludedLaterMigrations.every((m, i) => m === EXCLUDED_POST_6C7730E_MIGRATIONS[i])
+    provenance.excludedLaterMigrations.length !== FIXTURE_6C7730E_EXCLUDED_MIGRATIONS.length ||
+    !provenance.excludedLaterMigrations.every((m, i) => m === FIXTURE_6C7730E_EXCLUDED_MIGRATIONS[i])
   ) {
     throw new Error('PREV_RELEASE_FIXTURE_EXCLUDED_MIGRATIONS_MISMATCH');
   }
