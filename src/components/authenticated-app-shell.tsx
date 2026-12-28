@@ -14,13 +14,8 @@ import { clearSearchSessionStore } from '@/lib/search-session-store';
 import type { UserRole } from '@/modules/identity/types';
 import { ConnectivityBanner } from './connectivity-banner';
 import { SkipLink } from './skip-link';
-import { AppHeader } from './app-header';
-import { DesktopSidebar } from './desktop-sidebar';
-import { TabletDrawer } from './tablet-drawer';
-import { MobileBottomNav } from './mobile-bottom-nav';
 import { NavigationGuardProvider, bypassBeforeUnload } from './navigation-guard';
 import { setDrawerShellInert } from './productivity/productivity-ui-types';
-import { CommandPalette } from './command-palette';
 import { isCommandPaletteShortcut } from '@/lib/command-palette';
 import { DiwanPreferencesProvider } from './diwan-preferences';
 import { DiwanPageTransition, clearAllDialogExitGhosts } from './diwan-motion';
@@ -42,6 +37,27 @@ type ViewSession = { actorId: string; sessionId: string; role: UserRole; name?: 
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
+type AuthenticatedShellChromeModule = typeof import('./authenticated-shell-chrome');
+
+let cachedShellChromeModule: AuthenticatedShellChromeModule | null = null;
+let pendingShellChromePromise: Promise<AuthenticatedShellChromeModule> | null = null;
+
+function loadShellChromeModule(): Promise<AuthenticatedShellChromeModule> {
+  if (cachedShellChromeModule) return Promise.resolve(cachedShellChromeModule);
+  if (!pendingShellChromePromise) {
+    pendingShellChromePromise = import('./authenticated-shell-chrome')
+      .then((mod) => {
+        cachedShellChromeModule = mod;
+        return mod;
+      })
+      .catch((err) => {
+        pendingShellChromePromise = null;
+        throw err;
+      });
+  }
+  return pendingShellChromePromise;
+}
+
 function getServerLaunchSnapshot(): DiwanLaunchDecision {
   return 'skip';
 }
@@ -55,6 +71,13 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
   const handleOpenCommandPalette = useCallback(() => setIsCommandPaletteOpen(true), []);
   const handleCloseCommandPalette = useCallback(() => setIsCommandPaletteOpen(false), []);
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
+  const [shellChrome, setShellChrome] = useState<AuthenticatedShellChromeModule | null>(
+    () => cachedShellChromeModule
+  );
+  const shellChromeRef = useRef<AuthenticatedShellChromeModule | null>(shellChrome);
+  useIsomorphicLayoutEffect(() => {
+    shellChromeRef.current = shellChrome;
+  }, [shellChrome]);
   const [sessionStatus, setSessionStatus] = useState<'checking' | 'ready' | 'expired' | 'unavailable'>('checking');
   const sessionStatusRef = useRef(sessionStatus);
   useEffect(() => {
@@ -159,7 +182,7 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
       }
       rootStyle.removeProperty('--mobile-nav-height');
     };
-  }, [sessionStatus, draftResetKey]);
+  }, [sessionStatus, draftResetKey, shellChrome]);
 
   useIsomorphicLayoutEffect(() => {
     const topBar = topBarRef.current;
@@ -188,9 +211,9 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
       }
       rootStyle.removeProperty('--shell-top-height');
     };
-  }, [sessionStatus, draftResetKey]);
+  }, [sessionStatus, draftResetKey, shellChrome]);
 
-  const viewLocked = sessionStatus !== 'ready' || refreshingSession;
+  const viewLocked = sessionStatus !== 'ready' || refreshingSession || !shellChrome;
   const concealPrivateView = viewLocked || isLaunchOverlayActive;
 
   useIsomorphicLayoutEffect(() => {
@@ -200,6 +223,8 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
   }, [concealPrivateView]);
 
   useEffect(() => {
+    let cancelled = false;
+    let pendingChromeLoad = false;
     let pending: AbortController | undefined;
     const conceal = () => {
       pending?.abort();
@@ -212,6 +237,24 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
       setIsQuickAddOpen(false);
       sessionStatusRef.current = 'checking';
       setSessionStatus('checking');
+    };
+    const ensureShellChromeLoaded = () => {
+      if (cancelled || shellChromeRef.current || pendingChromeLoad) return;
+      pendingChromeLoad = true;
+      void loadShellChromeModule()
+        .then((mod) => {
+          pendingChromeLoad = false;
+          if (cancelled) return;
+          shellChromeRef.current = mod;
+          setShellChrome(mod);
+        })
+        .catch(() => {
+          pendingChromeLoad = false;
+          if (cancelled) return;
+          conceal();
+          sessionStatusRef.current = 'unavailable';
+          setSessionStatus('unavailable');
+        });
     };
     const checkSession = async (options?: { lockOnTransientFailure?: boolean }) => {
       const lockOnTransientFailure = options?.lockOnTransientFailure ?? true;
@@ -275,7 +318,9 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
           });
           return;
         }
-        if (privateViewRef.current) privateViewRef.current.hidden = isLaunchOverlayActiveRef.current;
+        if (privateViewRef.current) {
+          privateViewRef.current.hidden = isLaunchOverlayActiveRef.current || !shellChromeRef.current;
+        }
         sessionStatusRef.current = 'ready';
         setSessionStatus('ready');
       } catch {
@@ -293,6 +338,9 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
 
     const resume = () => {
       conceal();
+      if (!shellChromeRef.current && document.visibilityState !== 'hidden') {
+        ensureShellChromeLoaded();
+      }
       void checkSession({ lockOnTransientFailure: true });
     };
     const handlePageShow = (event: PageTransitionEvent) => {
@@ -301,9 +349,11 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
       }
     };
 
+    ensureShellChromeLoaded();
     void checkSession({ lockOnTransientFailure: true });
     const interval = window.setInterval(() => {
       if (sessionStatusRef.current === 'expired') return;
+      if (sessionStatusRef.current === 'unavailable' && !shellChromeRef.current) return;
       void checkSession({ lockOnTransientFailure: false });
     }, 30_000);
     document.addEventListener('visibilitychange', resume);
@@ -323,6 +373,7 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
     window.addEventListener('lawoffice:recheck-session', resume);
     window.addEventListener('lawoffice:session-ended', endSession);
     return () => {
+      cancelled = true;
       pending?.abort();
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', resume);
@@ -339,6 +390,7 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
     !isLaunchOverlayActive &&
     sessionStatus === 'ready' &&
     !refreshingSession &&
+    Boolean(shellChrome) &&
     viewUser?.role === 'OWNER';
 
   useEffect(() => {
@@ -407,37 +459,39 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
           className="sticky top-0 [@media(max-height:500px)]:static z-40 min-[1031px]:ms-[var(--diwan-rail-w)]"
         >
           {!viewLocked && <ConnectivityBanner />}
-          <AppHeader
-            onToggleDrawer={() => {
-              drawerOpenerRef.current = triggerRef.current;
-              setIsDrawerOpen((prev) => !prev);
-            }}
-            isDrawerOpen={isDrawerOpen}
-            drawerTriggerRef={triggerRef}
-            user={viewUser}
-            showNotifications={sessionStatus === 'ready' && viewUser?.role === 'OWNER'}
-            showQuickSearch={commandPaletteEnabled}
-            isCommandPaletteOpen={isCommandPaletteOpen}
-            onOpenCommandPalette={handleOpenCommandPalette}
-            commandPaletteTriggerRef={commandPaletteTriggerRef}
-            quickAddOpen={isQuickAddOpen}
-            onQuickAddOpenChange={(nextOpen) => {
-              if (nextOpen) {
-                quickAddReturnFocusRef.current = desktopQuickAddTriggerRef.current;
-              }
-              setIsQuickAddOpen(nextOpen);
-            }}
-            quickAddReturnFocusRef={quickAddReturnFocusRef}
-            onRegisterDesktopQuickAddTrigger={(el) => {
-              desktopQuickAddTriggerRef.current = el;
-            }}
-          />
+          {shellChrome && (
+            <shellChrome.AppHeader
+              onToggleDrawer={() => {
+                drawerOpenerRef.current = triggerRef.current;
+                setIsDrawerOpen((prev) => !prev);
+              }}
+              isDrawerOpen={isDrawerOpen}
+              drawerTriggerRef={triggerRef}
+              user={viewUser}
+              showNotifications={sessionStatus === 'ready' && viewUser?.role === 'OWNER'}
+              showQuickSearch={commandPaletteEnabled}
+              isCommandPaletteOpen={isCommandPaletteOpen}
+              onOpenCommandPalette={handleOpenCommandPalette}
+              commandPaletteTriggerRef={commandPaletteTriggerRef}
+              quickAddOpen={isQuickAddOpen}
+              onQuickAddOpenChange={(nextOpen) => {
+                if (nextOpen) {
+                  quickAddReturnFocusRef.current = desktopQuickAddTriggerRef.current;
+                }
+                setIsQuickAddOpen(nextOpen);
+              }}
+              quickAddReturnFocusRef={quickAddReturnFocusRef}
+              onRegisterDesktopQuickAddTrigger={(el) => {
+                desktopQuickAddTriggerRef.current = el;
+              }}
+            />
+          )}
         </div>
 
         {/* 5. Desktop Body: Sidebar + Main Content */}
         <div className="flex-1 flex flex-row">
           {/* Right Desktop Sidebar (228px wide, 200px medium desktop) */}
-          <DesktopSidebar userRole={viewUser?.role} user={viewUser} />
+          {shellChrome && <shellChrome.DesktopSidebar userRole={viewUser?.role} user={viewUser} />}
 
           {/* Primary Main Landmark */}
           <main
@@ -455,35 +509,41 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
         </div>
 
         {/* 6. Mobile / Tablet Bottom Nav Bar */}
-        <MobileBottomNav
-          navRef={mobileNavRef}
-          isDrawerOpen={isDrawerOpen}
-          isQuickAddOpen={isQuickAddOpen}
-          onOpenDrawer={(opener) => {
-            drawerOpenerRef.current = opener;
-            setIsDrawerOpen(true);
-          }}
-          onOpenQuickAdd={(opener) => {
-            quickAddReturnFocusRef.current = opener;
-            setIsQuickAddOpen(true);
-          }}
-          userRole={viewUser?.role}
-        />
+        {shellChrome && (
+          <shellChrome.MobileBottomNav
+            navRef={mobileNavRef}
+            isDrawerOpen={isDrawerOpen}
+            isQuickAddOpen={isQuickAddOpen}
+            onOpenDrawer={(opener) => {
+              drawerOpenerRef.current = opener;
+              setIsDrawerOpen(true);
+            }}
+            onOpenQuickAdd={(opener) => {
+              quickAddReturnFocusRef.current = opener;
+              setIsQuickAddOpen(true);
+            }}
+            userRole={viewUser?.role}
+          />
+        )}
       </div>
 
       {/* 7. Accessible Tablet/Mobile Drawer Modal & Portal Target (outside #app-shell-content, inside auth-locked wrapper) */}
-      <TabletDrawer
-        isOpen={isDrawerOpen}
-        onClose={handleCloseDrawer}
-        triggerRef={drawerOpenerRef}
-        userRole={viewUser?.role}
-      />
-      <CommandPalette
-        isOpen={isCommandPaletteOpen}
-        onClose={handleCloseCommandPalette}
-        enabled={commandPaletteEnabled}
-        triggerRef={commandPaletteTriggerRef}
-      />
+      {shellChrome && (
+        <shellChrome.TabletDrawer
+          isOpen={isDrawerOpen}
+          onClose={handleCloseDrawer}
+          triggerRef={drawerOpenerRef}
+          userRole={viewUser?.role}
+        />
+      )}
+      {shellChrome && (
+        <shellChrome.CommandPalette
+          isOpen={isCommandPaletteOpen}
+          onClose={handleCloseCommandPalette}
+          enabled={commandPaletteEnabled}
+          triggerRef={commandPaletteTriggerRef}
+        />
+      )}
       <div id="app-shell-modal-root" />
     </NavigationGuardProvider>
     </QuickAddProvider>

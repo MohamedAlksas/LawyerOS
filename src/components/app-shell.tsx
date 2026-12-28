@@ -1,29 +1,12 @@
 ﻿'use client';
 
 import React, { Suspense, useEffect } from 'react';
-import dynamic from 'next/dynamic';
 import { usePathname } from 'next/navigation';
+import AuthenticatedAppShell from './authenticated-app-shell';
 import { ConnectivityBanner } from './connectivity-banner';
 import { SessionExpiredAlert } from './session-expired-alert';
 
 export { useAppShellViewLocked } from './app-shell-context';
-
-function ProtectedViewCheckingFallback() {
-  return (
-    <main
-      className="pointer-events-auto mx-auto max-w-xl space-y-3 p-6 text-[#182E2A]"
-      aria-live="polite"
-      data-testid="protected-view-lock"
-    >
-      <p>جارٍ التحقق من الجلسة...</p>
-    </main>
-  );
-}
-
-const AuthenticatedAppShell = dynamic(() => import('./authenticated-app-shell'), {
-  ssr: true,
-  loading: ProtectedViewCheckingFallback,
-});
 
 interface AppShellProps {
   children: React.ReactNode;
