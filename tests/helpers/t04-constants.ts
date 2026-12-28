@@ -122,19 +122,19 @@ export const T04_COPY = {
   errorRetry: 'إعادة المحاولة',
 } as const;
 
-/** Contract section 7.1, authoritative manifest values. */
+/** Contract section 7.1, authoritative Diwan manifest values. */
 export const T04_MANIFEST = {
   path: T04_ROUTES.manifest,
-  name: 'مكتب المحامي — LawOffice OS',
-  shortName: 'مكتب المحامي',
-  description: 'نظام إدارة مكتب المحاماة — النسخة التشغيلية الأولى',
+  name: 'ديوان',
+  shortName: 'ديوان',
+  description: 'نظام إدارة مكاتب المحاماة',
   startUrl: '/',
   display: 'standalone',
   orientation: 'any',
   dir: 'rtl',
   lang: 'ar-EG',
-  backgroundColor: '#F4F6F7',
-  themeColor: '#14566B',
+  backgroundColor: '#102F2B',
+  themeColor: '#102F2B',
   icons: [
     { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
     { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
@@ -145,7 +145,7 @@ export const T04_MANIFEST = {
 
 /**
  * Service-worker allowlist strictly matching public/sw.js STATIC_ALLOWLIST (R04-07).
- * Strictly limited to the 8 enumerated public static assets.
+ * Strictly limited to the 12 enumerated public static assets.
  */
 export const T04_SW_EXACT_ALLOWED_PATHS: readonly string[] = [
   '/offline.html',
@@ -154,6 +154,10 @@ export const T04_SW_EXACT_ALLOWED_PATHS: readonly string[] = [
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/icon-maskable.png',
+  '/icons/apple-touch-icon.png',
+  '/icons/favicon-32.png',
+  '/icons/favicon-16.png',
+  '/icons/favicon.ico',
   '/fonts/noto-sans-arabic-400.woff2',
   '/fonts/noto-sans-arabic-latin.woff2',
 ];
@@ -165,6 +169,10 @@ export const T04_SW_ALLOWED_PATHS: readonly RegExp[] = [
   /^\/icons\/icon-192\.png$/,
   /^\/icons\/icon-512\.png$/,
   /^\/icons\/icon-maskable\.png$/,
+  /^\/icons\/apple-touch-icon\.png$/,
+  /^\/icons\/favicon-32\.png$/,
+  /^\/icons\/favicon-16\.png$/,
+  /^\/icons\/favicon\.ico$/,
   /^\/fonts\/noto-sans-arabic-400\.woff2$/,
   /^\/fonts\/noto-sans-arabic-latin\.woff2$/,
 ];

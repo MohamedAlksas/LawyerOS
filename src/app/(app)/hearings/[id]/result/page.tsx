@@ -20,7 +20,7 @@ interface HearingResultPageProps {
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }
 
-export const metadata = { title: 'تسجيل نتيجة الجلسة — LawOffice OS' };
+export const metadata = { title: 'تسجيل نتيجة الجلسة' };
 
 export default async function HearingResultPage({ params, searchParams }: HearingResultPageProps) {
   const { id } = await params;

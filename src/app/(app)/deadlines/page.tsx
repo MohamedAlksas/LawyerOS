@@ -21,7 +21,7 @@ import { DeadlinesView } from '@/components/deadlines/deadlines-view';
 import { AgendaNavTabs } from '@/components/productivity/agenda-nav-tabs';
 
 export const metadata = {
-  title: 'المواعيد القانونية — LawOffice OS',
+  title: 'المواعيد القانونية',
 };
 
 interface DeadlinesPageProps {

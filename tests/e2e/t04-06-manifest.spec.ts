@@ -79,22 +79,53 @@ test('every manifest icon is reachable and matches its declared format @once', a
   const maskable = T04_MANIFEST.icons.find((icon) => icon.purpose === 'maskable');
   expect(maskable, 'The contract requires a maskable icon').toBeDefined();
   expect(maskable!.sizes).toBe('512x512');
+
+  // Verify Apple touch icon and optical small favicons against real PNG IHDR dimensions
+  const extraPngIcons: ReadonlyArray<{ src: string; sizes: string }> = [
+    { src: '/icons/apple-touch-icon.png', sizes: '180x180' },
+    { src: '/icons/favicon-32.png', sizes: '32x32' },
+    { src: '/icons/favicon-16.png', sizes: '16x16' },
+  ];
+  for (const extra of extraPngIcons) {
+    const res = await request.get(extra.src);
+    expect(res.status(), `Icon ${extra.src} is not reachable`).toBe(200);
+    expect(res.headers()['content-type'] ?? '', `Icon ${extra.src} content type`).toContain('image/png');
+    const dims = pngDimensions(await res.body());
+    expect(`${dims.width}x${dims.height}`, `Icon ${extra.src} IHDR size`).toBe(extra.sizes);
+  }
+
+  // Verify multi-size ICO at both /icons/favicon.ico and /favicon.ico
+  for (const icoPath of ['/icons/favicon.ico', '/favicon.ico']) {
+    const icoRes = await request.get(icoPath);
+    expect(icoRes.status(), `ICO ${icoPath} is not reachable`).toBe(200);
+    const icoBuf = await icoRes.body();
+    expect(icoBuf.length, `ICO ${icoPath} is truncated`).toBeGreaterThan(22);
+    expect(icoBuf.readUInt16LE(0), `ICO ${icoPath} reserved field`).toBe(0);
+    expect(icoBuf.readUInt16LE(2), `ICO ${icoPath} type field`).toBe(1);
+    expect(icoBuf.readUInt16LE(4), `ICO ${icoPath} image count`).toBeGreaterThanOrEqual(3);
+  }
 });
 
 test('the document links the manifest, icons, and theme colour @once', async ({ t04Page: page }) => {
   await page.goto(T04_ROUTES.home);
 
+  await expect(page).toHaveTitle('ديوان');
+  await expect(page.locator('meta[name="application-name"]')).toHaveAttribute('content', 'ديوان');
+  await expect(page.locator('meta[name="apple-mobile-web-app-title"]')).toHaveAttribute(
+    'content',
+    'ديوان'
+  );
   await expect(page.locator('link[rel="manifest"]')).toHaveAttribute(
     'href',
     T04_MANIFEST.path
   );
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute(
     'content',
-    /^#14566B$/i
+    /^#102F2B$/i
   );
   await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute(
     'href',
-    '/icons/icon-192.png'
+    '/icons/apple-touch-icon.png'
   );
   expect(await page.locator('link[rel="icon"]').count()).toBeGreaterThanOrEqual(1);
 });

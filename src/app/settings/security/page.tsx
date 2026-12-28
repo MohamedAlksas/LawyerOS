@@ -11,7 +11,7 @@ import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 
 export const metadata = {
-  title: 'الأمان وإدارة الجلسات — LawOffice OS',
+  title: 'الأمان وإدارة الجلسات',
 };
 
 export default async function SecuritySettingsPage() {

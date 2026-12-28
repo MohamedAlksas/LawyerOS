@@ -565,7 +565,33 @@
   transform: rotate(45deg);
 }
 
+/* Diwan launch pre-hydration background & motto hairlines */
+html[data-diwan-launch="pending"] body {
+  background-color: #092522;
+}
+
+[data-diwan-launch-backdrop="true"] {
+  contain: layout style paint;
+}
+
+.diwan-launch-motto::before,
+.diwan-launch-motto::after {
+  content: "";
+  height: 1px;
+  width: 9%;
+  max-width: 66px;
+  background: linear-gradient(90deg, transparent, #d9b26f);
+}
+
+.diwan-launch-motto::before {
+  transform: scaleX(-1);
+}
+
 @media (prefers-reduced-motion: no-preference) {
+  html[data-diwan-launch="pending"] .diwan-launch-card[data-launch-playable="true"] {
+    opacity: 0;
+  }
+
   .lo-animate-fade-in {
     animation: loFadeIn 150ms ease-out both;
   }
@@ -734,6 +760,11 @@
 }
 
 /* Reduced motion preference (user toggle, overridden by OS setting below) */
+[data-diwan-reduced-motion="true"] .diwan-launch-card {
+  opacity: 1 !important;
+  transform: none !important;
+}
+
 [data-diwan-reduced-motion="true"],
 [data-diwan-reduced-motion="true"] *,
 [data-diwan-reduced-motion="true"] *::before,
@@ -749,6 +780,15 @@
 @media (prefers-reduced-motion: reduce) {
   :root {
     --diwan-feedback: 0ms;
+  }
+
+  html[data-diwan-launch="pending"] body {
+    background-color: var(--background);
+  }
+
+  .diwan-launch-card {
+    opacity: 1 !important;
+    transform: none !important;
   }
 
   *, ::before, ::after {
@@ -772,6 +812,8 @@
   [data-testid="session-expired-alert"],
   [data-testid="skip-to-content"],
   [data-testid="diwan-toast"],
+  [data-testid="diwan-launch-overlay"],
+  [data-diwan-launch-backdrop="true"],
   [data-decorative-art="true"],
   button:not(.print-visible) {
     display: none !important;

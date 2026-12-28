@@ -5,7 +5,7 @@ import { AuthenticationError } from '@/modules/identity/types';
 import { SettingsHubClient } from '@/components/settings/settings-hub-client';
 
 export const metadata = {
-  title: 'الإعدادات — ديوان',
+  title: 'الإعدادات',
 };
 
 export default async function SettingsPage() {

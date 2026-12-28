@@ -9,7 +9,7 @@ import { readParam } from '@/lib/search-params';
 import { PartyListClient } from '@/components/parties/party-list-client';
 
 export const metadata = {
-  title: 'دليل الأطراف والموكلين — LawOffice OS',
+  title: 'دليل الأطراف والموكلين',
 };
 
 interface PartiesPageProps {

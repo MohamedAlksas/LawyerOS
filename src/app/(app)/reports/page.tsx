@@ -10,7 +10,7 @@ import { EXPORT_REPORT_TYPES, type ExportReportType, listExportJobs } from '@/mo
 import { ReportsWorkspace } from '@/components/reports/reports-workspace';
 
 export const metadata = {
-  title: 'التقارير والطباعة — LawOffice OS',
+  title: 'التقارير والطباعة',
 };
 
 interface ReportsPageProps {

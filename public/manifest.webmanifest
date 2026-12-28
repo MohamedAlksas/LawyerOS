@@ -1,14 +1,14 @@
 {
-  "name": "مكتب المحامي — LawOffice OS",
-  "short_name": "مكتب المحامي",
-  "description": "نظام إدارة مكتب المحاماة — النسخة التشغيلية الأولى",
+  "name": "ديوان",
+  "short_name": "ديوان",
+  "description": "نظام إدارة مكاتب المحاماة",
   "start_url": "/",
   "display": "standalone",
   "orientation": "any",
   "dir": "rtl",
   "lang": "ar-EG",
-  "background_color": "#F4F6F7",
-  "theme_color": "#14566B",
+  "background_color": "#102F2B",
+  "theme_color": "#102F2B",
   "icons": [
     {
       "src": "/icons/icon-192.png",

@@ -199,6 +199,10 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
       '/icons/icon-192.png',
       '/icons/icon-512.png',
       '/icons/icon-maskable.png',
+      '/icons/apple-touch-icon.png',
+      '/icons/favicon-32.png',
+      '/icons/favicon-16.png',
+      '/icons/favicon.ico',
       '/fonts/noto-sans-arabic-400.woff2',
       '/fonts/noto-sans-arabic-latin.woff2',
     ]);

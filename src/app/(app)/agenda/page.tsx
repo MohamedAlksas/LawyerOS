@@ -10,7 +10,7 @@ import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
 import { AgendaView } from '@/components/productivity/agenda-view';
 
 export const metadata = {
-  title: 'الأجندة — LawOffice OS',
+  title: 'الأجندة',
 };
 
 interface AgendaPageProps {

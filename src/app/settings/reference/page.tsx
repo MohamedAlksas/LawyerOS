@@ -10,7 +10,7 @@ import {
 import { ReferenceSettingsClient } from '@/components/settings/reference-settings-client';
 
 export const metadata = {
-  title: 'إعدادات الجداول المرجعية وبيانات المكتب — LawOffice OS',
+  title: 'إعدادات الجداول المرجعية وبيانات المكتب',
 };
 
 export default async function ReferenceSettingsPage() {

@@ -8,7 +8,7 @@ import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { MatterForm } from '@/components/matters/matter-form';
 
 export const metadata = {
-  title: 'فتح ملف قضية جديد — LawOffice OS',
+  title: 'فتح ملف قضية جديد',
 };
 
 export default async function NewMatterPage() {

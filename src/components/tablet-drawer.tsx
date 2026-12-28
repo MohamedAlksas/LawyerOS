@@ -16,7 +16,7 @@ import {
 import { useDiwanPreferences } from './diwan-preferences';
 import { DiwanSwitchVisual, useDialogExitGhost } from './diwan-motion';
 import { ConfirmModal } from './confirm-modal';
-import { DiwanMark } from './diwan-artwork';
+import { DiwanCompactLockup } from './diwan-artwork';
 import {
   IconCalendar,
   IconChart,
@@ -261,14 +261,13 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
             >
               <div>
                 <div className="flex items-center justify-between pb-4 border-b border-white/15 mb-4">
-                  <div className="flex items-center gap-2.5">
-                    <DiwanMark className="w-8 h-8 shrink-0 text-[#EFCE89]" />
-                    <div>
-                      <Dialog.Title className="font-bold text-lg text-white leading-tight">
-                        ديوان
-                      </Dialog.Title>
-                      <p className="text-[11px] text-[#BFD3CA] leading-tight">قائمة التنقل</p>
-                    </div>
+                  <div className="flex flex-col items-start min-w-0">
+                    <DiwanCompactLockup
+                      variant="reversed"
+                      className="w-[132px] max-w-full h-auto"
+                    />
+                    <Dialog.Title className="sr-only">ديوان</Dialog.Title>
+                    <p className="text-xs text-[#BFD3CA] leading-tight mt-0.5">قائمة التنقل</p>
                   </div>
 
                   <Dialog.Description className="sr-only">

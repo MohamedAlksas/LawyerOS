@@ -129,16 +129,15 @@ export function DiwanHomeView({
   const [overview, setOverview] = useState<HomeOverviewDTO | null>(initialOverview);
   const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [healthError, setHealthError] = useState(false);
 
   const [matterTab, setMatterTab] = useState<'pinned' | 'recent'>('recent');
   const [completingTaskId, setCompletingTaskId] = useState<string | null>(null);
   const [taskError, setTaskError] = useState<string | null>(null);
   const [justCheckedTaskIds, setJustCheckedTaskIds] = useState<Set<string>>(() => new Set());
   const taskIdempotencyRef = useRef<Map<string, string>>(new Map());
+  const isMountedRef = useRef(true);
   const refreshAbortRef = useRef<AbortController | null>(null);
   const refreshSeqRef = useRef(0);
-  const healthAbortRef = useRef<AbortController | null>(null);
   const lastRolloverAttemptDateRef = useRef<string | null>(null);
 
   // R05: Server-anchored live Cairo clock (skew-safe, advances naturally with elapsed time)
@@ -240,39 +239,38 @@ export function DiwanHomeView({
     (overview?.recentActivity ?? []).slice(0, 6).map((a) => a.id)
   );
 
-  const runHealthProbe = useCallback(() => {
-    healthAbortRef.current?.abort();
-    const controller = new AbortController();
-    healthAbortRef.current = controller;
-    fetch('/api/health/ready', {
-      headers: { 'Cache-Control': 'no-cache' },
-      signal: controller.signal,
-    })
-      .then((res) => {
-        if (!controller.signal.aborted && healthAbortRef.current === controller) {
-          setHealthError(!res.ok);
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted && healthAbortRef.current === controller) {
-          setHealthError(true);
-        }
-      })
-      .finally(() => {
-        if (healthAbortRef.current === controller) {
-          healthAbortRef.current = null;
-        }
-      });
-  }, []);
-
   useEffect(() => {
-    runHealthProbe();
+    isMountedRef.current = true;
     return () => {
-      healthAbortRef.current?.abort();
+      isMountedRef.current = false;
       refreshAbortRef.current?.abort();
       printAbortRef.current?.abort();
+      refreshSeqRef.current += 1;
+      printSeqRef.current += 1;
+      pinnedSeqRef.current += 1;
     };
-  }, [runHealthProbe]);
+  }, []);
+
+  const clearPrivateHomeState = useCallback((options?: { blockPinnedRetries?: boolean }) => {
+    pinnedSeqRef.current += 1;
+    pinnedAuthBlockedRef.current = Boolean(options?.blockPinnedRetries);
+    settledPinnedIdsRef.current.clear();
+    setSettledPinnedIdsState((prev) => (prev.size === 0 ? prev : new Set()));
+    setResolvedPinnedMap((prev) => (prev.size === 0 ? prev : new Map()));
+    setPinnedLoadError(null);
+    setPinnedLoadStatus('idle');
+    taskIdempotencyRef.current.clear();
+    setTaskError(null);
+    setJustCheckedTaskIds((prev) => (prev.size === 0 ? prev : new Set()));
+    lastRolloverAttemptDateRef.current = null;
+    invalidatePrintSnapshot();
+    setOverview(null);
+    // A successful recheck of the same session does not remount the dashboard.
+    // Leave a recovery action behind the session lock, never a stale snapshot.
+    setLoadError(options?.blockPinnedRetries
+      ? 'تعذر التحقق من صلاحية عرض اللوحة. أعد المحاولة لتحميل البيانات.'
+      : null);
+  }, [invalidatePrintSnapshot]);
 
   const refreshHome = useCallback(async (opts?: { silent?: boolean; rolloverForDate?: string }) => {
     refreshAbortRef.current?.abort();
@@ -280,20 +278,21 @@ export function DiwanHomeView({
     refreshAbortRef.current = controller;
     const seq = ++refreshSeqRef.current;
     if (!opts?.silent) setIsRefreshing(true);
-    setLoadError(null);
     if (opts?.rolloverForDate) {
       lastRolloverAttemptDateRef.current = opts.rolloverForDate;
     }
     try {
       const res = await fetch('/api/home', { cache: 'no-store', signal: controller.signal });
       const body = (await res.json().catch(() => null)) as ActionResult<HomeOverviewDTO> | null;
-      if (
-        isAuthFailureResponse(res, body && !body.success ? body.code : null) &&
-        typeof window !== 'undefined'
-      ) {
-        window.dispatchEvent(new Event('lawoffice:recheck-session'));
+      if (controller.signal.aborted || !isMountedRef.current || seq !== refreshSeqRef.current) return;
+      const errorCode = body && !body.success ? body.code : null;
+      if (res.status === 401 || res.status === 403 || isAuthFailureResponse(res, errorCode)) {
+        clearPrivateHomeState({ blockPinnedRetries: true });
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
+        return;
       }
-      if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
       if (!res.ok || !body || !body.success) {
         throw new LocalizedApiError(
           body && !body.success ? body.error : 'تعذر تحميل بيانات الرئيسية من الخادم.'
@@ -306,6 +305,8 @@ export function DiwanHomeView({
         clientAnchorMs: nextNow,
       });
       setLiveNowMs(nextNow);
+      setLoadError(null);
+      pinnedAuthBlockedRef.current = false;
       setOverview(body.data);
       if (!opts?.silent || Boolean(opts?.rolloverForDate)) {
         pinnedSeqRef.current += 1;
@@ -315,19 +316,18 @@ export function DiwanHomeView({
       }
       bumpOverviewRevision();
       invalidatePrintSnapshot();
-      setHealthError(false);
     } catch (err) {
-      if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
+      if (controller.signal.aborted || !isMountedRef.current || seq !== refreshSeqRef.current) return;
       setLoadError(toLocalizedErrorMessage(err, 'تعذر تحميل بيانات الرئيسية. يرجى المحاولة مجدداً.'));
     } finally {
       if (refreshAbortRef.current === controller) {
         refreshAbortRef.current = null;
       }
-      if (seq === refreshSeqRef.current) {
+      if (isMountedRef.current && seq === refreshSeqRef.current) {
         setIsRefreshing(false);
       }
     }
-  }, [bumpOverviewRevision, invalidatePrintSnapshot]);
+  }, [bumpOverviewRevision, clearPrivateHomeState, invalidatePrintSnapshot]);
 
   // R05: Compute skew-safe authoritative Cairo clock and schedule minute/midnight/focus updates
   const authoritativeNowMs = liveNowMs + (timeAnchor.serverMs - timeAnchor.clientAnchorMs);
@@ -377,22 +377,20 @@ export function DiwanHomeView({
     void refreshHome({ silent: true, rolloverForDate: nowParts.date });
   }, [nowParts.date, overview, refreshHome]);
 
-  // R07: Clear in-memory pinned matter cache when session ends
+  // R07: Clear in-memory private dashboard state when session ends
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleSessionEnded = () => {
-      pinnedSeqRef.current += 1;
-      pinnedAuthBlockedRef.current = false;
-      settledPinnedIdsRef.current.clear();
-      setSettledPinnedIdsState((prev) => (prev.size === 0 ? prev : new Set()));
-      setResolvedPinnedMap((prev) => (prev.size === 0 ? prev : new Map()));
-      setPinnedLoadError(null);
-      setPinnedLoadStatus('idle');
-      invalidatePrintSnapshot();
+      if (!isMountedRef.current) return;
+      refreshAbortRef.current?.abort();
+      refreshAbortRef.current = null;
+      refreshSeqRef.current += 1;
+      setIsRefreshing(false);
+      clearPrivateHomeState({ blockPinnedRetries: false });
     };
     window.addEventListener('lawoffice:session-ended', handleSessionEnded);
     return () => window.removeEventListener('lawoffice:session-ended', handleSessionEnded);
-  }, [invalidatePrintSnapshot]);
+  }, [clearPrivateHomeState]);
 
   // R07: Resolve all pinned matters not present in the top-12 recent slice in bounded batches of 50
   useEffect(() => {
@@ -849,33 +847,38 @@ export function DiwanHomeView({
     }));
   }, [overview, recentMatters]);
 
-  if (healthError || (!overview && loadError)) {
+  if (!overview) {
+    if (isRefreshing || !loadError) {
+      return (
+        <div
+          className="max-w-4xl mx-auto bg-white rounded-[16px] border border-[#DFE6DF] p-12 text-center"
+          data-testid="dashboard-home"
+        >
+          <LoadingIndicator label="جارٍ تحميل لوحة المكتب..." />
+        </div>
+      );
+    }
+
     return (
       <div className="max-w-4xl mx-auto" data-testid="dashboard-home">
         <ErrorContainer
           title="تعذر تحميل بيانات لوحة المتابعة"
-          message={loadError || 'تعذر تحميل بيانات لوحة المتابعة. يرجى التحقق من الاتصال والمحاولة مجدداً.'}
+          message={loadError}
           onRetry={() => {
-            setHealthError(false);
-            runHealthProbe();
-            void refreshHome();
+            if (!isRefreshing) void refreshHome();
           }}
+          isRetrying={isRefreshing}
           headingLevel="h1"
         />
       </div>
     );
   }
 
-  if (!overview) {
-    return (
-      <div
-        className="max-w-4xl mx-auto bg-white rounded-[16px] border border-[#DFE6DF] p-12 text-center"
-        data-testid="dashboard-home"
-      >
-        <LoadingIndicator label="جارٍ تحميل لوحة المكتب..." />
-      </div>
-    );
-  }
+  const validGeneratedAtIso =
+    overview.generatedAtIso && Number.isFinite(Date.parse(overview.generatedAtIso))
+      ? overview.generatedAtIso
+      : null;
+  const lastUpdatedLabel = validGeneratedAtIso ? formatCairoInstantArabic(validGeneratedAtIso) : null;
 
   const { agenda, operatingAlerts, financeSummary, financeUnavailable, recentActivity } = overview;
   const featuredHearing = featuredInfo.featured;
@@ -939,6 +942,14 @@ export function DiwanHomeView({
             </time>
             <span className="max-[739px]:hidden opacity-40" aria-hidden="true">|</span>
             <span className="max-[739px]:hidden">توقيت القاهرة الرسمي</span>
+            {validGeneratedAtIso && lastUpdatedLabel && (
+              <>
+                <span className="max-[739px]:hidden opacity-40" aria-hidden="true">|</span>
+                <span data-testid="home-last-updated" className="text-[0.82rem] text-[#586E68]">
+                  آخر تحديث: <time dateTime={validGeneratedAtIso}><bdi dir="rtl">{lastUpdatedLabel}</bdi></time>
+                </span>
+              </>
+            )}
           </div>
         </div>
 
@@ -946,7 +957,7 @@ export function DiwanHomeView({
           <Link
             href="/agenda?court=1"
             data-testid="home-court-mode-link"
-            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 max-[739px]:px-2.5 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F9FBF7] hover:border-[#75948A] text-[0.92rem] max-[739px]:text-[0.83rem] font-semibold text-[#162E2A] diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 max-[739px]:px-2.5 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F9FBF7] hover:border-[#75948A] text-[0.92rem] max-[739px]:text-[0.83rem] font-semibold text-[#162E2A] diwan-pressable focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
           >
             <IconCourt className="w-[18px] h-[18px] text-[#15594B] shrink-0" />
             <span>وضع المحكمة</span>
@@ -957,7 +968,7 @@ export function DiwanHomeView({
             data-testid="home-print-day-button"
             disabled={printTasksState.status === 'loading'}
             onClick={() => void handlePrintDay()}
-            className="hidden min-[740px]:inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F9FBF7] hover:border-[#75948A] text-[0.92rem] font-semibold text-[#162E2A] disabled:opacity-60 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
+            className="hidden min-[740px]:inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F9FBF7] hover:border-[#75948A] text-[0.92rem] font-semibold text-[#162E2A] disabled:opacity-60 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
           >
             <IconPrint className="w-[18px] h-[18px] text-[#15594B] shrink-0" />
             <span>{printTasksState.status === 'loading' ? 'جارٍ تجهيز الطباعة...' : 'طباعة اليوم'}</span>
@@ -971,8 +982,10 @@ export function DiwanHomeView({
             data-testid="home-refresh-button"
             aria-label="تحديث الرئيسية"
             disabled={isRefreshing}
-            onClick={() => void refreshHome()}
-            className="inline-flex items-center justify-center w-11 h-11 min-w-[44px] min-h-[44px] rounded-[12px] border border-[#D7E0D9] bg-white hover:bg-[#F9FBF7] text-[#36564D] disabled:opacity-50 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
+            onClick={() => {
+              if (!isRefreshing) void refreshHome();
+            }}
+            className="inline-flex items-center justify-center w-11 h-11 min-w-[44px] min-h-[44px] rounded-[12px] border border-[#D7E0D9] bg-white hover:bg-[#F9FBF7] text-[#36564D] disabled:opacity-50 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
           >
             <IconRefresh className={`w-[18px] h-[18px] ${isRefreshing ? 'animate-spin motion-reduce:animate-none' : ''}`} />
           </button>
@@ -992,11 +1005,13 @@ export function DiwanHomeView({
           </span>
           <button
             type="button"
+            disabled={isRefreshing}
             onClick={() => {
+              if (isRefreshing) return;
               lastRolloverAttemptDateRef.current = null;
               void refreshHome({ rolloverForDate: nowParts.date });
             }}
-            className="min-h-[44px] px-3 rounded-[8px] bg-[#15594B] text-white text-xs font-bold shrink-0"
+            className="min-h-[44px] px-3 rounded-[8px] bg-[#15594B] disabled:opacity-50 text-white text-xs font-bold shrink-0 focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
           >
             تحديث الآن
           </button>
@@ -1014,7 +1029,7 @@ export function DiwanHomeView({
             type="button"
             data-testid="home-print-retry-button"
             onClick={() => void handlePrintDay()}
-            className="min-h-[44px] px-3 rounded-[8px] bg-[#A83828] text-white text-xs font-bold shrink-0"
+            className="min-h-[44px] px-3 rounded-[8px] bg-[#A83828] text-white text-xs font-bold shrink-0 focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
           >
             إعادة المحاولة
           </button>
@@ -1024,15 +1039,38 @@ export function DiwanHomeView({
       {loadError && (
         <div
           role="alert"
-          className="print:hidden rounded-[12px] border border-[#A83828]/35 bg-[#FCECE8] text-[#A83828] px-4 py-2.5 text-sm font-medium flex items-center justify-between gap-2"
+          data-testid="home-refresh-error"
+          className="print:hidden rounded-[12px] border border-[#EFCE89] bg-[#FFF1DA] text-[#895613] px-4 py-2.5 text-sm font-medium flex flex-wrap items-center justify-between gap-2"
         >
-          <span>{loadError}</span>
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <IconWarning className="w-[18px] h-[18px] text-[#895613] shrink-0 mt-0.5" />
+            <div className="space-y-0.5 min-w-0">
+              <p className="font-semibold [overflow-wrap:anywhere]">{loadError}</p>
+              <p className="text-xs font-medium text-[#70460E]">
+                {validGeneratedAtIso && lastUpdatedLabel ? (
+                  <>
+                    البيانات المعروضة تعكس آخر تحديث ناجح بتوقيت القاهرة (
+                    <time dateTime={validGeneratedAtIso}>
+                      <bdi dir="rtl">{lastUpdatedLabel}</bdi>
+                    </time>
+                    ).
+                  </>
+                ) : (
+                  'البيانات المعروضة تعكس آخر تحديث ناجح قبل تعذر التحديث.'
+                )}
+              </p>
+            </div>
+          </div>
           <button
             type="button"
-            onClick={() => void refreshHome()}
-            className="min-h-[44px] px-3 rounded-[8px] bg-[#A83828] text-white text-xs font-bold shrink-0"
+            data-testid="home-refresh-retry-button"
+            disabled={isRefreshing}
+            onClick={() => {
+              if (!isRefreshing) void refreshHome();
+            }}
+            className="min-h-[44px] min-w-[44px] px-3.5 rounded-[8px] bg-[#895613] hover:bg-[#70460E] disabled:opacity-50 text-white text-xs font-bold shrink-0 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
           >
-            إعادة المحاولة
+            {isRefreshing ? 'جارٍ التحديث...' : 'إعادة المحاولة'}
           </button>
         </div>
       )}
@@ -1103,7 +1141,7 @@ export function DiwanHomeView({
                     <Link
                       href={`/hearings/${featuredHearing.id}/result?returnTo=/`}
                       data-testid="home-featured-result-link"
-                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 max-[739px]:flex-1 max-[739px]:px-2 rounded-[10px] bg-[#F7DDA4] hover:bg-[#FFEAC1] text-[#183D34] text-[0.92rem] font-bold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
+                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 max-[739px]:flex-1 max-[739px]:px-2 rounded-[10px] bg-[#F7DDA4] hover:bg-[#FFEAC1] text-[#183D34] text-[0.92rem] font-bold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
                     >
                       <IconGavel className="w-[18px] h-[18px] shrink-0" />
                       <span>تسجيل النتيجة</span>
@@ -1111,7 +1149,7 @@ export function DiwanHomeView({
                     <Link
                       href={`/matters/${featuredHearing.matterId}`}
                       data-testid="home-featured-matter-link"
-                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 max-[739px]:flex-1 max-[739px]:px-2 rounded-[10px] border border-white/40 bg-[#194D42] hover:bg-[#2C6357] text-white text-[0.92rem] font-semibold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
+                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 max-[739px]:flex-1 max-[739px]:px-2 rounded-[10px] border border-white/40 bg-[#194D42] hover:bg-[#2C6357] text-white text-[0.92rem] font-semibold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
                     >
                       <IconFolder className="w-[18px] h-[18px] shrink-0" />
                       <span>فتح الملف</span>
@@ -1141,14 +1179,14 @@ export function DiwanHomeView({
                   <div className="flex flex-wrap items-center gap-2.5 mt-[18px]">
                     <Link
                       href={`/matters/${fallbackTomorrowHearing.matterId}`}
-                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] bg-[#F7DDA4] hover:bg-[#FFEAC1] text-[#183D34] text-[0.92rem] font-bold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
+                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] bg-[#F7DDA4] hover:bg-[#FFEAC1] text-[#183D34] text-[0.92rem] font-bold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
                     >
                       <IconFolder className="w-[18px] h-[18px]" />
                       <span>تجهيز الملف</span>
                     </Link>
                     <Link
                       href={`/agenda?view=day&anchorDate=${encodeURIComponent(overview.tomorrowDate)}`}
-                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] border border-white/40 bg-[#194D42] hover:bg-[#2C6357] text-white text-[0.92rem] font-semibold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
+                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] border border-white/40 bg-[#194D42] hover:bg-[#2C6357] text-white text-[0.92rem] font-semibold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
                     >
                       <IconCalendar className="w-[18px] h-[18px]" />
                       <span>أجندة الغد</span>
@@ -1170,14 +1208,14 @@ export function DiwanHomeView({
                   <div className="flex flex-wrap items-center gap-2.5 mt-[18px]">
                     <Link
                       href="/agenda"
-                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] bg-[#F7DDA4] hover:bg-[#FFEAC1] text-[#183D34] text-[0.92rem] font-bold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
+                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] bg-[#F7DDA4] hover:bg-[#FFEAC1] text-[#183D34] text-[0.92rem] font-bold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
                     >
                       <IconCalendar className="w-[18px] h-[18px]" />
                       <span>عرض الأجندة</span>
                     </Link>
                     <Link
                       href="/matters"
-                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] border border-white/40 bg-[#194D42] hover:bg-[#2C6357] text-white text-[0.92rem] font-semibold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
+                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] border border-white/40 bg-[#194D42] hover:bg-[#2C6357] text-white text-[0.92rem] font-semibold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
                     >
                       <IconFolder className="w-[18px] h-[18px]" />
                       <span>ملفات القضايا</span>
@@ -1432,7 +1470,7 @@ export function DiwanHomeView({
                         aria-label={isDone ? `مهمة منجزة: ${task.title}` : `تحديد المهمة كمنجزة: ${task.title}`}
                         aria-pressed={isDone}
                         onClick={() => void handleCompleteTask(task)}
-                        className="w-11 h-11 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[8px] focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 diwan-pressable shrink-0"
+                        className="w-11 h-11 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[8px] focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 diwan-pressable shrink-0"
                       >
                         <span
                           className={`w-[22px] h-[22px] rounded-[6px] border-[1.5px] inline-flex items-center justify-center transition-colors ${
@@ -1593,7 +1631,7 @@ export function DiwanHomeView({
                           setPinnedLoadError(null);
                           setPinnedRetryNonce((n) => n + 1);
                         }}
-                        className="min-h-[44px] px-3 rounded-[8px] bg-[#A83828] text-white text-xs font-bold shrink-0"
+                        className="min-h-[44px] px-3 rounded-[8px] bg-[#A83828] text-white text-xs font-bold shrink-0 focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
                       >
                         إعادة المحاولة
                       </button>

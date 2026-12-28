@@ -173,7 +173,7 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
     expect(hearing.hearingDate.toISOString().slice(0, 10)).toBe(date);
     expect(hearing.hearingTime).toBeNull();
     await page.goto(`/hearings/${hearing.id}`);
-    await expect(page).toHaveTitle('تفاصيل الجلسة — LawOffice OS');
+    await expect(page).toHaveTitle('تفاصيل الجلسة — ديوان');
     await expect(page.getByText(date).first()).toBeVisible();
     await expect(page.getByText('الساعة غير محددة')).toBeVisible();
     await expect(page.getByText('الرقم غير مستكمل')).toBeVisible();

@@ -21,7 +21,8 @@ test('authenticated home renders the office overview @once', async ({ t04Page: p
 
   const heading = page.getByRole('heading', { level: 1 });
   await expect(heading).toBeVisible();
-  await expect(dashboardHome.locator('time')).toBeVisible();
+  await expect(dashboardHome.locator('time').first()).toBeVisible();
+  await expect(page.getByTestId('home-last-updated').locator('time')).toBeVisible();
   await expect(page.getByTestId('home-court-mode-link')).toHaveAttribute('href', '/agenda?court=1');
   await expect(page.getByTestId('home-finance-summary')).toBeVisible();
   await expect(page.getByTestId('home-tasks-panel')).toBeVisible();

@@ -88,6 +88,8 @@ export default defineConfig({
       PORT: String(PORT),
       HOST,
       NODE_ENV: 'test',
+      LAWOFFICE_ALLOW_HOME_SSR_FAULT_SEAM: '1',
+      LAWOFFICE_E2E_RUNTIME: 'playwright-t04',
       TEST_DATABASE_URL: env.TEST_DATABASE_URL!,
       BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET,
       BETTER_AUTH_URL: BASE_URL,
