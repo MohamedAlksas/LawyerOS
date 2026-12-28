@@ -3,6 +3,11 @@ import { expectNoPageOverflow, expectShellReady } from '../helpers/t04-layout';
 
 test('verified home lands on the visible brand once, without interactive content underneath @shell',
   async ({ t04Page: page }) => {
+    // Keep the launch clock at entry until real session + chrome loading complete.
+    // Slow hosts may otherwise legitimately take the late-session fallback.
+    const now = Date.now();
+    await page.clock.install({ time: now - 60_000 });
+    await page.clock.pauseAt(now);
     await page.goto('/', { waitUntil: 'domcontentloaded' });
     const overlay = page.getByTestId('diwan-launch-overlay');
     const curtain = overlay.locator('[data-sweep]');
@@ -31,6 +36,7 @@ test('verified home lands on the visible brand once, without interactive content
     expect(motion.locked).toBe(true);
     expect(motion.focused).toBe(false);
     expect(motion.landing).toBe(true);
+    await page.clock.resume();
     await expect(overlay).toHaveCount(0);
     await expectShellReady(page);
     await expectNoPageOverflow(page);
