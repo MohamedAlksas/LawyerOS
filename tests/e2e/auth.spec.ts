@@ -348,6 +348,7 @@ test.describe('LawOffice OS — Authentication & Security Journeys (T03)', () =>
   test('keyboard accessibility: form submission via Enter key and logical focus flow @a11y', async ({ page }) => {
     await page.goto('/login');
 
+    await expect(page.locator('#email')).toBeEnabled();
     await page.focus('#email');
     await page.keyboard.type(TEST_EMAIL);
     await page.keyboard.press('Tab');

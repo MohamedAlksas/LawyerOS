@@ -223,7 +223,7 @@ test('role boundaries: OWNER reaches operational routes and MAINTAINER is denied
     await maintPage.goto(T04_ROUTES.login);
     await maintPage.locator('#email').fill(maintainerEmail);
     await maintPage.locator('#password').fill(maintainerPass);
-    await maintPage.getByRole('button', { name: 'تسجيل الدخول' }).click();
+    await maintPage.getByRole('button', { name: 'دخول' }).click();
     await maintPage.waitForURL((url) => url.pathname !== T04_ROUTES.login);
 
     await maintPage.goto(T04_ROUTES.operations);
@@ -414,7 +414,7 @@ test('V04: MAINTAINER does not see quick-add-sheet and is denied /matters/new an
     await mPage.goto(T04_ROUTES.login);
     await mPage.locator('#email').fill(maintainerEmail);
     await mPage.locator('#password').fill(maintainerPass);
-    await mPage.getByRole('button', { name: 'تسجيل الدخول' }).click();
+    await mPage.getByRole('button', { name: 'دخول' }).click();
     await mPage.waitForURL((u) => u.pathname !== T04_ROUTES.login);
 
     await mPage.goto(T04_ROUTES.operations);
@@ -654,7 +654,7 @@ test('R03a/V05: OWNER and MAINTAINER shell breakpoints (320..1440, 100% & 200% t
     await mPage.goto(T04_ROUTES.login);
     await mPage.locator('#email').fill(maintainerEmail);
     await mPage.locator('#password').fill(maintainerPass);
-    await mPage.getByRole('button', { name: 'تسجيل الدخول' }).click();
+    await mPage.getByRole('button', { name: 'دخول' }).click();
     await mPage.waitForURL((u) => u.pathname !== T04_ROUTES.login);
 
     for (const vp of viewports) {
@@ -891,7 +891,7 @@ test('V04a: Direct deadline shortcut works across /matters and /deadlines, enfor
       await mPage.goto(T04_ROUTES.login);
       await mPage.locator('#email').fill(maintainerEmail);
       await mPage.locator('#password').fill(maintainerPass);
-      await mPage.getByRole('button', { name: 'تسجيل الدخول' }).click();
+      await mPage.getByRole('button', { name: 'دخول' }).click();
       await mPage.waitForURL((u) => u.pathname !== T04_ROUTES.login);
 
       await mPage.goto(T04_ROUTES.operations);
@@ -1205,7 +1205,7 @@ test('V04a-1: Preserves unsaved deadline work across cross-route and same-route 
       await mPage.goto(T04_ROUTES.login);
       await mPage.locator('#email').fill(maintainerEmail);
       await mPage.locator('#password').fill(maintainerPass);
-      await mPage.getByRole('button', { name: 'تسجيل الدخول' }).click();
+      await mPage.getByRole('button', { name: 'دخول' }).click();
       await mPage.waitForURL((u) => u.pathname !== T04_ROUTES.login);
       await mPage.goto('/deadlines?create=1');
       await expect(mPage.getByTestId('deadline-title-input')).toHaveCount(0);
@@ -1519,7 +1519,7 @@ test('R03a-1: Responsive matrix including 375x667 and 568x320 landscape at 100% 
     await mPage.goto(T04_ROUTES.login);
     await mPage.locator('#email').fill(maintainerEmail);
     await mPage.locator('#password').fill(maintainerPass);
-    await mPage.getByRole('button', { name: 'تسجيل الدخول' }).click();
+    await mPage.getByRole('button', { name: 'دخول' }).click();
     await mPage.waitForURL((u) => u.pathname !== T04_ROUTES.login);
 
     await mPage.setViewportSize({ width: 568, height: 320 });
@@ -2135,7 +2135,7 @@ test('D2-02: MAINTAINER is strictly restricted on /, /settings, /api/home, drawe
     await page.goto(T04_ROUTES.login);
     await page.locator('#email').fill(email);
     await page.locator('#password').fill(password);
-    await page.getByRole('button', { name: 'تسجيل الدخول' }).click();
+    await page.getByRole('button', { name: 'دخول' }).click();
     await page.waitForURL((url) => url.pathname !== T04_ROUTES.login);
 
     // 1. /api/home strictly returns 403 without client data

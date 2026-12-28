@@ -32,7 +32,7 @@ test('root document declares Arabic RTL, manifest and theme metadata @once', asy
 
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute(
     'content',
-    /^#14566B$/i
+    /^#102F2B$/i
   );
   await expect(page.locator('link[rel="manifest"]')).toHaveAttribute(
     'href',

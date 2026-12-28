@@ -33,7 +33,7 @@ async function createMaintainer(browser: import('@playwright/test').Browser) {
   await page.goto(T04_ROUTES.login);
   await page.locator('#email').fill(email);
   await page.locator('#password').fill(password);
-  await page.getByRole('button', { name: 'تسجيل الدخول' }).click();
+  await page.getByRole('button', { name: 'دخول' }).click();
   await page.waitForURL((url) => url.pathname !== T04_ROUTES.login);
 
   return {

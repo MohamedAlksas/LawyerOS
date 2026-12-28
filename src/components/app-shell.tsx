@@ -1,6 +1,17 @@
 ﻿'use client';
 
-import React, { createContext, useContext, useState, useRef, useEffect, useLayoutEffect, useTransition, useCallback, Suspense } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  useTransition,
+  useCallback,
+  useSyncExternalStore,
+  Suspense,
+} from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { clearSearchSessionStore } from '@/lib/search-session-store';
 import type { UserRole } from '@/modules/identity/types';
@@ -18,6 +29,13 @@ import { isCommandPaletteShortcut } from '@/lib/command-palette';
 import { DiwanPreferencesProvider } from './diwan-preferences';
 import { DiwanPageTransition, clearAllDialogExitGhosts } from './diwan-motion';
 import { QuickAddProvider } from './quick-add-context';
+import { DiwanAppLaunchOverlay } from './diwan-launch-stage';
+import {
+  markLaunchCompleted,
+  resolveInitialLaunchDecision,
+  subscribeLaunchLifecycle,
+  type DiwanLaunchDecision,
+} from '@/lib/diwan-launch-lifecycle';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -26,6 +44,10 @@ interface AppShellProps {
 type ViewSession = { actorId: string; sessionId: string; role: UserRole; name?: string; email?: string };
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+function getServerLaunchSnapshot(): DiwanLaunchDecision {
+  return 'skip';
+}
 
 const AppShellViewLockedContext = createContext(false);
 
@@ -97,6 +119,43 @@ export function AppShell({ children }: AppShellProps) {
     pathname.startsWith('/login') ||
     pathname.startsWith('/verify') ||
     pathname.startsWith('/offline');
+
+  const launchDecision = useSyncExternalStore<DiwanLaunchDecision>(
+    subscribeLaunchLifecycle,
+    () => (isPublicAuthPage ? 'skip' : resolveInitialLaunchDecision(pathname)),
+    getServerLaunchSnapshot
+  );
+
+  const isLaunchOverlayActive =
+    !isPublicAuthPage &&
+    launchDecision === 'play' &&
+    sessionStatus !== 'expired' &&
+    sessionStatus !== 'unavailable';
+
+  const isLaunchOverlayActiveRef = useRef(isLaunchOverlayActive);
+  useIsomorphicLayoutEffect(() => {
+    isLaunchOverlayActiveRef.current = isLaunchOverlayActive;
+  }, [isLaunchOverlayActive]);
+
+  const handleLaunchOverlayComplete = useCallback(() => {
+    markLaunchCompleted();
+  }, []);
+
+  useEffect(() => {
+    if (pathname.startsWith('/offline')) {
+      document.documentElement.removeAttribute('data-diwan-launch');
+      return;
+    }
+    if (isPublicAuthPage) return;
+    if (launchDecision === 'play' && (sessionStatus === 'expired' || sessionStatus === 'unavailable')) {
+      markLaunchCompleted();
+      document.documentElement.removeAttribute('data-diwan-launch');
+      return;
+    }
+    if (launchDecision === 'skip') {
+      document.documentElement.removeAttribute('data-diwan-launch');
+    }
+  }, [isPublicAuthPage, launchDecision, pathname, sessionStatus]);
 
   const [prevPublicAuthPage, setPrevPublicAuthPage] = useState(isPublicAuthPage);
   if (prevPublicAuthPage !== isPublicAuthPage) {
@@ -175,11 +234,14 @@ export function AppShell({ children }: AppShellProps) {
     };
   }, [isPublicAuthPage, sessionStatus, draftResetKey]);
 
+  const viewLocked = sessionStatus !== 'ready' || refreshingSession;
+  const concealPrivateView = viewLocked || isLaunchOverlayActive;
+
   useIsomorphicLayoutEffect(() => {
     if (!isPublicAuthPage && privateViewRef.current) {
-      privateViewRef.current.hidden = true;
+      privateViewRef.current.hidden = concealPrivateView;
     }
-  }, [isPublicAuthPage]);
+  }, [isPublicAuthPage, concealPrivateView]);
 
   useEffect(() => {
     if (isPublicAuthPage) {
@@ -263,7 +325,7 @@ export function AppShell({ children }: AppShellProps) {
           });
           return;
         }
-        if (privateViewRef.current) privateViewRef.current.hidden = false;
+        if (privateViewRef.current) privateViewRef.current.hidden = isLaunchOverlayActiveRef.current;
         sessionStatusRef.current = 'ready';
         setSessionStatus('ready');
       } catch {
@@ -361,11 +423,13 @@ export function AppShell({ children }: AppShellProps) {
     );
   }
 
-  const viewLocked = sessionStatus !== 'ready' || refreshingSession;
   return (
     <>
-      {viewLocked && <ConnectivityBanner />}
-      {viewLocked && (
+      {isLaunchOverlayActive && (
+        <DiwanAppLaunchOverlay onComplete={handleLaunchOverlayComplete} />
+      )}
+      {viewLocked && !isLaunchOverlayActive && <ConnectivityBanner />}
+      {viewLocked && !isLaunchOverlayActive && (
         <main className="pointer-events-auto mx-auto max-w-xl space-y-3 p-6 text-[#182E2A]" aria-live="polite" data-testid="protected-view-lock">
           {sessionStatus === 'expired' ? (
             <>
@@ -387,7 +451,7 @@ export function AppShell({ children }: AppShellProps) {
           )}
         </main>
       )}
-      <div ref={privateViewRef} hidden={viewLocked}>
+      <div ref={privateViewRef} hidden={concealPrivateView}>
     <AppShellViewLockedContext.Provider value={viewLocked}>
     <DiwanPreferencesProvider actorKey={actorKey}>
     <QuickAddProvider>

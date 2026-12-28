@@ -127,8 +127,8 @@ test('service worker upgrade purges legacy caches and preserves allowlist only (
   // 1. Visit /offline.html to establish origin context before seeding caches
   await page.goto(T04_ROUTES.offlineHtml);
 
-  // Seed synthetic legacy cache `lawoffice-public-v1` with `/icons/legacy-unlisted.txt`
-  // and seed `lawoffice-public-v2` with `/icons/legacy-unlisted.txt`
+  // Seed synthetic legacy caches `lawoffice-public-v1` and `lawoffice-public-v2`,
+  // an unrelated origin cache that must NOT be deleted, and a stale unlisted entry in `lawoffice-public-v3`
   await page.evaluate(async () => {
     const v1 = await caches.open('lawoffice-public-v1');
     await v1.put(
@@ -141,7 +141,23 @@ test('service worker upgrade purges legacy caches and preserves allowlist only (
     const v2 = await caches.open('lawoffice-public-v2');
     await v2.put(
       '/icons/legacy-unlisted.txt',
-      new Response('synthetic stale v2 cache entry to purge', {
+      new Response('synthetic old v2 public cache entry', {
+        headers: { 'Content-Type': 'text/plain' },
+      })
+    );
+
+    const unrelated = await caches.open('unrelated-origin-cache');
+    await unrelated.put(
+      '/unrelated-marker.txt',
+      new Response('must remain untouched by lawoffice-public-* cleanup', {
+        headers: { 'Content-Type': 'text/plain' },
+      })
+    );
+
+    const v3 = await caches.open('lawoffice-public-v3');
+    await v3.put(
+      '/icons/legacy-unlisted.txt',
+      new Response('synthetic stale v3 cache entry to purge', {
         headers: { 'Content-Type': 'text/plain' },
       })
     );
@@ -151,6 +167,8 @@ test('service worker upgrade purges legacy caches and preserves allowlist only (
   const seededKeys = await page.evaluate(async () => await caches.keys());
   expect(seededKeys).toContain('lawoffice-public-v1');
   expect(seededKeys).toContain('lawoffice-public-v2');
+  expect(seededKeys).toContain('lawoffice-public-v3');
+  expect(seededKeys).toContain('unrelated-origin-cache');
 
   // 2. Navigate to /login to trigger AppShell service worker registration
   await page.goto(T04_ROUTES.login);
@@ -169,7 +187,7 @@ test('service worker upgrade purges legacy caches and preserves allowlist only (
     })
     .toBe(true);
 
-  // 3. Assert lawoffice-public-v1 is deleted
+  // 3. Assert legacy lawoffice-public-v1 and lawoffice-public-v2 are deleted while unrelated-origin-cache stays untouched
   const currentCacheKeys = await page.evaluate(async () => await caches.keys());
   expect(
     currentCacheKeys,
@@ -177,29 +195,44 @@ test('service worker upgrade purges legacy caches and preserves allowlist only (
   ).not.toContain('lawoffice-public-v1');
   expect(
     currentCacheKeys,
-    'Active cache lawoffice-public-v2 must exist'
-  ).toContain('lawoffice-public-v2');
+    'Legacy cache lawoffice-public-v2 must be deleted on activation'
+  ).not.toContain('lawoffice-public-v2');
+  expect(
+    currentCacheKeys,
+    'Unrelated cache must not be deleted by prefix-scoped activation cleanup'
+  ).toContain('unrelated-origin-cache');
+  expect(
+    currentCacheKeys,
+    'Active cache lawoffice-public-v3 must exist'
+  ).toContain('lawoffice-public-v3');
 
-  // 4. Assert lawoffice-public-v2 exists with /icons/legacy-unlisted.txt purged
-  const legacyInV2 = await page.evaluate(async () => {
-    const v2 = await caches.open('lawoffice-public-v2');
-    const matched = await v2.match('/icons/legacy-unlisted.txt');
+  // Clean up synthetic unrelated cache after verifying preservation
+  await page.evaluate(async () => {
+    await caches.delete('unrelated-origin-cache');
+  });
+
+  // 4. Assert lawoffice-public-v3 exists with /icons/legacy-unlisted.txt purged
+  const legacyInV3 = await page.evaluate(async () => {
+    const v3 = await caches.open('lawoffice-public-v3');
+    const matched = await v3.match('/icons/legacy-unlisted.txt');
     return Boolean(matched);
   });
   expect(
-    legacyInV2,
-    '/icons/legacy-unlisted.txt must be purged from lawoffice-public-v2 during activation'
+    legacyInV3,
+    '/icons/legacy-unlisted.txt must be purged from lawoffice-public-v3 during activation'
   ).toBe(false);
 
-  // 5. Assert only allowlisted static assets remain in lawoffice-public-v2
-  const v2CachedPaths = await page.evaluate(async () => {
-    const v2 = await caches.open('lawoffice-public-v2');
-    const requests = await v2.keys();
+  // 5. Assert only the exact 12 allowlisted static assets remain in lawoffice-public-v3
+  const v3CachedPaths = await page.evaluate(async () => {
+    const v3 = await caches.open('lawoffice-public-v3');
+    const requests = await v3.keys();
     return requests.map((req) => new URL(req.url).pathname);
   });
 
-  expect(v2CachedPaths.length, 'lawoffice-public-v2 must contain cached static assets').toBeGreaterThan(0);
-  for (const cachedPath of v2CachedPaths) {
+  expect(v3CachedPaths.length, 'lawoffice-public-v3 must contain all 12 allowlisted static assets').toBe(
+    T04_SW_EXACT_ALLOWED_PATHS.length
+  );
+  for (const cachedPath of v3CachedPaths) {
     expect(
       T04_SW_EXACT_ALLOWED_PATHS,
       `Cached path "${cachedPath}" must be in the exact static allowlist`
@@ -207,7 +240,7 @@ test('service worker upgrade purges legacy caches and preserves allowlist only (
   }
 
   // 6. Assert '/' is NOT cached
-  expect(v2CachedPaths, 'Root "/" must not be in service worker cache').not.toContain('/');
+  expect(v3CachedPaths, 'Root "/" must not be in service worker cache').not.toContain('/');
 
   // 7. Assert permitted static assets return 200
   for (const assetPath of T04_SW_EXACT_ALLOWED_PATHS) {

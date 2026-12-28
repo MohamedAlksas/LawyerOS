@@ -4,7 +4,7 @@ import React, { useEffect, useState, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { signIn } from '@/lib/auth-client';
 import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
-import { DiwanMark } from '@/components/diwan-artwork';
+import { DiwanAuthStage } from '@/components/diwan-launch-stage';
 
 function LoginForm() {
   const router = useRouter();
@@ -20,6 +20,7 @@ function LoginForm() {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
   const [isLoading, setIsLoading] = useState(false);
@@ -48,9 +49,9 @@ function LoginForm() {
     }
   }, [urlErrorCode]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent, isIntroActive: boolean) => {
     e.preventDefault();
-    if (submittingRef.current) return;
+    if (isIntroActive || submittingRef.current) return;
     setError(null);
 
     const trimmedEmail = email.trim().toLowerCase();
@@ -131,105 +132,187 @@ function LoginForm() {
   };
 
   return (
-    <div className="w-full max-w-md bg-white rounded-[15px] shadow-xs border border-[#E1E5DF] p-6 sm:p-8 diwan-login-enter">
-      <div className="text-center mb-6 space-y-2">
-        <div
-          className="w-12 h-12 mx-auto rounded-[9px] bg-[#102F2B] flex items-center justify-center select-none diwan-logo-enter"
-          aria-hidden="true"
-        >
-          <DiwanMark className="w-7 h-7 text-[#EACA88]" />
-        </div>
-        <h1 className="text-2xl font-bold text-[#182E2A]">تسجيل الدخول</h1>
-        <p className="text-sm text-[#586B65]">ديوان لإدارة مكتب المحاماة</p>
-      </div>
+    <DiwanAuthStage playIntro>
+      {({ isIntroActive }) => (
+        <div data-diwan-stagger-root="true">
+          <h1
+            data-diwan-stagger-item="true"
+            className="text-[1.45rem] font-bold text-[#102F2B] text-center mb-5"
+          >
+            تسجيل الدخول
+          </h1>
 
-      {(error || sessionBannerMessage) && (
-        <div
-          ref={errorAlertRef}
-          id="login-error-alert"
-          role="alert"
-          tabIndex={-1}
-          className="mb-4 p-3 bg-[#FFF4F4] border border-[#A4262C]/30 text-[#A4262C] text-sm rounded-[9px] flex items-center gap-2 focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
-        >
-          <span>{error || sessionBannerMessage}</span>
+          {!isIntroActive && (error || sessionBannerMessage) && (
+            <div
+              ref={errorAlertRef}
+              id="login-error-alert"
+              role="alert"
+              tabIndex={-1}
+              data-diwan-stagger-item="true"
+              className="mb-4 p-3 bg-[#FFF4F4] border border-[#A4262C]/30 text-[#A4262C] text-sm rounded-[9px] flex items-center gap-2 focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
+            >
+              <span>{error || sessionBannerMessage}</span>
+            </div>
+          )}
+
+          <form onSubmit={(e) => handleSubmit(e, isIntroActive)} noValidate className="space-y-4">
+            <fieldset disabled={isIntroActive} className="contents">
+              <div data-diwan-stagger-item="true">
+                <label htmlFor="email" className="block text-sm font-semibold text-[#102F2B] mb-1.5">
+                  البريد الإلكتروني
+                </label>
+                <div className="relative overflow-visible">
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={1.65}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    focusable="false"
+                    className="w-5 h-5 text-[#547269] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                  >
+                    <rect x="2" y="4" width="20" height="16" rx="3" />
+                    <path d="m3 6 9 7 9-7" />
+                  </svg>
+                  <input
+                    ref={emailInputRef}
+                    id="email"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    dir="ltr"
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (fieldErrors.email) setFieldErrors((prev) => ({ ...prev, email: undefined }));
+                    }}
+                    aria-invalid={Boolean(fieldErrors.email || error)}
+                    aria-describedby={fieldErrors.email ? 'login-email-error' : error ? 'login-error-alert' : undefined}
+                    className="w-full pr-10 pl-3 py-2 border border-[#74877E] rounded-[9px] text-[#102F2B] text-base bg-white focus:outline-none focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus:border-[#11574B] text-left min-h-[44px]"
+                    placeholder="lawyer@example.com"
+                  />
+                </div>
+                {fieldErrors.email && (
+                  <p id="login-email-error" role="alert" className="mt-1 text-sm font-medium text-[#A4262C]">
+                    {fieldErrors.email}
+                  </p>
+                )}
+              </div>
+
+              <div data-diwan-stagger-item="true">
+                <label htmlFor="password" className="block text-sm font-semibold text-[#102F2B] mb-1.5">
+                  كلمة المرور
+                </label>
+                <div className="relative overflow-visible">
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={1.65}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    focusable="false"
+                    className="w-5 h-5 text-[#547269] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                  >
+                    <rect x="4" y="10" width="16" height="12" rx="3" />
+                    <path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v2" />
+                  </svg>
+                  <input
+                    ref={passwordInputRef}
+                    id="password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    dir="ltr"
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (fieldErrors.password) setFieldErrors((prev) => ({ ...prev, password: undefined }));
+                    }}
+                    aria-invalid={Boolean(fieldErrors.password || error)}
+                    aria-describedby={fieldErrors.password ? 'login-password-error' : error ? 'login-error-alert' : undefined}
+                    className="w-full pr-10 pl-12 py-2 border border-[#74877E] rounded-[9px] text-[#102F2B] text-base bg-white focus:outline-none focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus:border-[#11574B] text-left min-h-[44px]"
+                  />
+                  <button
+                    type="button"
+                    data-testid="password-visibility-toggle"
+                    aria-label="إظهار كلمة المرور"
+                    aria-pressed={showPassword}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute left-0.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-w-[44px] min-h-[44px] w-11 h-11 rounded-[8px] text-[#547269] hover:bg-[#EDF3EC] hover:text-[#102F2B] focus:outline-none focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-0"
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={1.65}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                      focusable="false"
+                      className="w-5 h-5"
+                    >
+                      <path d="M2 12Q12-4 22 12 12 28 2 12Z" />
+                      <circle cx="12" cy="12" r="3" />
+                      {showPassword && <path d="M3 3L21 21" />}
+                    </svg>
+                  </button>
+                </div>
+                {fieldErrors.password && (
+                  <p id="login-password-error" role="alert" className="mt-1 text-sm font-medium text-[#A4262C]">
+                    {fieldErrors.password}
+                  </p>
+                )}
+              </div>
+
+              <div data-diwan-stagger-item="true" className="pt-1">
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className={`w-full py-2.5 px-4 bg-[#11574B] hover:bg-[#0C4339] text-white font-semibold rounded-[9px] transition-colors inline-flex items-center justify-center gap-2 focus:outline-none focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 min-h-[44px] ${
+                    isLoading ? 'opacity-50 cursor-wait' : ''
+                  }`}
+                >
+                  <span>{isLoading ? 'جارٍ التحقق...' : 'دخول'}</span>
+                  {!isLoading && (
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={1.8}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                      focusable="false"
+                      className="w-5 h-5 shrink-0"
+                    >
+                      <path d="M20 12H4m7-7-7 7 7 7" />
+                    </svg>
+                  )}
+                </button>
+              </div>
+              {/* Passkey sign-in ('الدخول بمفتاح مرور') merges here from feature/passkey-signin */}
+            </fieldset>
+          </form>
+
+          <div
+            data-diwan-stagger-item="true"
+            className="mt-5 text-center text-sm text-[#586E68] leading-relaxed"
+          >
+            تسجيل الدخول مخصص للمحامين والمساعدين المصرح لهم بمكتب المحاماة.
+          </div>
         </div>
       )}
-
-      <form onSubmit={handleSubmit} noValidate className="space-y-4">
-        <div>
-          <label htmlFor="email" className="block text-sm font-medium text-[#182E2A] mb-1">
-            البريد الإلكتروني
-          </label>
-          <input
-            ref={emailInputRef}
-            id="email"
-            type="email"
-            required
-            autoComplete="email"
-            dir="ltr"
-            value={email}
-            onChange={(e) => {
-              setEmail(e.target.value);
-              if (fieldErrors.email) setFieldErrors((prev) => ({ ...prev, email: undefined }));
-            }}
-            aria-invalid={Boolean(fieldErrors.email || error)}
-            aria-describedby={fieldErrors.email ? 'login-email-error' : error ? 'login-error-alert' : undefined}
-            className="w-full px-3 py-2 border border-[#74877E] rounded-[9px] text-[#182E2A] text-base bg-white focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:border-transparent text-left min-h-[44px]"
-            placeholder="lawyer@example.com"
-          />
-          {fieldErrors.email && (
-            <p id="login-email-error" role="alert" className="mt-1 text-xs font-medium text-[#A4262C]">
-              {fieldErrors.email}
-            </p>
-          )}
-        </div>
-
-        <div>
-          <label htmlFor="password" className="block text-sm font-medium text-[#182E2A] mb-1">
-            كلمة المرور
-          </label>
-          <input
-            ref={passwordInputRef}
-            id="password"
-            type="password"
-            required
-            autoComplete="current-password"
-            dir="ltr"
-            value={password}
-            onChange={(e) => {
-              setPassword(e.target.value);
-              if (fieldErrors.password) setFieldErrors((prev) => ({ ...prev, password: undefined }));
-            }}
-            aria-invalid={Boolean(fieldErrors.password || error)}
-            aria-describedby={fieldErrors.password ? 'login-password-error' : error ? 'login-error-alert' : undefined}
-            className="w-full px-3 py-2 border border-[#74877E] rounded-[9px] text-[#182E2A] text-base bg-white focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:border-transparent min-h-[44px]"
-          />
-          {fieldErrors.password && (
-            <p id="login-password-error" role="alert" className="mt-1 text-xs font-medium text-[#A4262C]">
-              {fieldErrors.password}
-            </p>
-          )}
-        </div>
-
-        <button
-          type="submit"
-          disabled={isLoading}
-          className="w-full py-2.5 px-4 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white font-semibold rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 min-h-[44px]"
-        >
-          {isLoading ? 'جارٍ التحقق...' : 'تسجيل الدخول'}
-        </button>
-      </form>
-
-      <div className="mt-6 text-center text-xs text-[#586B65]">
-        تسجيل الدخول مخصص للمحامين والمساعدين المصرح لهم بمكتب المحاماة.
-      </div>
-    </div>
+    </DiwanAuthStage>
   );
 }
 
 export default function LoginPage() {
   return (
-    <main className="min-h-screen bg-[#F7F8F5] flex items-center justify-center p-4" dir="rtl" lang="ar-EG">
+    <main className="min-h-dvh" dir="rtl" lang="ar-EG">
       <Suspense fallback={null}>
         <LoginForm />
       </Suspense>
