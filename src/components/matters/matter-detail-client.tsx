@@ -88,6 +88,10 @@ import { FinanceWorkspace } from '@/components/finance/finance-workspace';
 import type { TaskItemDTO, TaskListPageDTO } from '@/modules/productivity/productivity-types';
 import type { DeadlineDTO, DeadlineListPageDTO, LinkableDocumentSummary } from '@/modules/scheduling/deadline-types';
 import type { FinanceOverviewDTO, MatterFinanceSummaryDTO } from '@/modules/finance/finance-types';
+import type { DocumentDTO } from '@/modules/documents/document-types';
+import type { ScannerUiConfig } from '@/modules/documents/scanner-types';
+import { ScannerCapturePanel } from '@/components/documents/scanner-capture-panel';
+import { mapDocumentDtoToLinkableSummary } from '@/components/documents/scanner-ui-helpers';
 
 interface MatterDetailClientProps {
   ownerId: string;
@@ -99,6 +103,8 @@ interface MatterDetailClientProps {
   initialDeadlinesMeta?: Omit<DeadlineListPageDTO, 'items'>;
   initialDocuments?: LinkableDocumentSummary[];
   canReadDocuments?: boolean;
+  canWriteDocuments?: boolean;
+  scannerUiConfig?: ScannerUiConfig;
   canReadFinance?: boolean;
   canWriteFinance?: boolean;
   canWriteClientData?: boolean;
@@ -173,6 +179,8 @@ export function MatterDetailClient({
   initialDeadlinesMeta,
   initialDocuments,
   canReadDocuments = false,
+  canWriteDocuments = false,
+  scannerUiConfig,
   canReadFinance = false,
   canWriteFinance = false,
   canWriteClientData = true,
@@ -218,6 +226,27 @@ export function MatterDetailClient({
   }, [initialMatter]);
   const [activeTab, setActiveTab] = useState<MatterDetailTabId>(() =>
     resolveInitialMatterTab(initialTab, canReadFinance)
+  );
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [finalizedLocalDocs, setFinalizedLocalDocs] = useState<LinkableDocumentSummary[]>([]);
+  const matterDocuments = useMemo<LinkableDocumentSummary[] | undefined>(() => {
+    if (!initialDocuments && finalizedLocalDocs.length === 0) return initialDocuments;
+    const serverList = initialDocuments ?? [];
+    const serverIds = new Set(serverList.map((d) => d.id));
+    const pendingLocal = finalizedLocalDocs.filter((d) => !serverIds.has(d.id));
+    return pendingLocal.length > 0 ? [...pendingLocal, ...serverList] : serverList;
+  }, [initialDocuments, finalizedLocalDocs]);
+  const handleScannerDocumentFinalized = useCallback(
+    (doc: DocumentDTO) => {
+      const summary = mapDocumentDtoToLinkableSummary(doc);
+      setFinalizedLocalDocs((prev) =>
+        prev.some((existing) => existing.id === summary.id)
+          ? prev.map((existing) => (existing.id === summary.id ? summary : existing))
+          : [summary, ...prev]
+      );
+      router.refresh();
+    },
+    [router]
   );
   const tabUnderlineRef = useSlidingIndicator(activeTab);
   const [scheduleProceedingId, setScheduleProceedingId] = useState<string | null>(null);
@@ -2632,7 +2661,7 @@ export function MatterDetailClient({
               <option value="parties">الأطراف ({parties.length})</option>
               <option value="proceedings">القيود القضائية ({proceedings.length})</option>
               <option value="hearings">الجلسات والقرارات ({initialExtras?.hearings.length ?? 0})</option>
-              <option value="authorizations">المستندات والتوكيلات ({(initialDocuments?.length ?? 0) + authorizations.length})</option>
+              <option value="authorizations">المستندات والتوكيلات ({(matterDocuments?.length ?? 0) + authorizations.length})</option>
               <option value="tasksDeadlines">
                 المهام والمواعيد ({tasksError || deadlinesError ? '—' : (initialTasksMeta?.counts.all ?? initialTasks.length) + (initialDeadlinesMeta?.counts.all ?? initialDeadlines.length)})
               </option>
@@ -2654,7 +2683,7 @@ export function MatterDetailClient({
                   id: 'authorizations',
                   domId: 'matter-tab-authorizations',
                   testId: 'tab-authorizations',
-                  label: `المستندات والتوكيلات (${(initialDocuments?.length ?? 0) + authorizations.length})`,
+                  label: `المستندات والتوكيلات (${(matterDocuments?.length ?? 0) + authorizations.length})`,
                 },
                 {
                   id: 'tasksDeadlines',
@@ -2738,7 +2767,7 @@ export function MatterDetailClient({
         const openDeadlines = initialDeadlines.filter(
           (d) => d.status === 'DRAFT' || d.status === 'CONFIRMED'
         );
-        const latestDocs = (initialDocuments ?? []).slice(0, 3);
+        const latestDocs = (matterDocuments ?? []).slice(0, 3);
         const latestActivity = (initialExtras?.activity ?? []).slice(0, 3);
         const financeLines = initialFinanceSummary
           ? [
@@ -3928,26 +3957,74 @@ export function MatterDetailClient({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-base font-bold text-[#162E2A]">المستندات المرتبطة بالملف</h3>
               {canReadDocuments && !isMatterArchived && (
-                <Link
-                  href={`/documents?upload=1&matterId=${encodeURIComponent(matter.id)}`}
-                  className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-xs font-bold diwan-pressable"
-                >
-                  <IconDocument className="w-4 h-4" />
-                  <span>رفع مستند للملف</span>
-                </Link>
+                <div className="flex flex-wrap items-center gap-2">
+                  {scannerUiConfig?.enabled && canWriteDocuments && (
+                    <button
+                      type="button"
+                      data-testid="matter-scan-document-button"
+                      aria-expanded={isScannerOpen}
+                      onClick={() => {
+                        if (isScannerOpen && !canLeavePage()) return;
+                        setIsScannerOpen((prev) => !prev);
+                      }}
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-[10px] bg-white hover:bg-[#F5F9F6] text-[#15594B] border border-[#15594B] text-xs font-bold diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                    >
+                      <IconDocument className="w-4 h-4" />
+                      <span>{isScannerOpen ? 'إخفاء لوحة المسح' : 'مسح ضوئي من الاسكانر'}</span>
+                    </button>
+                  )}
+                  <Link
+                    href={`/documents?upload=1&matterId=${encodeURIComponent(matter.id)}`}
+                    className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-xs font-bold diwan-pressable"
+                  >
+                    <IconDocument className="w-4 h-4" />
+                    <span>رفع مستند للملف</span>
+                  </Link>
+                </div>
               )}
             </div>
+            {canReadDocuments && !isMatterArchived && !scannerUiConfig?.enabled && (
+              <p
+                data-testid="matter-scan-disabled-notice"
+                role="note"
+                className="text-xs text-[#586E68] bg-[#F7F8F5] border border-[#DFE6DF] rounded-[10px] px-3.5 py-2.5 leading-relaxed"
+              >
+                المسح الضوئي من الاسكانر غير متاح حالياً لحين التحقق الفعلي من الجهاز — يمكنك استخدام رفع المستند العادي.
+              </p>
+            )}
+            {canReadDocuments &&
+              !isMatterArchived &&
+              scannerUiConfig?.enabled &&
+              canWriteDocuments &&
+              isScannerOpen && (
+                <ScannerCapturePanel
+                  key={matter.id}
+                  matterId={matter.id}
+                  matterFileCode={matter.fileCode}
+                  matterTitle={matter.title}
+                  proceedings={(matter.proceedings || [])
+                    .filter((p) => !p.archivedAt)
+                    .map((p) => ({
+                      id: p.id,
+                      label: `${p.courtName}${p.numberText ? ` — ${p.numberText}${p.yearLabel ? `/${p.yearLabel}` : ''}` : ' (مسودة قيد)'}`,
+                    }))}
+                  scannerUiConfig={scannerUiConfig}
+                  canWriteDocuments={canWriteDocuments}
+                  onDocumentFinalized={handleScannerDocumentFinalized}
+                  onClose={() => setIsScannerOpen(false)}
+                />
+              )}
             {!canReadDocuments ? (
               <p className="text-sm text-[#586E68]">ليس لديك صلاحية استعراض مستندات الملف.</p>
             ) : documentsError ? (
               <p role="alert" className="text-sm text-[#A83828]">{documentsError}</p>
-            ) : !initialDocuments || initialDocuments.length === 0 ? (
+            ) : !matterDocuments || matterDocuments.length === 0 ? (
               <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-6 text-center text-sm text-[#586E68]">
                 لا توجد مستندات مرتبطة بهذا الملف حتى الآن.
               </div>
             ) : (
               <div className="bg-white border border-[#DFE6DF] rounded-[16px] divide-y divide-[#E8EDE8]">
-                {initialDocuments.map((doc) => (
+                {matterDocuments.map((doc) => (
                   <Link
                     key={doc.id}
                     href={`/documents/${doc.id}`}
@@ -3975,7 +4052,7 @@ export function MatterDetailClient({
             initialDeadlinesMeta={initialDeadlinesMeta}
             initialTodayDate={initialTodayDate}
             canReadDocuments={canReadDocuments}
-            matterDocuments={initialDocuments}
+            matterDocuments={matterDocuments}
             documentsLoadError={documentsError}
             initialError={deadlinesError}
             selectableMatters={[]}

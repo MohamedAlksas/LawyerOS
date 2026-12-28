@@ -6,6 +6,8 @@ import { AuthenticationError, AuthorizationError } from '@/modules/identity/type
 import { authorize } from '@/modules/identity/authorize';
 import { listDocuments } from '@/modules/documents/document-service';
 import { DocumentType, type DocumentDTO } from '@/modules/documents/document-types';
+import { toScannerUiConfig } from '@/modules/documents/scanner-types';
+import { resolveScannerRuntimePolicy } from '@/modules/scanner/release-guard';
 import { listSelectableMatters } from '@/modules/productivity';
 import type { SelectableMatterOptionDTO } from '@/modules/productivity/productivity-types';
 import { getClientProfile, searchParties } from '@/modules/parties/service';
@@ -50,6 +52,7 @@ export default async function DocumentsPage({ searchParams }: DocumentsPageProps
 
   const canReadClientData = authorize(actor, 'READ_CLIENT_DATA');
   const canWriteDocuments = authorize(actor, 'WRITE_DOCUMENTS');
+  const scannerUiConfig = toScannerUiConfig(resolveScannerRuntimePolicy());
 
   const rawMatterId = readParam(params, 'matterId')?.trim();
   const rawPartyId = readParam(params, 'partyId')?.trim();
@@ -168,6 +171,7 @@ export default async function DocumentsPage({ searchParams }: DocumentsPageProps
         selectableMatters={selectableMatters}
         selectableParties={selectableParties}
         canWriteDocuments={canWriteDocuments}
+        scannerUiConfig={scannerUiConfig}
         sessionId={actor.sessionId}
         initialFilters={{
           matterId,
