@@ -251,7 +251,7 @@ export class SyntheticRicohSimulatorAdapter implements ScannerDeviceAdapter {
           throw new ScannerAdapterError(
             'PAPER_JAM',
             'حدث انحشار ورق أثناء السحب من المُغذّي التلقائي. أزل الورقة وأعد المحاولة.',
-            false,
+            true,
             pages.length
           );
         }

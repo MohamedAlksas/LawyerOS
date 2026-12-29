@@ -269,7 +269,15 @@ export function verifyEphemeralScanGrant(
     return { valid: false, reason: 'MALFORMED_TOKEN' };
   }
 
+  const decodedPayloadBuf = Buffer.from(encodedPayload, 'base64url');
   const providedSig = Buffer.from(encodedSig, 'base64url');
+  if (decodedPayloadBuf.toString('base64url') !== encodedPayload) {
+    return { valid: false, reason: 'MALFORMED_TOKEN' };
+  }
+  if (providedSig.toString('base64url') !== encodedSig) {
+    return { valid: false, reason: 'INVALID_SIGNATURE' };
+  }
+
   const expectedSig = signEncodedPayload(encodedPayload, key);
   if (
     providedSig.byteLength !== expectedSig.byteLength ||
@@ -280,7 +288,7 @@ export function verifyEphemeralScanGrant(
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
+    parsed = JSON.parse(decodedPayloadBuf.toString('utf8'));
   } catch {
     return { valid: false, reason: 'INVALID_PAYLOAD' };
   }
