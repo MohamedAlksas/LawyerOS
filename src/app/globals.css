@@ -574,6 +574,28 @@ html[data-diwan-launch="pending"] body {
   contain: layout style paint;
 }
 
+.diwan-curtain[data-sweep] {
+  background: #0e302b;
+  will-change: transform;
+}
+
+/* A static feather travels with the curtain. No mask repaint on each frame. */
+.diwan-curtain[data-sweep]::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+
+.diwan-curtain[data-sweep="right"]::before {
+  inset: 0 calc(100% - 1px) 0 -18%;
+  background: linear-gradient(to right, transparent, #0e302b);
+}
+
+.diwan-curtain[data-sweep="up"]::before {
+  inset: calc(100% - 1px) 0 -18%;
+  background: linear-gradient(to bottom, #0e302b, transparent);
+}
+
 .diwan-launch-motto::before,
 .diwan-launch-motto::after {
   content: "";
