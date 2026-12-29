@@ -269,6 +269,22 @@ jobs:
           done
           exit "$status"
 
+      - name: Verify remote Windows scanner bridge (T11)
+        if: ${{ !cancelled() && matrix.shard == 't09-t11' }}
+        env:
+          SCANNER_ADAPTER_MODE: remote_windows_helper
+          SCANNER_REMOTE_HELPER_ENABLED: 'true'
+          PLAYWRIGHT_PORT: '3334'
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ runner.temp }}/remote-helper.json
+        run: |
+          npm run test:e2e:t11 -- t11-remote-helper.spec.ts --reporter=list,json --output=test-results/t11-remote
+          node -e '
+            const { stats } = JSON.parse(require("node:fs").readFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME, "utf8"));
+            if (stats.expected < 4 || stats.skipped || stats.unexpected || stats.flaky) {
+              throw new Error("Expected at least four passing remote helper journeys and no skips or retries");
+            }
+          '
+
       - name: Upload Playwright failure artifacts
         if: ${{ !cancelled() && failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

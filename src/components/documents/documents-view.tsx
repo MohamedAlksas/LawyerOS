@@ -10,6 +10,7 @@ import type {
   DocumentDTO,
   DocumentType,
 } from '@/modules/documents/document-types';
+import type { ScannerUiConfig } from '@/modules/documents/scanner-types';
 import { searchDocumentsAction } from '@/modules/documents/actions';
 import type { SelectableMatterOptionDTO } from '@/modules/productivity/productivity-types';
 import { formatCairoDateArabic } from '@/lib/cairo-date';
@@ -36,6 +37,7 @@ import {
 } from '@/lib/document-preview-transition';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
 import { DocumentUploadForm } from './document-upload-form';
+import { ScannerCapturePanel } from './scanner-capture-panel';
 import {
   DOCUMENT_TYPE_LABELS_AR,
   DOCUMENT_TYPE_OPTIONS,
@@ -56,6 +58,7 @@ export interface DocumentsViewProps {
   selectableMatters: SelectableMatterOptionDTO[];
   selectableParties: SelectablePartyOption[];
   canWriteDocuments?: boolean;
+  scannerUiConfig?: ScannerUiConfig;
   sessionId?: string;
   initialFilters: {
     matterId?: string;
@@ -122,6 +125,7 @@ export function DocumentsView({
   selectableMatters,
   selectableParties,
   canWriteDocuments = false,
+  scannerUiConfig,
   sessionId,
   initialFilters,
   initialError,
@@ -136,6 +140,16 @@ export function DocumentsView({
   const [isUploadOpen, setIsUploadOpen] = useState(
     () => Boolean(canWriteDocuments && searchParams.get('upload') === '1')
   );
+  const [scanRequestedParam] = useState(() => searchParams.get('scan') === '1');
+  const [isScannerOpen, setIsScannerOpen] = useState(() => {
+    if (!canWriteDocuments || !scannerUiConfig?.enabled || searchParams.get('scan') !== '1') {
+      return false;
+    }
+    const targetMatterId = initialFilters.matterId ?? '';
+    return selectableMatters.some(
+      (m) => m.id === targetMatterId && m.status !== 'ARCHIVED'
+    );
+  });
   const canLeavePage = useCanLeavePage();
   const { isReducedMotion } = useDiwanPreferences();
 
@@ -392,6 +406,8 @@ export function DocumentsView({
   };
 
   const handleClearFilters = () => {
+    if (isScannerOpen && !canLeavePage()) return;
+    setIsScannerOpen(false);
     setQuery('');
     setSelectedType('');
     setSelectedMatterId('');
@@ -445,6 +461,25 @@ export function DocumentsView({
     setIsUploadOpen((prev) => !prev);
   };
 
+  const selectedActiveMatter =
+    selectableMatters.find((m) => m.id === selectedMatterId && m.status !== 'ARCHIVED') ?? null;
+
+  const handleToggleScanner = () => {
+    if (isScannerOpen && !canLeavePage()) return;
+    setIsScannerOpen((prev) => !prev);
+  };
+
+  const showScanMatterRequiredNotice = Boolean(
+    scanRequestedParam &&
+      canWriteDocuments &&
+      scannerUiConfig?.enabled &&
+      !selectedActiveMatter
+  );
+
+  const showScanDisabledNotice = Boolean(
+    scanRequestedParam && canWriteDocuments && !scannerUiConfig?.enabled
+  );
+
   return (
     <div className="space-y-6 min-w-0 max-w-full" data-testid="documents-view">
       {/* Header */}
@@ -467,6 +502,19 @@ export function DocumentsView({
             <IconRefresh className="w-4 h-4 text-[#15594B] shrink-0" />
             <span>تحديث</span>
           </button>
+
+          {canWriteDocuments && scannerUiConfig?.enabled && selectedActiveMatter && (
+            <button
+              type="button"
+              data-testid="open-scanner-panel-button"
+              aria-expanded={isScannerOpen}
+              onClick={handleToggleScanner}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white hover:bg-[#F7F8F5] text-[#15594B] border border-[#15594B] text-sm font-semibold rounded-[9px] min-h-[44px] max-w-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
+            >
+              <IconDocument className="w-4 h-4 shrink-0" />
+              <span>{isScannerOpen ? 'إخفاء لوحة المسح' : 'مسح ضوئي من الاسكانر'}</span>
+            </button>
+          )}
 
           {canWriteDocuments && (
             <button
@@ -504,6 +552,43 @@ export function DocumentsView({
           defaultPartyId={selectedPartyId || undefined}
           onDocumentUploaded={handleDocumentUploaded}
           onClose={() => setIsUploadOpen(false)}
+        />
+      )}
+
+      {showScanDisabledNotice && (
+        <div
+          data-testid="documents-scan-disabled-notice"
+          role="status"
+          className="rounded-[9px] bg-[#F7F8F5] border border-[#E1E5DF] px-4 py-3 text-sm text-[#586B65]"
+        >
+          المسح الضوئي من الاسكانر غير متاح حالياً لحين التحقق الفعلي من الجهاز — يمكنك استخدام رفع المستند العادي.
+        </div>
+      )}
+
+      {showScanMatterRequiredNotice && (
+        <div
+          data-testid="documents-scan-matter-required-notice"
+          role="status"
+          className="rounded-[9px] bg-[#FBF3DF] border border-[#EACA88] px-4 py-3 text-sm text-[#805C24]"
+        >
+          لا يمكن بدء المسح الضوئي بدون تحديد ملف قضية. اختر ملفاً نشطاً من فلتر «ملف القضية» أو افتح الملف المستهدف أولاً ثم ابدأ المسح.
+        </div>
+      )}
+
+      {canWriteDocuments && scannerUiConfig?.enabled && isScannerOpen && selectedActiveMatter && (
+        <ScannerCapturePanel
+          key={selectedActiveMatter.id}
+          matterId={selectedActiveMatter.id}
+          matterFileCode={selectedActiveMatter.fileCode}
+          matterTitle={selectedActiveMatter.title}
+          proceedings={selectedActiveMatter.proceedings.map((p) => ({
+            id: p.id,
+            label: p.label,
+          }))}
+          scannerUiConfig={scannerUiConfig}
+          canWriteDocuments={canWriteDocuments}
+          onDocumentFinalized={handleDocumentUploaded}
+          onClose={() => setIsScannerOpen(false)}
         />
       )}
 
@@ -572,6 +657,12 @@ export function DocumentsView({
               value={selectedMatterId}
               onChange={(e) => {
                 const nextMatter = e.target.value;
+                if (isScannerOpen && nextMatter !== selectedMatterId && !canLeavePage()) {
+                  return;
+                }
+                if (!nextMatter && isScannerOpen) {
+                  setIsScannerOpen(false);
+                }
                 setSelectedMatterId(nextMatter);
                 if (nextMatter) setSelectedPartyId('');
                 void fetchDocuments({
@@ -604,6 +695,12 @@ export function DocumentsView({
               value={selectedPartyId}
               onChange={(e) => {
                 const nextParty = e.target.value;
+                if (nextParty && isScannerOpen && !canLeavePage()) {
+                  return;
+                }
+                if (nextParty && isScannerOpen) {
+                  setIsScannerOpen(false);
+                }
                 setSelectedPartyId(nextParty);
                 if (nextParty) setSelectedMatterId('');
                 void fetchDocuments({

@@ -33,6 +33,8 @@ Object.assign(process.env, {
   NODE_ENV: 'test',
   DOCUMENTS_STORAGE_ROOT: T11_E2E_STORAGE_ROOT,
   DOCUMENT_SCAN_POLICY_MODE: 'INITIAL_DEFERRED',
+  SCANNER_ADAPTER_MODE: process.env.SCANNER_ADAPTER_MODE || 'simulator',
+  SCANNER_REMOTE_HELPER_ENABLED: process.env.SCANNER_REMOTE_HELPER_ENABLED || '',
 });
 
 export default defineConfig({
@@ -96,6 +98,8 @@ export default defineConfig({
       PARTY_IDENTITY_KEY_ID: process.env.PARTY_IDENTITY_KEY_ID || 'k2026_01',
       DOCUMENTS_STORAGE_ROOT: T11_E2E_STORAGE_ROOT,
       DOCUMENT_SCAN_POLICY_MODE: 'INITIAL_DEFERRED',
+      SCANNER_ADAPTER_MODE: process.env.SCANNER_ADAPTER_MODE || 'simulator',
+      SCANNER_REMOTE_HELPER_ENABLED: process.env.SCANNER_REMOTE_HELPER_ENABLED || '',
     },
   },
 });

@@ -12,6 +12,8 @@ import { readParam } from '@/lib/search-params';
 import { MatterDetailClient } from '@/components/matters/matter-detail-client';
 import { EmptyStateContainer } from '@/components/presentation-state';
 import { listDocuments } from '@/modules/documents/document-service';
+import { toScannerUiConfig } from '@/modules/documents/scanner-types';
+import { resolveScannerRuntimePolicy } from '@/modules/scanner/release-guard';
 import { listTasksPage, ProductivityValidationError } from '@/modules/productivity';
 import type { TaskItemDTO, TaskListPageDTO } from '@/modules/productivity/productivity-types';
 import { listDeadlinesPage } from '@/modules/scheduling';
@@ -101,6 +103,8 @@ export default async function MatterDetailPage({ params, searchParams }: MatterD
   }
 
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
+  const canWriteDocuments = authorize(actor, 'WRITE_DOCUMENTS');
+  const scannerUiConfig = toScannerUiConfig(resolveScannerRuntimePolicy());
   const canReadFinance = authorize(actor, 'READ_FINANCE');
   const canWriteFinance = authorize(actor, 'WRITE_FINANCE');
   const canWriteClientData = authorize(actor, 'WRITE_CLIENT_DATA');
@@ -193,6 +197,8 @@ export default async function MatterDetailPage({ params, searchParams }: MatterD
         initialDeadlinesMeta={initialDeadlinesMeta}
         initialDocuments={initialDocuments}
         canReadDocuments={canReadDocuments}
+        canWriteDocuments={canWriteDocuments}
+        scannerUiConfig={scannerUiConfig}
         canReadFinance={canReadFinance}
         canWriteFinance={canWriteFinance}
         canWriteClientData={canWriteClientData}
