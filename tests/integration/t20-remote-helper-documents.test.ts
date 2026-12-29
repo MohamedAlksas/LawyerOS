@@ -10,6 +10,7 @@ import { addProceeding, openMatter } from '@/modules/matters/matter-service';
 import {
   REMOTE_HELPER_PROTOCOL_HEADER,
   REMOTE_HELPER_PROTOCOL_VERSION,
+  estimatePdfAssemblyOverheadBytes,
   inspectAssembledPdfStructure,
   padValidPngToSize,
   renderSyntheticSheetPng,
@@ -57,7 +58,7 @@ import {
 } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import { deleteAuditEventsForTest } from '../helpers/test-db';
-import { makePngChunk } from '../helpers/synthetic-files';
+import { buildSyntheticJpeg, makePngChunk } from '../helpers/synthetic-files';
 
 function signSessionTokenCookie(token: string, secret: string): string {
   const sig = crypto.createHmac('sha256', secret).update(token).digest('base64');
@@ -1172,5 +1173,445 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
       })
     );
     expect(rejectInnocent.status).toBe(200);
+  });
+
+  it('runs a 20-page compressed JPEG remote batch end-to-end with zero-recompression /DCTDecode and cross-actor 403', async () => {
+    await resetRateLimitFiles();
+    const paired = await pairRemoteDeviceViaRoutes(owner, ownerCookie, '203.0.113.80');
+    const svcOpts = { storageRoot, origin: trustedOrigin };
+
+    const makeDistinctRgbJpeg = (seq: number): Buffer => {
+      const base = buildSyntheticJpeg(0x1100 + seq);
+      const comment = Buffer.from(`BATCH-20-RGB-${seq}`, 'ascii');
+      const comHeader = Buffer.alloc(4);
+      comHeader[0] = 0xff;
+      comHeader[1] = 0xfe;
+      comHeader.writeUInt16BE(comment.byteLength + 2, 2);
+      return Buffer.concat([base.subarray(0, 2), comHeader, comment, base.subarray(2)]);
+    };
+
+    const job = await createScanJob(
+      owner,
+      { pairingId: paired.deviceId, matterId: matterAId, proceedingId: proceedingA1Id, source: 'ADF', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', duplex: false },
+      svcOpts
+    );
+    await captureScanBatch(
+      owner,
+      job.jobId,
+      { expectedJobVersion: job.version, expectedMatterId: matterAId, expectedProceedingId: proceedingA1Id, pageCount: 20 },
+      svcOpts
+    );
+
+    const claimed = (await claimRemoteScanBatch(
+      { deviceId: paired.deviceId } as Parameters<typeof claimRemoteScanBatch>[0],
+      { helperVersion: '1.1.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true },
+      svcOpts
+    ))!;
+    expect(claimed.remainingByteBudget).toBeDefined();
+    expect(claimed.remainingByteBudget!).toBeGreaterThan(0);
+    expect(claimed.remainingByteBudget!).toBeLessThan(MAX_DOCUMENT_BYTES);
+
+    expect(
+      (await postJobProgressRoute(
+        makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/progress`, {
+          token: paired.deviceToken,
+          jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'CONSENT_GRANTED', capturedCount: 0, expectedCount: 20 },
+        }),
+        { params: Promise.resolve({ jobId: claimed.jobId }) }
+      )).status
+    ).toBe(200);
+
+    const expectedShas: string[] = [];
+    const expectedColorSpaces: string[] = [];
+    for (let seq = 1; seq <= 20; seq++) {
+      const isGray = seq % 2 === 1;
+      const jpegBytes = isGray
+        ? buildSyntheticJpeg(`BATCH-20-GRAY-${seq}`)
+        : makeDistinctRgbJpeg(seq);
+      const sha = sha256Hex(jpegBytes);
+      expectedShas.push(sha);
+      expectedColorSpaces.push(isGray ? '/DeviceGray' : '/DeviceRGB');
+
+      const upRes = await postJobPagesRoute(
+        makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/pages`, {
+          token: paired.deviceToken,
+          binaryBody: jpegBytes,
+          contentType: 'image/jpeg',
+          extraHeaders: {
+            'x-diwan-lease-id': claimed.leaseId,
+            'x-diwan-batch-id': claimed.batchId,
+            'x-diwan-page-seq': String(seq),
+            'x-diwan-idempotency-key': `jpeg20-${runSuffix}-${seq}`,
+            'x-diwan-page-sha256': sha,
+          },
+        }),
+        { params: Promise.resolve({ jobId: claimed.jobId }) }
+      );
+      expect(upRes.status).toBe(200);
+    }
+
+    expect(
+      (await postJobProgressRoute(
+        makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/progress`, {
+          token: paired.deviceToken,
+          jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'COMPLETED', capturedCount: 20, expectedCount: 20 },
+        }),
+        { params: Promise.resolve({ jobId: claimed.jobId }) }
+      )).status
+    ).toBe(200);
+
+    const ready = await getScanJob(owner, job.jobId, svcOpts);
+    expect(ready.state).toBe('READY_FOR_REVIEW');
+    expect(ready.pages.map((p) => p.pageNumber)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+    await expect(getScanJob(owner2, job.jobId, svcOpts)).rejects.toMatchObject({ statusCode: 403 });
+
+    const finalized = await finalizeScanJob(
+      owner,
+      job.jobId,
+      {
+        expectedJobVersion: ready.version,
+        expectedPageCount: 20,
+        expectedMatterId: matterAId,
+        expectedProceedingId: proceedingA1Id,
+        title: `دفعة 20 صفحة JPEG ${runSuffix}`,
+        documentType: 'EVIDENCE',
+        tags: [],
+        originalPresent: 'UNKNOWN',
+        sensitivity: 'CONFIDENTIAL',
+        confirmed: true,
+        confirmDuplicate: false,
+        idempotencyKey: `jpeg20-fin-${runSuffix}`,
+      },
+      svcOpts
+    );
+    createdDocumentIds.push(finalized.document.id);
+
+    const dlRes = await getDocumentContentRoute(
+      makeBrowserReq(`/api/documents/${finalized.document.id}/content?disposition=attachment`, { cookie: ownerCookie }),
+      { params: Promise.resolve({ id: finalized.document.id }) }
+    );
+    expect(dlRes.status).toBe(200);
+    const pdfBuf = Buffer.from(await dlRes.arrayBuffer());
+    expect(sha256Hex(pdfBuf)).toBe(finalized.document.currentVersion?.sha256);
+    expect(inspectAssembledPdfStructure(pdfBuf)).toMatchObject({
+      pageCount: 20,
+      pageMarkers: Array.from({ length: 20 }, (_, i) => i + 1),
+      filters: Array.from({ length: 20 }, () => '/DCTDecode'),
+      colorSpaces: expectedColorSpaces,
+      imageStreamSha256s: expectedShas,
+    });
+
+    const otherDl = await getDocumentContentRoute(
+      makeBrowserReq(`/api/documents/${finalized.document.id}/content?disposition=attachment`, { cookie: maintainerCookie }),
+      { params: Promise.resolve({ id: finalized.document.id }) }
+    );
+    expect(otherDl.status).toBe(403);
+  });
+
+  it('uploads and finalizes a monochrome 1-bpp remote PNG as /BitsPerComponent 1 /DeviceGray with cross-actor 403', async () => {
+    await resetRateLimitFiles();
+    const paired = await pairRemoteDeviceViaRoutes(owner, ownerCookie, '203.0.113.81');
+    const svcOpts = { storageRoot, origin: trustedOrigin };
+    const { deflateSync } = await import('node:zlib');
+
+    const w = 133;
+    const h = 80;
+    const rowBytes = Math.ceil(w / 8);
+    const raw = Buffer.alloc(h * (1 + rowBytes));
+    for (let y = 0; y < h; y++) {
+      raw[y * (1 + rowBytes)] = 0;
+      for (let x = 0; x < w; x++) {
+        if (!(x % 16 === 0 || y % 12 === 0)) {
+          raw[y * (1 + rowBytes) + 1 + (x >> 3)]! |= 1 << (7 - (x & 7));
+        }
+      }
+    }
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0);
+    ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 1; // 1-bpp
+    ihdr[9] = 0; // grayscale
+    const monoPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      makePngChunk('IHDR', ihdr),
+      makePngChunk('IDAT', deflateSync(raw)),
+      makePngChunk('IEND', Buffer.alloc(0)),
+    ]);
+
+    const job = await createScanJob(
+      owner,
+      { pairingId: paired.deviceId, matterId: matterAId, proceedingId: null, source: 'FLATBED', colorMode: 'MONOCHROME', dpi: 300, paperSize: 'A4', duplex: false },
+      svcOpts
+    );
+    await captureScanBatch(
+      owner,
+      job.jobId,
+      { expectedJobVersion: job.version, expectedMatterId: matterAId, expectedProceedingId: null, pageCount: 1 },
+      svcOpts
+    );
+    const claimed = (await claimRemoteScanBatch(
+      { deviceId: paired.deviceId } as Parameters<typeof claimRemoteScanBatch>[0],
+      { helperVersion: '1.1.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true },
+      svcOpts
+    ))!;
+
+    expect(
+      (await postJobProgressRoute(
+        makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/progress`, {
+          token: paired.deviceToken,
+          jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'CONSENT_GRANTED', capturedCount: 0, expectedCount: 1 },
+        }),
+        { params: Promise.resolve({ jobId: claimed.jobId }) }
+      )).status
+    ).toBe(200);
+
+    const upMono = await postJobPagesRoute(
+      makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/pages`, {
+        token: paired.deviceToken,
+        binaryBody: monoPng,
+        contentType: 'image/png',
+        extraHeaders: {
+          'x-diwan-lease-id': claimed.leaseId,
+          'x-diwan-batch-id': claimed.batchId,
+          'x-diwan-page-seq': '1',
+          'x-diwan-idempotency-key': `mono1bpp-${runSuffix}`,
+          'x-diwan-page-sha256': sha256Hex(monoPng),
+        },
+      }),
+      { params: Promise.resolve({ jobId: claimed.jobId }) }
+    );
+    expect(upMono.status).toBe(200);
+
+    expect(
+      (await postJobProgressRoute(
+        makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/progress`, {
+          token: paired.deviceToken,
+          jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'COMPLETED', capturedCount: 1, expectedCount: 1 },
+        }),
+        { params: Promise.resolve({ jobId: claimed.jobId }) }
+      )).status
+    ).toBe(200);
+
+    const ready = await getScanJob(owner, job.jobId, svcOpts);
+    const finalized = await finalizeScanJob(
+      owner,
+      job.jobId,
+      {
+        expectedJobVersion: ready.version,
+        expectedPageCount: 1,
+        expectedMatterId: matterAId,
+        expectedProceedingId: null,
+        title: `صفحة أحادية اللون 1bpp ${runSuffix}`,
+        documentType: 'EVIDENCE',
+        tags: [],
+        originalPresent: 'UNKNOWN',
+        sensitivity: 'CONFIDENTIAL',
+        confirmed: true,
+        confirmDuplicate: false,
+        idempotencyKey: `mono1bpp-fin-${runSuffix}`,
+      },
+      svcOpts
+    );
+    createdDocumentIds.push(finalized.document.id);
+
+    const dlRes = await getDocumentContentRoute(
+      makeBrowserReq(`/api/documents/${finalized.document.id}/content?disposition=attachment`, { cookie: ownerCookie }),
+      { params: Promise.resolve({ id: finalized.document.id }) }
+    );
+    expect(dlRes.status).toBe(200);
+    const pdfBuf = Buffer.from(await dlRes.arrayBuffer());
+    expect(pdfBuf.subarray(0, 8).toString('ascii')).toBe('%PDF-1.4');
+    expect(inspectAssembledPdfStructure(pdfBuf)).toMatchObject({
+      pageCount: 1,
+      bitsPerComponents: [1],
+      colorSpaces: ['/DeviceGray'],
+    });
+
+    await expect(getScanJob(owner2, job.jobId, svcOpts)).rejects.toMatchObject({ statusCode: 403 });
+
+    const otherDl = await getDocumentContentRoute(
+      makeBrowserReq(`/api/documents/${finalized.document.id}/content?disposition=attachment`, { cookie: maintainerCookie }),
+      { params: Promise.resolve({ id: finalized.document.id }) }
+    );
+    expect(otherDl.status).toBe(403);
+  });
+
+  it('enforces aggregate PDF-overhead boundary with 413 OVERSIZED_PAGE and keeps prior pages intact in READY_FOR_REVIEW to finalize after deleting one page', async () => {
+    await resetRateLimitFiles();
+    const paired = await pairRemoteDeviceViaRoutes(owner, ownerCookie, '203.0.113.82');
+    const svcOpts = { storageRoot, origin: trustedOrigin };
+
+    const job = await createScanJob(
+      owner,
+      { pairingId: paired.deviceId, matterId: matterAId, proceedingId: null, source: 'ADF', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', duplex: false },
+      svcOpts
+    );
+    await captureScanBatch(
+      owner,
+      job.jobId,
+      { expectedJobVersion: job.version, expectedMatterId: matterAId, expectedProceedingId: null, pageCount: 2 },
+      svcOpts
+    );
+    const c1 = (await claimRemoteScanBatch(
+      { deviceId: paired.deviceId } as Parameters<typeof claimRemoteScanBatch>[0],
+      { helperVersion: '1.1.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true },
+      svcOpts
+    ))!;
+    expect(
+      (await postJobProgressRoute(
+        makeHelperReq(`/api/documents/scanner/helper/jobs/${c1.jobId}/progress`, {
+          token: paired.deviceToken,
+          jsonBody: { batchId: c1.batchId, leaseId: c1.leaseId, event: 'CONSENT_GRANTED', capturedCount: 0, expectedCount: 2 },
+        }),
+        { params: Promise.resolve({ jobId: c1.jobId }) }
+      )).status
+    ).toBe(200);
+
+    // Seed two accepted pages leaving 4,000 bytes raw slack (fits overhead for 2 pages = 2,560 B).
+    const base1 = renderSyntheticSheetPng({ pageNumber: 1, totalPages: 3, colorMode: 'GRAYSCALE', source: 'ADF', dpi: 300, paperSize: 'A4' });
+    const base2 = renderSyntheticSheetPng({ pageNumber: 2, totalPages: 3, colorMode: 'GRAYSCALE', source: 'ADF', dpi: 300, paperSize: 'A4' });
+    const halfTarget = Math.floor(MAX_DOCUMENT_BYTES / 2) - 2000;
+    const p1 = padValidPngToSize(base1, halfTarget);
+    const p2 = padValidPngToSize(base2, halfTarget);
+    expect(p1.byteLength + p2.byteLength + estimatePdfAssemblyOverheadBytes(2)).toBeLessThanOrEqual(MAX_DOCUMENT_BYTES);
+
+    for (const [seq, buf] of [[1, p1], [2, p2]] as const) {
+      const r = await postJobPagesRoute(
+        makeHelperReq(`/api/documents/scanner/helper/jobs/${c1.jobId}/pages`, {
+          token: paired.deviceToken,
+          binaryBody: buf,
+          contentType: 'image/png',
+          extraHeaders: {
+            'x-diwan-lease-id': c1.leaseId,
+            'x-diwan-batch-id': c1.batchId,
+            'x-diwan-page-seq': String(seq),
+            'x-diwan-idempotency-key': `ovh-b1-${runSuffix}-${seq}`,
+            'x-diwan-page-sha256': sha256Hex(buf),
+          },
+        }),
+        { params: Promise.resolve({ jobId: c1.jobId }) }
+      );
+      expect(r.status).toBe(200);
+    }
+
+    expect(
+      (await postJobProgressRoute(
+        makeHelperReq(`/api/documents/scanner/helper/jobs/${c1.jobId}/progress`, {
+          token: paired.deviceToken,
+          jsonBody: { batchId: c1.batchId, leaseId: c1.leaseId, event: 'COMPLETED', capturedCount: 2, expectedCount: 2 },
+        }),
+        { params: Promise.resolve({ jobId: c1.jobId }) }
+      )).status
+    ).toBe(200);
+
+    const afterB1 = await getScanJob(owner, job.jobId, svcOpts);
+    expect(afterB1.state).toBe('READY_FOR_REVIEW');
+    expect(afterB1.pages).toHaveLength(2);
+
+    // Queue batch 2 for page 3: raw p1+p2+p3 < MAX_DOCUMENT_BYTES, yet adding estimatePdfAssemblyOverheadBytes(3) exceeds MAX_DOCUMENT_BYTES.
+    const rawSlack = MAX_DOCUMENT_BYTES - afterB1.totalPageBytes;
+    const overhead3 = estimatePdfAssemblyOverheadBytes(3);
+    const p3Base = renderSyntheticSheetPng({ pageNumber: 3, totalPages: 3, colorMode: 'GRAYSCALE', source: 'ADF', dpi: 300, paperSize: 'A4' });
+    const p3Target = rawSlack - 1000;
+    const p3 = padValidPngToSize(p3Base, p3Target);
+    expect(p3.byteLength).toBeLessThan(rawSlack);
+    expect(afterB1.totalPageBytes + p3.byteLength + overhead3).toBeGreaterThan(MAX_DOCUMENT_BYTES);
+
+    await captureScanBatch(
+      owner,
+      job.jobId,
+      { expectedJobVersion: afterB1.version, expectedMatterId: matterAId, expectedProceedingId: null, pageCount: 1 },
+      svcOpts
+    );
+    const c2 = (await claimRemoteScanBatch(
+      { deviceId: paired.deviceId } as Parameters<typeof claimRemoteScanBatch>[0],
+      { helperVersion: '1.1.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true },
+      svcOpts
+    ))!;
+    expect(c2.remainingByteBudget).toBe(Math.max(0, rawSlack - overhead3));
+
+    expect(
+      (await postJobProgressRoute(
+        makeHelperReq(`/api/documents/scanner/helper/jobs/${c2.jobId}/progress`, {
+          token: paired.deviceToken,
+          jsonBody: { batchId: c2.batchId, leaseId: c2.leaseId, event: 'CONSENT_GRANTED', capturedCount: 0, expectedCount: 1 },
+        }),
+        { params: Promise.resolve({ jobId: c2.jobId }) }
+      )).status
+    ).toBe(200);
+
+    const ovhRes = await postJobPagesRoute(
+      makeHelperReq(`/api/documents/scanner/helper/jobs/${c2.jobId}/pages`, {
+        token: paired.deviceToken,
+        binaryBody: p3,
+        contentType: 'image/png',
+        extraHeaders: {
+          'x-diwan-lease-id': c2.leaseId,
+          'x-diwan-batch-id': c2.batchId,
+          'x-diwan-page-seq': '1',
+          'x-diwan-idempotency-key': `ovh-b2-${runSuffix}-1`,
+          'x-diwan-page-sha256': sha256Hex(p3),
+        },
+      }),
+      { params: Promise.resolve({ jobId: c2.jobId }) }
+    );
+    expect(ovhRes.status).toBe(413);
+    const ovhBody = (await ovhRes.json()) as { code: string; faultCode?: string; error: string };
+    expect(ovhBody.code).toBe('PAYLOAD_TOO_LARGE');
+    expect(ovhBody.faultCode).toBe('OVERSIZED_PAGE');
+    expect(ovhBody.error).toContain('تقسيم');
+
+    // Helper reports FAILED with OVERSIZED_PAGE; previously accepted pages MUST remain intact in READY_FOR_REVIEW.
+    expect(
+      (await postJobProgressRoute(
+        makeHelperReq(`/api/documents/scanner/helper/jobs/${c2.jobId}/progress`, {
+          token: paired.deviceToken,
+          jsonBody: { batchId: c2.batchId, leaseId: c2.leaseId, event: 'FAILED', capturedCount: 0, expectedCount: 1, faultCode: 'OVERSIZED_PAGE', messageAr: ovhBody.error },
+        }),
+        { params: Promise.resolve({ jobId: c2.jobId }) }
+      )).status
+    ).toBe(200);
+
+    const afterOvh = await getScanJob(owner, job.jobId, svcOpts);
+    expect(afterOvh.state).toBe('READY_FOR_REVIEW');
+    expect(afterOvh.pages.map((p) => p.sha256)).toEqual([sha256Hex(p1), sha256Hex(p2)]);
+
+    const afterDelete = await mutateScanJobPages(
+      owner,
+      job.jobId,
+      {
+        action: 'DELETE',
+        expectedJobVersion: afterOvh.version,
+        expectedPageCount: 2,
+        expectedMatterId: matterAId,
+        expectedProceedingId: null,
+        pageId: afterOvh.pages[1]!.id,
+      },
+      svcOpts
+    );
+    expect(afterDelete.pages).toHaveLength(1);
+    expect(afterDelete.state).toBe('READY_FOR_REVIEW');
+
+    const finalized = await finalizeScanJob(
+      owner,
+      job.jobId,
+      {
+        expectedJobVersion: afterDelete.version,
+        expectedPageCount: 1,
+        expectedMatterId: matterAId,
+        expectedProceedingId: null,
+        title: `استرداد بعد تجاوز حد PDF ${runSuffix}`,
+        documentType: 'EVIDENCE',
+        tags: [],
+        originalPresent: 'UNKNOWN',
+        sensitivity: 'CONFIDENTIAL',
+        confirmed: true,
+        confirmDuplicate: false,
+        idempotencyKey: `ovh-fin-${runSuffix}`,
+      },
+      svcOpts
+    );
+    createdDocumentIds.push(finalized.document.id);
+    expect(finalized.document.currentVersion?.uploadStatus).toBe('READY');
   });
 });
