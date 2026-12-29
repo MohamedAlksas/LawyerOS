@@ -8,6 +8,7 @@ import type { ScannerRotation } from './types';
 
 const A4_WIDTH_PT = 595.28;
 const A4_HEIGHT_PT = 841.89;
+const MAX_JPEG_DIMENSION = 16_384;
 const MAX_PNG_INFLATED_BYTES = 64 * 1024 * 1024;
 const VALID_ROTATIONS = new Set<number>([0, 90, 180, 270]);
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -94,6 +95,16 @@ function parseJpegForPdf(buffer: Buffer): DecodedPdfImage {
       const heightPx = buffer.readUInt16BE(pos + 3);
       const widthPx = buffer.readUInt16BE(pos + 5);
       const components = buffer[pos + 7]!;
+      if (
+        widthPx <= 0 ||
+        heightPx <= 0 ||
+        widthPx > MAX_JPEG_DIMENSION ||
+        heightPx > MAX_JPEG_DIMENSION
+      ) {
+        throw new DocumentValidationError(
+          'أبعاد صورة JPEG غير صالحة أو تتجاوز الحد الأقصى المسموح به (16384 بكسل).'
+        );
+      }
       if (precision !== 8) {
         throw new DocumentValidationError('عمق ألوان صورة JPEG غير مدعوم (المطلوب 8 بت).');
       }
@@ -341,7 +352,47 @@ async function loadPageBytes(page: PdfPageInput, pageIndex: number): Promise<Buf
     return page.bytes;
   }
   if (page.filePath) {
-    return await fs.promises.readFile(page.filePath);
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.lstat(page.filePath);
+    } catch {
+      throw new DocumentValidationError(`تعذر الوصول إلى ملف الصفحة رقم ${pageIndex + 1}.`);
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new DocumentValidationError(
+        `مسار الصفحة رقم ${pageIndex + 1} غير مسموح به (يجب أن يكون ملفاً عادياً وليس رابطاً رمزياً).`
+      );
+    }
+
+    const openFlags =
+      fs.constants.O_RDONLY |
+      (process.platform !== 'win32' && typeof fs.constants.O_NOFOLLOW === 'number'
+        ? fs.constants.O_NOFOLLOW
+        : 0);
+    let fh: fs.promises.FileHandle | null = null;
+    try {
+      fh = await fs.promises.open(page.filePath, openFlags);
+      const fhStat = await fh.stat();
+      if (!fhStat.isFile()) {
+        throw new DocumentValidationError(
+          `مسار الصفحة رقم ${pageIndex + 1} غير مسموح به (يجب أن يكون ملفاً عادياً).`
+        );
+      }
+      return await fh.readFile();
+    } catch (err) {
+      if (err instanceof DocumentValidationError) {
+        throw err;
+      }
+      throw new DocumentValidationError(`تعذر قراءة ملف الصفحة رقم ${pageIndex + 1}.`);
+    } finally {
+      if (fh) {
+        try {
+          await fh.close();
+        } catch {
+          // Ignore close failure on read handle
+        }
+      }
+    }
   }
   throw new DocumentValidationError(`بيانات الصفحة رقم ${pageIndex + 1} مفقودة.`);
 }
@@ -372,9 +423,10 @@ export async function assembleScannedPagesToPdfFile(
   const pageOrder: number[] = [];
   const rotations: ScannerRotation[] = [];
 
-  await fs.promises.mkdir(path.dirname(outputPath), { recursive: true });
-  const tmpPath = `${outputPath}.tmp`;
+  await fs.promises.mkdir(path.dirname(outputPath), { recursive: true, mode: 0o700 });
+  const tmpPath = `${outputPath}.tmp-${process.pid}-${crypto.randomUUID()}`;
   let handle: fs.promises.FileHandle | null = null;
+  let createdTmp = false;
   const hash = crypto.createHash('sha256');
   let bytesWritten = 0;
 
@@ -392,7 +444,8 @@ export async function assembleScannedPagesToPdfFile(
   };
 
   try {
-    handle = await fs.promises.open(tmpPath, 'w');
+    handle = await fs.promises.open(tmpPath, 'wx', 0o600);
+    createdTmp = true;
 
     // Standard PDF 1.4 header with binary comment marker
     await writeChunk(Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
@@ -518,11 +571,19 @@ export async function assembleScannedPagesToPdfFile(
     const trailer = `trailer\n<< /Size ${totalObjects + 1} /Root 1 0 R${infoTrailer} >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
     await writeChunk(Buffer.from(xrefLines.join('') + trailer, 'ascii'));
 
+    if (process.platform !== 'win32') {
+      try {
+        await handle.chmod(0o600);
+      } catch {
+        // Best-effort POSIX permission hardening
+      }
+    }
     await handle.sync();
     await handle.close();
     handle = null;
 
     await fs.promises.rename(tmpPath, outputPath);
+    createdTmp = false;
 
     return {
       outputPath,
@@ -540,10 +601,12 @@ export async function assembleScannedPagesToPdfFile(
         // Ignore close failure during rollback cleanup
       }
     }
-    try {
-      await fs.promises.unlink(tmpPath);
-    } catch {
-      // Temp file may not exist yet
+    if (createdTmp) {
+      try {
+        await fs.promises.unlink(tmpPath);
+      } catch {
+        // Temp file may already have been removed
+      }
     }
     throw err;
   }

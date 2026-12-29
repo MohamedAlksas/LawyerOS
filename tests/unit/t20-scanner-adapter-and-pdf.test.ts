@@ -483,6 +483,16 @@ describe('T20 Unit: Scanner release guard, SP 3500SF simulator, streaming PDF as
         pageNumber: 2, totalPages: 2, colorMode: 'COLOR', source: 'ADF', dpi: 300, paperSize: 'A4',
       });
 
+      const assertNoOutputOrTemp = (outputPath: string) => {
+        expect(fs.existsSync(outputPath)).toBe(false);
+        const dir = path.dirname(outputPath);
+        const base = path.basename(outputPath);
+        const leftovers = fs
+          .readdirSync(dir)
+          .filter((name) => name === base || name.startsWith(`${base}.tmp`));
+        expect(leftovers).toEqual([]);
+      };
+
       const cappedOut = path.join(tmpDir, 'capped.pdf');
       await expect(
         assembleScannedPagesToPdfFile({
@@ -494,8 +504,7 @@ describe('T20 Unit: Scanner release guard, SP 3500SF simulator, streaming PDF as
           maxBytes: 1024,
         })
       ).rejects.toMatchObject({ name: 'DocumentValidationError', reasonCode: 'PAYLOAD_TOO_LARGE' });
-      expect(fs.existsSync(cappedOut)).toBe(false);
-      expect(fs.existsSync(`${cappedOut}.tmp`)).toBe(false);
+      assertNoOutputOrTemp(cappedOut);
 
       const corruptOut = path.join(tmpDir, 'corrupt.pdf');
       await expect(
@@ -504,8 +513,7 @@ describe('T20 Unit: Scanner release guard, SP 3500SF simulator, streaming PDF as
           outputPath: corruptOut,
         })
       ).rejects.toBeInstanceOf(DocumentValidationError);
-      expect(fs.existsSync(corruptOut)).toBe(false);
-      expect(fs.existsSync(`${corruptOut}.tmp`)).toBe(false);
+      assertNoOutputOrTemp(corruptOut);
 
       const mismatchOut = path.join(tmpDir, 'mismatch.pdf');
       await expect(
@@ -514,8 +522,7 @@ describe('T20 Unit: Scanner release guard, SP 3500SF simulator, streaming PDF as
           outputPath: mismatchOut,
         })
       ).rejects.toBeInstanceOf(DocumentValidationError);
-      expect(fs.existsSync(mismatchOut)).toBe(false);
-      expect(fs.existsSync(`${mismatchOut}.tmp`)).toBe(false);
+      assertNoOutputOrTemp(mismatchOut);
 
       const emptyOut = path.join(tmpDir, 'empty.pdf');
       await expect(
@@ -524,8 +531,7 @@ describe('T20 Unit: Scanner release guard, SP 3500SF simulator, streaming PDF as
           outputPath: emptyOut,
         })
       ).rejects.toBeInstanceOf(DocumentValidationError);
-      expect(fs.existsSync(emptyOut)).toBe(false);
-      expect(fs.existsSync(`${emptyOut}.tmp`)).toBe(false);
+      assertNoOutputOrTemp(emptyOut);
 
       const badRotOut = path.join(tmpDir, 'bad-rot.pdf');
       await expect(
@@ -534,8 +540,30 @@ describe('T20 Unit: Scanner release guard, SP 3500SF simulator, streaming PDF as
           outputPath: badRotOut,
         })
       ).rejects.toBeInstanceOf(DocumentValidationError);
-      expect(fs.existsSync(badRotOut)).toBe(false);
-      expect(fs.existsSync(`${badRotOut}.tmp`)).toBe(false);
+      assertNoOutputOrTemp(badRotOut);
+
+      // P2-2 regression: reject JPEG SOF0 declaring zero or oversized (> 16384) dimensions
+      const buildJpegWithDims = (width: number, height: number): Buffer => {
+        const buf = Buffer.from(buildSyntheticJpeg(0x1122));
+        buf.writeUInt16BE(height, 7);
+        buf.writeUInt16BE(width, 9);
+        return buf;
+      };
+      for (const [label, width, height] of [
+        ['w0', 0, 100],
+        ['h0', 100, 0],
+        ['w16385', 16385, 100],
+        ['h16385', 100, 16385],
+      ] as const) {
+        const badJpegOut = path.join(tmpDir, `bad-jpeg-${label}.pdf`);
+        await expect(
+          assembleScannedPagesToPdfFile({
+            pages: [{ bytes: buildJpegWithDims(width, height), mimeType: 'image/jpeg', rotation: 0, pageNumber: 1 }],
+            outputPath: badJpegOut,
+          })
+        ).rejects.toBeInstanceOf(DocumentValidationError);
+        assertNoOutputOrTemp(badJpegOut);
+      }
     });
   });
 

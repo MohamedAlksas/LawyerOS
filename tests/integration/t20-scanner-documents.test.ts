@@ -9,6 +9,7 @@ import { getEnv } from '@/lib/env';
 import { IdempotencyConcurrentConflictError } from '@/lib/idempotency';
 import { addProceeding, openMatter } from '@/modules/matters/matter-service';
 import {
+  DocumentScanPolicyUnavailableError,
   beginUpload,
   finalizeUpload,
   uploadAttemptBytes,
@@ -25,6 +26,8 @@ import {
   captureScanBatch,
   createScanJob,
   finalizeScanJob,
+  getScanJob,
+  mutateScanJobPages,
   pairScannerDevice,
   recoverScannerJobsAfterRestart,
 } from '@/modules/documents/scanner-service';
@@ -1458,5 +1461,207 @@ describe('T20 Integration: Scanner API routes, service lifecycle, recovery & iso
         }
       )
     ).rejects.toBeInstanceOf(ScannerDisabledError);
+  });
+
+  it('P1-1 regression: clears stale finalizeAttemptId/finalizeIdempotencyKey on DELETE, ROTATE, REORDER, RESCAN, and captureScanBatch', async () => {
+    const pairing = await pairOwnerViaRoute();
+    const svcOpts = { storageRoot, origin: trustedOrigin };
+
+    const triggerRevertedFinalize = async (
+      jobId: string,
+      expectedJobVersion: number,
+      expectedPageCount: number,
+      title: string,
+      idempotencyKey: string
+    ) => {
+      await expect(
+        finalizeScanJob(
+          owner,
+          jobId,
+          {
+            expectedJobVersion,
+            expectedPageCount,
+            expectedMatterId: matterAId,
+            expectedProceedingId: null,
+            title,
+            documentType: 'EVIDENCE',
+            tags: [],
+            originalPresent: 'UNKNOWN',
+            sensitivity: 'CONFIDENTIAL',
+            confirmed: true,
+            confirmDuplicate: false,
+            idempotencyKey,
+          },
+          { ...svcOpts, scanPolicyMode: 'REQUIRED' }
+        )
+      ).rejects.toBeInstanceOf(DocumentScanPolicyUnavailableError);
+
+      const stored = await readScannerJobRecord(jobId, { storageRoot });
+      expect(stored?.state).toBe('READY_FOR_REVIEW');
+      expect(stored?.version).toBe(expectedJobVersion);
+      expect(stored?.finalizeAttemptId).toBeTruthy();
+      expect(stored?.finalizeIdempotencyKey).toBe(idempotencyKey);
+    };
+
+    const assertFinalizeCleared = async (jobId: string) => {
+      const stored = await readScannerJobRecord(jobId, { storageRoot });
+      expect(stored?.finalizeAttemptId).toBeNull();
+      expect(stored?.finalizeIdempotencyKey).toBeNull();
+      const dto = await getScanJob(owner, jobId, svcOpts);
+      expect(dto.finalizeIdempotencyKey).toBeNull();
+    };
+
+    // 1) Primary P1-1 proof: DELETE page 2 after reverted finalize, then retry with the SAME idempotencyKey K1
+    const delJob = await createJobViaRoute(pairing.pairingId, {
+      matterId: matterAId,
+      source: 'ADF',
+      colorMode: 'GRAYSCALE',
+      dpi: 300,
+      paperSize: 'A4',
+    });
+    const delCaptured = await captureScanBatch(
+      owner,
+      delJob.jobId,
+      { expectedJobVersion: delJob.version, expectedMatterId: matterAId, expectedProceedingId: null, pageCount: 2 },
+      svcOpts
+    );
+    expect(delCaptured.pages.map((p) => p.pageNumber)).toEqual([1, 2]);
+    const page2Id = delCaptured.pages[1]!.id;
+
+    const k1 = `p1-1-delete-k1-${runSuffix}`;
+    const delTitle = `اختبار حذف صفحة قبل الاعتماد ${runSuffix}`;
+    await triggerRevertedFinalize(delJob.jobId, delCaptured.version, 2, delTitle, k1);
+
+    const afterDelete = await mutateScanJobPages(
+      owner,
+      delJob.jobId,
+      {
+        action: 'DELETE',
+        expectedJobVersion: delCaptured.version,
+        expectedPageCount: 2,
+        expectedMatterId: matterAId,
+        expectedProceedingId: null,
+        pageId: page2Id,
+      },
+      svcOpts
+    );
+    expect(afterDelete.pages.map((p) => p.pageNumber)).toEqual([1]);
+    await assertFinalizeCleared(delJob.jobId);
+
+    const finalizedAfterDelete = await finalizeScanJob(
+      owner,
+      delJob.jobId,
+      {
+        expectedJobVersion: afterDelete.version,
+        expectedPageCount: 1,
+        expectedMatterId: matterAId,
+        expectedProceedingId: null,
+        title: delTitle,
+        documentType: 'EVIDENCE',
+        tags: [],
+        originalPresent: 'UNKNOWN',
+        sensitivity: 'CONFIDENTIAL',
+        confirmed: true,
+        confirmDuplicate: false,
+        idempotencyKey: k1,
+      },
+      { ...svcOpts, scanPolicyMode: 'INITIAL_DEFERRED' }
+    );
+    createdDocumentIds.push(finalizedAfterDelete.document.id);
+    const dlRes = await getDocumentContentRoute(
+      makeReq(`/api/documents/${finalizedAfterDelete.document.id}/content?disposition=attachment`, {
+        cookie: ownerCookie,
+      }),
+      { params: Promise.resolve({ id: finalizedAfterDelete.document.id }) }
+    );
+    expect(dlRes.status).toBe(200);
+    const dlBuf = Buffer.from(await dlRes.arrayBuffer());
+    expect(inspectAssembledPdfStructure(dlBuf)).toMatchObject({
+      pageCount: 1,
+      pageMarkers: [1],
+    });
+
+    // 2) ROTATE, REORDER, RESCAN, and captureScanBatch each clear reverted finalize state
+    const mJob = await createJobViaRoute(pairing.pairingId, {
+      matterId: matterAId,
+      source: 'ADF',
+      colorMode: 'GRAYSCALE',
+      dpi: 300,
+      paperSize: 'A4',
+    });
+    let cur = await captureScanBatch(
+      owner,
+      mJob.jobId,
+      { expectedJobVersion: mJob.version, expectedMatterId: matterAId, expectedProceedingId: null, pageCount: 2 },
+      svcOpts
+    );
+    const mTitle = `اختبار مسح محاولة الاعتماد ${runSuffix}`;
+
+    await triggerRevertedFinalize(mJob.jobId, cur.version, cur.pages.length, mTitle, `p1-1-rot-${runSuffix}`);
+    cur = await mutateScanJobPages(
+      owner,
+      mJob.jobId,
+      {
+        action: 'ROTATE',
+        expectedJobVersion: cur.version,
+        expectedPageCount: cur.pages.length,
+        expectedMatterId: matterAId,
+        expectedProceedingId: null,
+        pageId: cur.pages[0]!.id,
+        deltaDegrees: 90,
+      },
+      svcOpts
+    );
+    await assertFinalizeCleared(mJob.jobId);
+
+    await triggerRevertedFinalize(mJob.jobId, cur.version, cur.pages.length, mTitle, `p1-1-reord-${runSuffix}`);
+    cur = await mutateScanJobPages(
+      owner,
+      mJob.jobId,
+      {
+        action: 'REORDER',
+        expectedJobVersion: cur.version,
+        expectedPageCount: cur.pages.length,
+        expectedMatterId: matterAId,
+        expectedProceedingId: null,
+        pageIds: [cur.pages[1]!.id, cur.pages[0]!.id],
+      },
+      svcOpts
+    );
+    await assertFinalizeCleared(mJob.jobId);
+
+    await triggerRevertedFinalize(mJob.jobId, cur.version, cur.pages.length, mTitle, `p1-1-rescan-${runSuffix}`);
+    cur = await mutateScanJobPages(
+      owner,
+      mJob.jobId,
+      {
+        action: 'RESCAN',
+        expectedJobVersion: cur.version,
+        expectedPageCount: cur.pages.length,
+        expectedMatterId: matterAId,
+        expectedProceedingId: null,
+        pageId: cur.pages[0]!.id,
+      },
+      svcOpts
+    );
+    await assertFinalizeCleared(mJob.jobId);
+
+    await triggerRevertedFinalize(mJob.jobId, cur.version, cur.pages.length, mTitle, `p1-1-cap-${runSuffix}`);
+    cur = await captureScanBatch(
+      owner,
+      mJob.jobId,
+      { expectedJobVersion: cur.version, expectedMatterId: matterAId, expectedProceedingId: null, pageCount: 1 },
+      svcOpts
+    );
+    await assertFinalizeCleared(mJob.jobId);
+
+    await deleteJobRoute(
+      makeReq(`/api/documents/scanner/jobs/${mJob.jobId}`, {
+        method: 'DELETE',
+        cookie: ownerCookie,
+        body: { expectedMatterId: matterAId },
+      }),
+      { params: Promise.resolve({ jobId: mJob.jobId }) }
+    );
   });
 });

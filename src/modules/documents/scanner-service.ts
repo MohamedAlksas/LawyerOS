@@ -30,6 +30,7 @@ import {
   type ScannerRotation,
   type ScannerRuntimePolicy,
 } from '@/modules/scanner';
+import { getRuntimeNodeEnv } from '@/modules/scanner/release-guard';
 import { detectDocumentMimeFromBytes, sanitizeDisplayFilename } from './content-validator';
 import {
   beginUpload,
@@ -261,7 +262,7 @@ function resolveRequestOriginForService(
           // fall through
         }
       }
-      if ((options?.nodeEnvOverride ?? process.env.NODE_ENV) === 'test') {
+      if ((options?.nodeEnvOverride ?? getRuntimeNodeEnv()) === 'test') {
         return 'http://127.0.0.1:3000';
       }
       throw new ScannerJobBindingMismatchError('مصدر الطلب غير متاح للتحقق.', 'FORBIDDEN', 403);
@@ -698,7 +699,7 @@ function buildSafeScanFilename(title: string, jobId: string): string {
   return sanitizeDisplayFilename(candidate).displayFilename;
 }
 
-function computeFinalizeRequestHash(
+function computeFinalizeMetadataPayload(
   matterId: string,
   proceedingId: string | null,
   input: {
@@ -711,9 +712,9 @@ function computeFinalizeRequestHash(
     originalPresent: string;
     sensitivity: string;
   }
-): string {
+) {
   const normalizedTags = Array.from(new Set(input.tags.map((t) => t.trim()).filter(Boolean)));
-  const canonical = JSON.stringify({
+  return {
     matterId,
     proceedingId,
     title: input.title,
@@ -724,17 +725,58 @@ function computeFinalizeRequestHash(
     originalLocation: input.originalLocation || null,
     originalPresent: input.originalPresent,
     sensitivity: input.sensitivity,
+  };
+}
+
+function computeFinalizeRequestHash(
+  matterId: string,
+  proceedingId: string | null,
+  input: {
+    title: string;
+    documentType: string;
+    documentDate?: string | null;
+    description?: string | null;
+    tags: string[];
+    originalLocation?: string | null;
+    originalPresent: string;
+    sensitivity: string;
+  },
+  orderedPages: StoredScannerPageRecord[]
+): string {
+  const canonical = JSON.stringify({
+    ...computeFinalizeMetadataPayload(matterId, proceedingId, input),
+    pages: orderedPages.map((p) => ({
+      id: p.id,
+      pageNumber: p.pageNumber,
+      orderIndex: p.orderIndex,
+      rotation: p.rotation,
+      sha256: p.sha256,
+    })),
   });
+  return crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
+
+function computePageSnapshotHash(orderedPages: StoredScannerPageRecord[]): string {
+  const canonical = JSON.stringify(
+    orderedPages.map((p) => ({
+      id: p.id,
+      pageNumber: p.pageNumber,
+      orderIndex: p.orderIndex,
+      rotation: p.rotation,
+      sha256: p.sha256,
+    }))
+  );
   return crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
 }
 
 function buildDeterministicUploadKeys(
   jobId: string,
-  clientIdempotencyKey: string
+  clientIdempotencyKey: string,
+  pageSnapshotHash: string
 ): { beginIdemKey: string; finalizeIdemKey: string } {
   const digest = crypto
     .createHash('sha256')
-    .update(`${jobId}:${clientIdempotencyKey}`, 'utf8')
+    .update(`${jobId}:${clientIdempotencyKey}:${pageSnapshotHash}`, 'utf8')
     .digest('hex');
   return {
     beginIdemKey: `scan-b:${digest}`,
@@ -1480,6 +1522,10 @@ export async function captureScanBatch(
         totalPageBytes: job.totalPageBytes + validatedBatch.batchBytes,
         warnings: nextWarnings,
         lastError: null,
+        finalizeAttemptId: null,
+        finalizeIdempotencyKey: null,
+        finalizeRequestHash: null,
+        finalizeStartedAt: null,
         updatedAt: now.toISOString(),
       };
       await writeScannerJobRecord(readyJob, storageOpts);
@@ -1545,6 +1591,22 @@ export async function mutateScanJobPages(
 
     const expiresMs = Date.parse(job.expiresAt);
     if (!Number.isFinite(expiresMs) || expiresMs <= now.getTime()) {
+      if (job.state !== 'EXPIRED' && job.state !== 'FINALIZING') {
+        const expired: StoredScannerJobRecord = {
+          ...job,
+          state: 'EXPIRED',
+          version: job.version + 1,
+          pages: [],
+          totalPageBytes: 0,
+          finalizeAttemptId: null,
+          finalizeIdempotencyKey: null,
+          finalizeRequestHash: null,
+          finalizeStartedAt: null,
+          updatedAt: now.toISOString(),
+        };
+        await writeScannerJobRecord(expired, storageOpts);
+        await deleteScannerJobPayloadFiles(validJobId, storageOpts);
+      }
       throw new ConcurrencyConflictError('انتهت صلاحية جلسة المسح المؤقتة.');
     }
 
@@ -1586,6 +1648,10 @@ export async function mutateScanJobPages(
         ...job,
         pages: normalizePageOrder(reordered),
         version: job.version + 1,
+        finalizeAttemptId: null,
+        finalizeIdempotencyKey: null,
+        finalizeRequestHash: null,
+        finalizeStartedAt: null,
         updatedAt: now.toISOString(),
       };
       await writeScannerJobRecord(next, storageOpts);
@@ -1605,6 +1671,10 @@ export async function mutateScanJobPages(
         ...job,
         pages: ordered,
         version: job.version + 1,
+        finalizeAttemptId: null,
+        finalizeIdempotencyKey: null,
+        finalizeRequestHash: null,
+        finalizeStartedAt: null,
         updatedAt: now.toISOString(),
       };
       await writeScannerJobRecord(next, storageOpts);
@@ -1628,6 +1698,10 @@ export async function mutateScanJobPages(
         pages: remaining,
         totalPageBytes: nextTotalBytes,
         version: job.version + 1,
+        finalizeAttemptId: null,
+        finalizeIdempotencyKey: null,
+        finalizeRequestHash: null,
+        finalizeStartedAt: null,
         updatedAt: now.toISOString(),
       };
       await writeScannerJobRecord(next, storageOpts);
@@ -1775,6 +1849,10 @@ export async function mutateScanJobPages(
         totalPageBytes: nextTotalBytes,
         lastError: null,
         version: job.version + 1,
+        finalizeAttemptId: null,
+        finalizeIdempotencyKey: null,
+        finalizeRequestHash: null,
+        finalizeStartedAt: null,
         updatedAt: now.toISOString(),
       };
       await writeScannerJobRecord(next, storageOpts);
@@ -1886,7 +1964,6 @@ export async function cancelScanJob(
     }
 
     const discardedPageCount = job.pages.length;
-    await deleteScannerJobOwnedFiles(validJobId, storageOpts);
 
     await recordScannerAudit(db, now, {
       userId: actor.id,
@@ -1902,6 +1979,8 @@ export async function cancelScanJob(
         discardedPageCount,
       },
     });
+
+    await deleteScannerJobOwnedFiles(validJobId, storageOpts);
 
     return {
       jobId: validJobId,
@@ -1993,7 +2072,8 @@ export async function finalizeScanJob(
     });
 
     const normalizedTags = Array.from(new Set(parsed.tags.map((t) => t.trim()).filter(Boolean)));
-    const requestHash = computeFinalizeRequestHash(job.matterId, job.proceedingId, {
+    const orderedPages = [...job.pages].sort((a, b) => a.orderIndex - b.orderIndex);
+    const metadataPayload = computeFinalizeMetadataPayload(job.matterId, job.proceedingId, {
       title: parsed.title,
       documentType: parsed.documentType,
       documentDate: parsed.documentDate ?? null,
@@ -2003,14 +2083,60 @@ export async function finalizeScanJob(
       originalPresent: parsed.originalPresent,
       sensitivity: parsed.sensitivity,
     });
+    const requestHash = computeFinalizeRequestHash(
+      job.matterId,
+      job.proceedingId,
+      metadataPayload,
+      orderedPages
+    );
 
-    // Idempotent replay when already finalized
+    // Idempotent replay when already finalized (job.pages is cleared post-finalize, so verify immutable upload metadata)
     if (job.state === 'FINALIZED') {
       if (job.finalizeIdempotencyKey === parsed.idempotencyKey && job.finalizedDocumentId) {
-        if (job.finalizeRequestHash && job.finalizeRequestHash !== requestHash) {
+        const existingDoc = await getDocumentDetail(actor, job.finalizedDocumentId, docOpts);
+        let originalMetadata: ReturnType<typeof computeFinalizeMetadataPayload> | null = null;
+        if (job.finalizeAttemptId) {
+          try {
+            const committedAttempt = await getUploadAttempt(actor, job.finalizeAttemptId, docOpts);
+            originalMetadata = computeFinalizeMetadataPayload(
+              committedAttempt.matterId ?? '',
+              committedAttempt.proceedingId,
+              {
+                title: committedAttempt.title,
+                documentType: committedAttempt.documentType,
+                documentDate: committedAttempt.documentDate,
+                description: committedAttempt.description,
+                tags: committedAttempt.tags,
+                originalLocation: committedAttempt.originalLocation,
+                originalPresent: committedAttempt.originalPresent,
+                sensitivity: committedAttempt.sensitivity,
+              }
+            );
+          } catch (err) {
+            if (!(err instanceof DocumentNotFoundError)) {
+              throw err;
+            }
+          }
+        }
+        if (!originalMetadata) {
+          originalMetadata = computeFinalizeMetadataPayload(
+            existingDoc.matterId ?? '',
+            existingDoc.proceedingId,
+            {
+              title: existingDoc.title,
+              documentType: existingDoc.documentType,
+              documentDate: existingDoc.documentDate,
+              description: existingDoc.description,
+              tags: existingDoc.tags,
+              originalLocation: existingDoc.originalLocation,
+              originalPresent: existingDoc.originalPresent,
+              sensitivity: existingDoc.sensitivity,
+            }
+          );
+        }
+        if (JSON.stringify(originalMetadata) !== JSON.stringify(metadataPayload)) {
           throw new IdempotencyPayloadMismatchError();
         }
-        const existingDoc = await getDocumentDetail(actor, job.finalizedDocumentId, docOpts);
         return {
           job: await mapJobToDTO(db, job, existingDoc),
           document: existingDoc,
@@ -2058,16 +2184,17 @@ export async function finalizeScanJob(
       expectedPageCount: parsed.expectedPageCount,
     });
 
-    const orderedPages = [...job.pages].sort((a, b) => a.orderIndex - b.orderIndex);
     if (orderedPages.length === 0) {
       throw new DocumentValidationError('يجب تضمين صفحة واحدة على الأقل قبل اعتماد المستند.');
     }
 
     await assertLiveMatterAndProceeding(db, job.matterId, job.proceedingId);
 
+    const pageSnapshotHash = computePageSnapshotHash(orderedPages);
     const { beginIdemKey, finalizeIdemKey } = buildDeterministicUploadKeys(
       validJobId,
-      parsed.idempotencyKey
+      parsed.idempotencyKey,
+      pageSnapshotHash
     );
 
     // Check prior T11 upload attempt if a previous run crashed or hit a retryable warning
@@ -2084,6 +2211,15 @@ export async function finalizeScanJob(
       }
 
       if (existingAttempt?.status === 'FINALIZED' && existingAttempt.documentId) {
+        if (
+          job.finalizeIdempotencyKey === parsed.idempotencyKey &&
+          job.finalizeRequestHash !== requestHash
+        ) {
+          throw new IdempotencyPayloadMismatchError();
+        }
+        if (job.finalizeIdempotencyKey !== parsed.idempotencyKey) {
+          throw new ConcurrencyConflictError('تم اعتماد جلسة المسح هذه مسبقاً ولا يمكن إعادة اعتمادها.');
+        }
         const committedDoc = await getDocumentDetail(actor, existingAttempt.documentId, docOpts);
         return await finishFinalizedJobReceipt(
           db,
@@ -2110,7 +2246,7 @@ export async function finalizeScanJob(
           (existingAttempt.status === 'FAILED' && existingAttempt.bytesWritten > 0)) &&
         job.finalizeIdempotencyKey === parsed.idempotencyKey
       ) {
-        if (job.finalizeRequestHash && job.finalizeRequestHash !== requestHash) {
+        if (job.finalizeRequestHash !== requestHash) {
           throw new IdempotencyPayloadMismatchError();
         }
         reusableAttemptId = existingAttempt.id;
@@ -2121,7 +2257,7 @@ export async function finalizeScanJob(
     const finalizingJob: StoredScannerJobRecord = {
       ...job,
       state: 'FINALIZING',
-      finalizeAttemptId: reusableAttemptId ?? job.finalizeAttemptId,
+      finalizeAttemptId: reusableAttemptId,
       finalizeIdempotencyKey: parsed.idempotencyKey,
       finalizeRequestHash: requestHash,
       finalizeStartedAt: now.toISOString(),
