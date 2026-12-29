@@ -263,6 +263,53 @@ function buildCourtModeUrl(params: {
   return `/agenda?${sp.toString()}`;
 }
 
+function buildCourtRollHref(params: {
+  view: AgendaViewMode;
+  anchorDate: string;
+  selectedMonthDate: string;
+  courtId: string;
+  itemType: 'ALL' | AgendaItemType;
+  includeCompleted: boolean;
+  agenda: AgendaDTO | null;
+}): string {
+  const sp = new URLSearchParams();
+  const isTodayDayView =
+    (params.view === 'day' || params.view === 'today') &&
+    params.agenda !== null &&
+    params.anchorDate === params.agenda.cairoToday;
+
+  if (isTodayDayView) {
+    sp.set('preset', 'TODAY');
+  } else if (params.agenda) {
+    sp.set('preset', 'CUSTOM');
+    sp.set('dateFrom', params.agenda.rangeStart);
+    sp.set('dateTo', params.agenda.rangeEnd);
+  } else if (
+    (params.view === 'day' || params.view === 'today') &&
+    validateStrictCalendarDate(params.anchorDate)
+  ) {
+    sp.set('preset', 'CUSTOM');
+    sp.set('dateFrom', params.anchorDate);
+    sp.set('dateTo', params.anchorDate);
+  } else {
+    sp.set('preset', 'TODAY');
+  }
+
+  if (params.courtId) {
+    sp.set('courtId', params.courtId);
+  }
+  const returnTo = buildAgendaUrl({
+    view: params.view,
+    anchorDate: params.anchorDate,
+    selectedMonthDate: params.selectedMonthDate,
+    courtId: params.courtId,
+    itemType: params.itemType,
+    includeCompleted: params.includeCompleted,
+  });
+  sp.set('returnTo', returnTo);
+  return `/agenda/court-roll?${sp.toString()}`;
+}
+
 type RenderableAgendaItem =
   | { kind: 'HEARING'; sortTime: string | null; data: AgendaHearingItemDTO }
   | { kind: 'DEADLINE'; sortTime: string | null; data: AgendaDeadlineItemDTO }
@@ -1434,6 +1481,22 @@ export function AgendaView({
                 <IconCourt className="w-4 h-4 text-[#15594B] shrink-0" />
                 <span className="break-words">وضع المحكمة</span>
               </button>
+              <Link
+                href={buildCourtRollHref({
+                  view,
+                  anchorDate,
+                  selectedMonthDate,
+                  courtId,
+                  itemType,
+                  includeCompleted,
+                  agenda,
+                })}
+                data-testid="agenda-court-roll-button"
+                className="px-3 py-2 bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold rounded-[10px] border border-[#D7E0D9] min-h-[44px] max-w-full inline-flex flex-wrap items-center justify-center gap-1.5 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
+              >
+                <IconPrint className="w-4 h-4 text-[#15594B] shrink-0" />
+                <span className="break-words">طباعة رول الجلسات</span>
+              </Link>
               <button
                 type="button"
                 data-testid="agenda-refresh-button"

@@ -35,8 +35,17 @@ async function loadChromium(): Promise<PlaywrightChromium> {
   throw new ExportRenderError('محرك الطباعة Playwright Chromium غير متاح على الخادم.');
 }
 
+export interface RenderPdfMargin {
+  top?: string;
+  right?: string;
+  bottom?: string;
+  left?: string;
+}
+
 export interface RenderPdfOptions {
   footerTitle?: string;
+  displayHeaderFooter?: boolean;
+  margin?: RenderPdfMargin;
 }
 
 const PDF_RENDER_TIMEOUT_MS = 30_000;
@@ -121,31 +130,35 @@ export async function renderHtmlToPdfBuffer(
       'fonts.ready'
     );
 
-    const footerLabel = escapeHtml(options?.footerTitle ?? 'مستند مكتب المحاماة');
-    const footerFontCss = getEmbeddedArabicFontFaceCss();
+    const displayHeaderFooter = options?.displayHeaderFooter ?? true;
+    const margin = {
+      top: options?.margin?.top ?? '15mm',
+      right: options?.margin?.right ?? '12mm',
+      bottom: options?.margin?.bottom ?? '18mm',
+      left: options?.margin?.left ?? '12mm',
+    };
 
-    const pdfBytes = await withRenderTimeout(
-      page.pdf({
-        format: 'A4',
-        printBackground: true,
-        preferCSSPageSize: true,
-        displayHeaderFooter: true,
-        headerTemplate: '<span></span>',
-        footerTemplate:
-          `<style>${footerFontCss} * { font-family: 'LawOfficeArabic', Tahoma, Arial, sans-serif; }</style>` +
-          `<div style="width:100%;font-size:8px;color:#64748b;padding:0 12mm;display:flex;justify-content:space-between;direction:rtl;">` +
-          `<span>${footerLabel}</span>` +
-          `<span>صفحة <span class="pageNumber"></span> من <span class="totalPages"></span></span>` +
-          `</div>`,
-        margin: {
-          top: '15mm',
-          right: '12mm',
-          bottom: '18mm',
-          left: '12mm',
-        },
-      }),
-      'page.pdf'
-    );
+    const pdfOptions: Record<string, unknown> = {
+      format: 'A4',
+      printBackground: true,
+      preferCSSPageSize: true,
+      displayHeaderFooter,
+      margin,
+    };
+
+    if (displayHeaderFooter) {
+      const footerLabel = escapeHtml(options?.footerTitle ?? 'مستند مكتب المحاماة');
+      const footerFontCss = getEmbeddedArabicFontFaceCss();
+      pdfOptions.headerTemplate = '<span></span>';
+      pdfOptions.footerTemplate =
+        `<style>${footerFontCss} * { font-family: 'LawOfficeArabic', Tahoma, Arial, sans-serif; }</style>` +
+        `<div style="width:100%;font-size:8px;color:#64748b;padding:0 12mm;display:flex;justify-content:space-between;direction:rtl;">` +
+        `<span>${footerLabel}</span>` +
+        `<span>صفحة <span class="pageNumber"></span> من <span class="totalPages"></span></span>` +
+        `</div>`;
+    }
+
+    const pdfBytes = await withRenderTimeout(page.pdf(pdfOptions), 'page.pdf');
 
     const buf = Buffer.isBuffer(pdfBytes) ? pdfBytes : Buffer.from(pdfBytes);
     if (buf.length < 4 || buf.subarray(0, 4).toString('ascii') !== '%PDF') {
