@@ -729,7 +729,7 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
     );
     expect(badHeaderRes.status).toBe(403);
 
-    // Wrong clientDataJSON origin
+    // Wrong clientDataJSON origin (rejected 403 by server-side assertion check)
     const o1 = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
     const d1 = (await o1.json()) as { challenge: string };
     const r1 = await postAuth(
@@ -737,7 +737,7 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
       { response: authnr.buildAuthenticationResponse({ challenge: d1.challenge, origin: 'https://evil.example.com' }) },
       { cookie: mergeCookies('', o1) }
     );
-    expect([400, 401]).toContain(r1.status);
+    expect(r1.status).toBe(403);
 
     // Wrong rpIdHash
     const o2 = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');

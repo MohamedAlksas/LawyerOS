@@ -287,8 +287,57 @@ function parseBoundedJsonObject(bodyBytes: Buffer | null): Record<string, unknow
   }
 }
 
+function formatSetCookieHeader(
+  name: string,
+  value: string,
+  options: {
+    path?: string;
+    maxAge?: number;
+    expires?: Date;
+    httpOnly?: boolean;
+    sameSite?: 'lax' | 'strict' | 'none';
+    secure?: boolean;
+  }
+): string {
+  const parts = [`${name}=${encodeURIComponent(value)}`];
+  if (options.path) {
+    parts.push(`Path=${options.path}`);
+  }
+  if (options.maxAge !== undefined) {
+    parts.push(`Max-Age=${Math.floor(options.maxAge)}`);
+  }
+  if (options.expires) {
+    parts.push(`Expires=${options.expires.toUTCString()}`);
+  }
+  if (options.httpOnly) {
+    parts.push('HttpOnly');
+  }
+  if (options.sameSite) {
+    const label =
+      options.sameSite === 'lax'
+        ? 'Lax'
+        : options.sameSite === 'strict'
+          ? 'Strict'
+          : 'None';
+    parts.push(`SameSite=${label}`);
+  }
+  if (options.secure) {
+    parts.push('Secure');
+  }
+  return parts.join('; ');
+}
+
+function appendSetCookie(
+  target: NextResponse,
+  name: string,
+  value: string,
+  options: Parameters<typeof formatSetCookieHeader>[2]
+): void {
+  target.headers.append('set-cookie', formatSetCookieHeader(name, value, options));
+}
+
 function clearAuthCookie(res: NextResponse, name: string): void {
-  res.cookies.set(name, '', {
+  appendSetCookie(res, name, '', {
     path: '/',
     maxAge: 0,
     httpOnly: true,
@@ -883,7 +932,7 @@ export async function POST(request: NextRequest) {
         1,
         Math.min(12 * 3600, Math.floor((fresh.expiresAt.getTime() - Date.now()) / 1000))
       );
-      res.cookies.set(activeSessionName, signedValue, {
+      appendSetCookie(res, activeSessionName, signedValue, {
         path: '/',
         httpOnly: true,
         sameSite: 'lax',
@@ -2166,7 +2215,8 @@ export async function POST(request: NextRequest) {
           );
           appendSetCookies(res, response);
           if (issuedGrant) {
-            res.cookies.set(
+            appendSetCookie(
+              res,
               issuedGrant.cookieName,
               issuedGrant.rawToken,
               getRememberedBrowserCookieAttributes(issuedGrant.expiresAt)
@@ -2328,7 +2378,8 @@ export async function POST(request: NextRequest) {
             { status: 200 }
           );
           appendSetCookies(res, response);
-          res.cookies.set(
+          appendSetCookie(
+            res,
             issuedGrant.cookieName,
             issuedGrant.rawToken,
             getRememberedBrowserCookieAttributes(issuedGrant.expiresAt)

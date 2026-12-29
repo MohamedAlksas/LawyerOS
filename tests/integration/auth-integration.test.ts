@@ -140,6 +140,30 @@ async function applyAllTestMigrations(pool: Pool): Promise<void> {
     if (credSql) {
       await client.query(credSql);
     }
+
+    const additiveMigrationFiles = [
+      'prisma/migrations/20261227000000_add_passkey/migration.sql',
+      'prisma/migrations/20261229000000_add_remembered_browser/migration.sql',
+    ];
+    for (const relPath of additiveMigrationFiles) {
+      const fullPath = path.resolve(process.cwd(), relPath);
+      if (!fs.existsSync(fullPath)) continue;
+      const sql = fs.readFileSync(fullPath, 'utf-8');
+      const migStatements = sql
+        .split(';')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      for (const statement of migStatements) {
+        await client.query(statement).catch((err) => {
+          if (
+            !err.message.includes('already exists') &&
+            !err.message.includes('duplicate')
+          ) {
+            throw err;
+          }
+        });
+      }
+    }
   } finally {
     client.release();
   }
@@ -1380,23 +1404,49 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     const prisma = getPrismaClient();
 
     // Verify a session idle for 35 minutes remains active under the 60-minute policy
+    // Ensure account credentials predate the synthetic mid-idle session creation time
+    const priorAccount = await prisma.account.findFirst({
+      where: { userId: provisionedOwner.userId, providerId: 'credential' },
+      orderBy: { id: 'asc' },
+      select: { id: true, updatedAt: true },
+    });
+    const priorOwner = await prisma.user.findUnique({
+      where: { id: provisionedOwner.userId },
+      select: { credentialVersion: true },
+    });
+    if (priorAccount) {
+      await prisma.account.update({
+        where: { id: priorAccount.id },
+        data: { updatedAt: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+      });
+    }
     const midIdleToken = `mid-idle-token-${Date.now()}`;
     const midIdleSession = await prisma.session.create({
       data: {
         id: `sess-mid-idle-${Date.now()}`,
         userId: provisionedOwner.userId,
         token: midIdleToken,
+        credentialVersion: priorOwner?.credentialVersion ?? 1,
         createdAt: new Date(Date.now() - 45 * 60 * 1000),
         updatedAt: new Date(Date.now() - 35 * 60 * 1000), // Active within 60-minute limit
         expiresAt: new Date(Date.now() + 10 * 3600 * 1000),
       },
     });
-    const midActor = await requireActor({
-      headers: makeSessionHeaders(midIdleToken),
-      touchSession: false,
-    });
-    expect(midActor.id).toBe(provisionedOwner.userId);
-    await prisma.session.delete({ where: { id: midIdleSession.id } });
+    try {
+      const midActor = await requireActor({
+        headers: makeSessionHeaders(midIdleToken),
+        touchSession: false,
+      });
+      expect(midActor.id).toBe(provisionedOwner.userId);
+    } finally {
+      await prisma.session.deleteMany({ where: { id: midIdleSession.id } });
+      if (priorAccount) {
+        await prisma.account.update({
+          where: { id: priorAccount.id },
+          data: { updatedAt: priorAccount.updatedAt },
+        });
+      }
+    }
 
     // Create an inactive session with updatedAt older than 60 minutes
     const inactiveToken = `inactive-token-${Date.now()}`;
