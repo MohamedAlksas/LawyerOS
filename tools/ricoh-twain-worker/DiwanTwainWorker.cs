@@ -14,6 +14,8 @@ namespace DiwanTwainWorker
     {
         const string DeviceMutexName = @"Local\DiwanRicohTwainDeviceLock";
         const int MaxAdfSheets = 35;
+        const int MaxProbeTimeoutSec = 60;
+        const int MaxCaptureTimeoutSec = 420;
         const long DefaultMaxTotalBytes = 25600000L;
         const long MinMaxTotalBytes = 1048576L;
         const long MaxAllowedTotalBytes = 26214400L;
@@ -1231,9 +1233,10 @@ namespace DiwanTwainWorker
             {
                 timeoutSec = (mode == "probe") ? 15 : 90;
             }
-            if (timeoutSec < 5 || timeoutSec > 180)
+            int maxTimeoutSec = (mode == "probe") ? MaxProbeTimeoutSec : MaxCaptureTimeoutSec;
+            if (timeoutSec < 5 || timeoutSec > maxTimeoutSec)
             {
-                EmitErrorJson(mode, "INVALID_ARGS", "--timeout-sec must be between 5 and 180.");
+                EmitErrorJson(mode, "INVALID_ARGS", "--timeout-sec must be between 5 and " + maxTimeoutSec.ToString(CultureInfo.InvariantCulture) + ".");
                 return 64;
             }
 

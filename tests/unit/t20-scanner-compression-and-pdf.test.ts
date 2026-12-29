@@ -822,5 +822,138 @@ describe('T20 Unit: CCITT G4, PDF 1.4 compression optimization, PNG/JPEG budgets
       expect(flagIdx).toBeGreaterThanOrEqual(0);
       expect(seenArgs[0]![flagIdx + 1]).toBe('8388608');
     });
+
+    it('scales default --timeout-sec for large ADF batches while honoring and clamping explicit captureTimeoutSec', async () => {
+      const exePath = path.join(tmpDir, 'mock-worker-timeout.exe');
+      fs.writeFileSync(exePath, Buffer.from('MZ-STUB', 'ascii'));
+      const png = renderSyntheticSheetPng({
+        pageNumber: 1,
+        totalPages: 1,
+        colorMode: 'GRAYSCALE',
+        source: 'FLATBED',
+        dpi: 300,
+        paperSize: 'A4',
+      });
+      const seenTimeouts: string[] = [];
+
+      const spawner: TwainWorkerSpawner = (_cmd: string, args: string[]): TwainWorkerProcessHandle => {
+        const timeoutIdx = args.indexOf('--timeout-sec');
+        seenTimeouts.push(timeoutIdx >= 0 ? args[timeoutIdx + 1]! : '');
+        const outDirIdx = args.indexOf('--out-dir');
+        const outDir = outDirIdx >= 0 ? args[outDirIdx + 1]! : tmpDir;
+        const maxPagesIdx = args.indexOf('--max-pages');
+        const maxPages = maxPagesIdx >= 0 ? Number.parseInt(args[maxPagesIdx + 1]!, 10) : 1;
+        const emitter = new EventEmitter();
+        const stdout = new EventEmitter();
+        const stderr = new EventEmitter();
+        setImmediate(() => {
+          const pages = Array.from({ length: maxPages }, (_, idx) => {
+            const pagePath = path.join(outDir, `page-${String(idx + 1).padStart(3, '0')}.png`);
+            fs.writeFileSync(pagePath, png);
+            return {
+              pageIndex: idx + 1,
+              path: pagePath,
+              mimeType: 'image/png',
+              width: 248,
+              height: 350,
+              bytes: png.byteLength,
+              sha256: sha256Hex(png),
+            };
+          });
+          stdout.emit(
+            'data',
+            JSON.stringify({
+              ok: true,
+              mode: 'capture',
+              capturedPages: pages.length,
+              pages,
+            }) + '\n'
+          );
+          emitter.emit('close', 0, null);
+        });
+        return {
+          pid: 51235,
+          stdout,
+          stderr,
+          once: (ev, listener) => emitter.once(ev, listener),
+          kill: () => true,
+        };
+      };
+
+      const defaultAdapter = new WindowsTwainRicohAdapter({
+        workerPath: exePath,
+        platform: 'win32',
+        spawner,
+        tempBaseDir: tmpDir,
+      });
+      await defaultAdapter.capture({
+        source: 'ADF',
+        colorMode: 'GRAYSCALE',
+        dpi: 300,
+        paperSize: 'A4',
+        pageCount: 20,
+      });
+      await defaultAdapter.capture({
+        source: 'FLATBED',
+        colorMode: 'GRAYSCALE',
+        dpi: 300,
+        paperSize: 'A4',
+        pageCount: 1,
+      });
+      await defaultAdapter.capture({
+        source: 'ADF',
+        colorMode: 'GRAYSCALE',
+        dpi: 300,
+        paperSize: 'A4',
+        pageCount: 10,
+      });
+
+      const explicitAdapter = new WindowsTwainRicohAdapter({
+        workerPath: exePath,
+        platform: 'win32',
+        captureTimeoutSec: 240,
+        spawner,
+        tempBaseDir: tmpDir,
+      });
+      await explicitAdapter.capture({
+        source: 'ADF',
+        colorMode: 'GRAYSCALE',
+        dpi: 300,
+        paperSize: 'A4',
+        pageCount: 20,
+      });
+
+      const highClampAdapter = new WindowsTwainRicohAdapter({
+        workerPath: exePath,
+        platform: 'win32',
+        captureTimeoutSec: 999,
+        spawner,
+        tempBaseDir: tmpDir,
+      });
+      await highClampAdapter.capture({
+        source: 'ADF',
+        colorMode: 'GRAYSCALE',
+        dpi: 300,
+        paperSize: 'A4',
+        pageCount: 20,
+      });
+
+      const zeroClampAdapter = new WindowsTwainRicohAdapter({
+        workerPath: exePath,
+        platform: 'win32',
+        captureTimeoutSec: 0,
+        spawner,
+        tempBaseDir: tmpDir,
+      });
+      await zeroClampAdapter.capture({
+        source: 'ADF',
+        colorMode: 'GRAYSCALE',
+        dpi: 300,
+        paperSize: 'A4',
+        pageCount: 20,
+      });
+
+      expect(seenTimeouts).toEqual(['300', '90', '90', '240', '90', '90']);
+    });
   });
 });

@@ -29,6 +29,10 @@ const MAX_PAGE_DIMENSION = 16_384;
 const DEFAULT_MATCH_FILTER = 'SP 3500SF';
 const DEFAULT_CAPTURE_TIMEOUT_SEC = 90;
 const DEFAULT_PROBE_TIMEOUT_SEC = 15;
+const MAX_PROBE_TIMEOUT_SEC = 60;
+const MAX_CAPTURE_TIMEOUT_SEC = 420;
+const LARGE_ADF_MIN_PAGES = 11;
+const LARGE_ADF_PER_PAGE_TIMEOUT_SEC = 15;
 const DEFAULT_WATCHDOG_EXTRA_MS = 5_000;
 const MATCH_FILTER_RE = /^[\x20-\x7e]{1,64}$/;
 const WORKER_SHA256_RE = /^[0-9a-f]{64}$/i;
@@ -144,9 +148,9 @@ interface WorkerRunResult {
   overflowed: boolean;
 }
 
-function clampTimeoutSec(value: number | undefined, fallback: number): number {
+function clampTimeoutSec(value: number | undefined, fallback: number, maxSec: number): number {
   const candidate = value ?? fallback;
-  if (!Number.isInteger(candidate) || candidate < 5 || candidate > 180) {
+  if (!Number.isInteger(candidate) || candidate < 5 || candidate > maxSec) {
     return fallback;
   }
   return candidate;
@@ -454,6 +458,7 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
   private readonly workerLockKey: string;
   private readonly matchFilter: string;
   private readonly captureTimeoutSec: number;
+  private readonly hasExplicitCaptureTimeout: boolean;
   private readonly probeTimeoutSec: number;
   private readonly watchdogTimeoutMsOverride?: number;
   private readonly tempBaseDir: string;
@@ -483,11 +488,17 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
       );
     }
     this.matchFilter = trimmedMatchFilter;
+    this.hasExplicitCaptureTimeout = options.captureTimeoutSec !== undefined;
     this.captureTimeoutSec = clampTimeoutSec(
       options.captureTimeoutSec,
-      DEFAULT_CAPTURE_TIMEOUT_SEC
+      DEFAULT_CAPTURE_TIMEOUT_SEC,
+      MAX_CAPTURE_TIMEOUT_SEC
     );
-    this.probeTimeoutSec = clampTimeoutSec(options.probeTimeoutSec, DEFAULT_PROBE_TIMEOUT_SEC);
+    this.probeTimeoutSec = clampTimeoutSec(
+      options.probeTimeoutSec,
+      DEFAULT_PROBE_TIMEOUT_SEC,
+      MAX_PROBE_TIMEOUT_SEC
+    );
     this.watchdogTimeoutMsOverride = options.watchdogTimeoutMs;
     this.tempBaseDir = options.tempBaseDir ?? os.tmpdir();
     this.spawner = options.spawner ?? ((cmd, args, opts) => spawn(cmd, args, opts));
@@ -775,6 +786,15 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
         }
       }
       const realTempDir = fs.realpathSync(tempDir);
+      const captureTimeoutSec =
+        !this.hasExplicitCaptureTimeout &&
+        request.source === 'ADF' &&
+        request.pageCount >= LARGE_ADF_MIN_PAGES
+          ? Math.min(
+              MAX_CAPTURE_TIMEOUT_SEC,
+              Math.max(135, request.pageCount * LARGE_ADF_PER_PAGE_TIMEOUT_SEC)
+            )
+          : this.captureTimeoutSec;
 
       const args = [
         '--mode',
@@ -794,14 +814,14 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
         '--max-total-bytes',
         String(maxTotalBytes),
         '--timeout-sec',
-        String(this.captureTimeoutSec),
+        String(captureTimeoutSec),
         '--show-ui',
         'false',
         '--out-dir',
         tempDir,
       ];
 
-      const runResult = await this.runWorker(args, this.captureTimeoutSec, request.signal);
+      const runResult = await this.runWorker(args, captureTimeoutSec, request.signal);
 
       if (runResult.aborted) {
         throw new ScannerAdapterError('CANCELLED', 'تم إلغاء عملية المسح الضوئي.', false, 0);

@@ -16,6 +16,27 @@ export const REMOTE_PAIRING_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 export const REMOTE_PAIRING_RATE_LIMIT_MAX = 5;
 export const REMOTE_BATCH_LEASE_TTL_MS = 90_000;
 export const REMOTE_BATCH_MAX_TOTAL_MS = 180_000;
+export const REMOTE_BATCH_LARGE_ADF_MIN_PAGES = 11;
+export const REMOTE_BATCH_LARGE_ADF_PER_PAGE_MS = 18_000;
+export const REMOTE_BATCH_LARGE_ADF_MAX_TOTAL_MS = 480_000;
+
+export function computeRemoteBatchMaxTotalMs(
+  source: ScannerSource,
+  maxPages: number
+): number {
+  if (
+    source !== 'ADF' ||
+    !Number.isInteger(maxPages) ||
+    maxPages < REMOTE_BATCH_LARGE_ADF_MIN_PAGES
+  ) {
+    return REMOTE_BATCH_MAX_TOTAL_MS;
+  }
+  const scaled = maxPages * REMOTE_BATCH_LARGE_ADF_PER_PAGE_MS;
+  return Math.min(
+    REMOTE_BATCH_LARGE_ADF_MAX_TOTAL_MS,
+    Math.max(REMOTE_BATCH_MAX_TOTAL_MS, scaled)
+  );
+}
 export const REMOTE_POLL_INTERVAL_IDLE_MS = 5_000;
 export const REMOTE_POLL_INTERVAL_ACTIVE_MS = 1_500;
 export const REMOTE_POLL_BACKOFF_MAX_MS = 30_000;

@@ -32,6 +32,9 @@ namespace DiwanScannerHelper
         const int MaxPageBytes = 26214400; // 25 MiB
         const int MaxStdoutBytes = 1024 * 1024;
         const int DefaultWorkerTimeoutSec = 90;
+        const int MaxCaptureTimeoutSec = 420;
+        const int LargeAdfMinPages = 11;
+        const int LargeAdfPerPageTimeoutSec = 15;
         static readonly byte[] DpapiEntropy = Encoding.UTF8.GetBytes("diwan:scanner:helper-dpapi:v1");
         static readonly Regex Hex64Re = new Regex("^[0-9a-fA-F]{64}$", RegexOptions.Compiled);
         static readonly Regex DriveAbsExeRe = new Regex(@"^[A-Za-z]:\\.*\.exe$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -1213,6 +1216,14 @@ namespace DiwanScannerHelper
             return pages;
         }
 
+        internal static int ComputeCaptureTimeoutSec(string source, int maxPages, int explicitTimeoutSec)
+        {
+            if (explicitTimeoutSec > 0) return explicitTimeoutSec;
+            if (source != "ADF" || maxPages <= 1) return DefaultWorkerTimeoutSec;
+            if (maxPages < LargeAdfMinPages) return 135;
+            return Math.Min(MaxCaptureTimeoutSec, Math.Max(135, maxPages * LargeAdfPerPageTimeoutSec));
+        }
+
         static List<CapturedPage> CaptureWithWorker(HelperConfig cfg, ClaimedJob job, Func<bool> renewLease, out string workerTempDir, out string faultCode, out string messageAr)
         {
             workerTempDir = null;
@@ -1239,8 +1250,7 @@ namespace DiwanScannerHelper
             ApplyOwnerOnlyAcl(tempDir, true);
 
             string workerSource = job.Source == "ADF" ? "adf" : "flatbed";
-            int timeoutSec = cfg.CaptureTimeoutSec > 0 ? cfg.CaptureTimeoutSec
-                : (job.Source == "ADF" && job.MaxPages > 1 ? 135 : DefaultWorkerTimeoutSec);
+            int timeoutSec = ComputeCaptureTimeoutSec(job.Source, job.MaxPages, cfg.CaptureTimeoutSec);
             string workerColor = job.ColorMode == "COLOR" ? "color" : (job.ColorMode == "MONOCHROME" ? "bw" : "gray");
             long workerBudget = job.RemainingByteBudget.HasValue
                 ? Math.Min(job.RemainingByteBudget.Value, 25600000L)
@@ -1995,7 +2005,7 @@ namespace DiwanScannerHelper
                 }
                 else if (a == "--timeout-sec")
                 {
-                    if (!int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out cfg.CaptureTimeoutSec) || cfg.CaptureTimeoutSec < 5 || cfg.CaptureTimeoutSec > 180)
+                    if (!int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out cfg.CaptureTimeoutSec) || cfg.CaptureTimeoutSec < 5 || cfg.CaptureTimeoutSec > MaxCaptureTimeoutSec)
                     {
                         EmitEvent("{\"event\":\"ERROR\",\"errorCode\":\"INVALID_ARGS\"}");
                         return 64;

@@ -64,9 +64,17 @@ Rebuild the helper before testing this revision. The consent window closes when 
 Capture requires a matching server acknowledgement for the job and batch in `CAPTURING`
 with a live lease. The helper sends `PROGRESS` about every 20 seconds during a long
 capture. It reports zero pages until the worker returns. A rejected renewal stops that
-worker. The server still limits a lease to 90 seconds and a batch to 180 seconds
-from claim, including consent and transfer. The worker timeout defaults to 135 seconds
-for multiple ADF sheets and 90 seconds otherwise. An explicit `--timeout-sec` is honored.
+worker. The active-lease TTL remains 90 seconds (with `PROGRESS` renewals every
+20 seconds) and the probe timeout remains 45 seconds. Batch duration caps and
+default worker timeouts scale boundedly by batch size: flatbed and up to
+10-sheet ADF batches keep the 180-second server batch cap from claim (90 s
+worker default for flatbed or 1-sheet ADF, 135 s for 2–10-sheet ADF), while
+`> 10`-sheet ADF batches scale linearly up to a 480-second server cap
+(`maxPages * 18 s`) and a 420-second worker cap (`maxPages * 15 s`, e.g.,
+300 s for 20 sheets and 420 s for 35 sheets). `DiwanTwainWorker.cs` accepts
+`--timeout-sec` in `5..60` for `probe` (default `15`) and `5..420` for
+`capture` (default `90`). An explicit `--timeout-sec` is honored within those
+bounds.
 
 Only a matching `READY_FOR_REVIEW` reply produces `JOB_COMPLETED`. On
 `PROGRESS_UNCONFIRMED`, check the job in Diwan before feeding paper again.

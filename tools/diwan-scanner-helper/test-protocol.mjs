@@ -824,3 +824,32 @@ namespace DiwanScannerHelper {
   assert.ok(keepAlive401.events.some((e) => e.event === 'UNAUTHORIZED_STOP'));
   await assert.rejects(() => fs.access(keepAlive401.ctx.doneFlag), 'worker must be killed on keepAlive 401 before completing 25s sleep');
 });
+
+test('CLI --timeout-sec bounds accept 300 and reject 421 with exit 64 INVALID_ARGS', { timeout: 30_000 }, async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'diwan-timeout-bounds-'));
+  const state = path.join(dir, 'state');
+  t.after(async () => {
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  async function runStatus(timeoutSec) {
+    const child = spawn(
+      exe,
+      ['--mode', 'status', '--state-dir', state, '--timeout-sec', String(timeoutSec)],
+      { windowsHide: true, timeout: 15_000, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    let output = '';
+    child.stdout.on('data', (chunk) => { output += chunk; });
+    const [code] = await once(child, 'close');
+    const events = output.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+    return { code, events };
+  }
+
+  const ok300 = await runStatus(300);
+  assert.notEqual(ok300.code, 64, '--timeout-sec 300 must not exit 64');
+  assert.equal(ok300.events.some((e) => e.errorCode === 'INVALID_ARGS'), false, '--timeout-sec 300 must not emit INVALID_ARGS');
+
+  const bad421 = await runStatus(421);
+  assert.equal(bad421.code, 64, '--timeout-sec 421 must exit 64');
+  assert.ok(bad421.events.some((e) => e.event === 'ERROR' && e.errorCode === 'INVALID_ARGS'), '--timeout-sec 421 must emit ERROR INVALID_ARGS');
+});

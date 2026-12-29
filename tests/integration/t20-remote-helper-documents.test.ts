@@ -947,7 +947,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     }, opts);
     await captureScanBatch(owner, job.jobId, {
       expectedJobVersion: job.version, expectedMatterId: matterAId,
-      expectedProceedingId: null, pageCount: 20,
+      expectedProceedingId: null, pageCount: 10,
     }, opts);
     const start = Date.now();
     const at = (seconds: number) => ({ ...opts, now: new Date(start + 1000 * seconds) });
@@ -956,7 +956,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
       scannerOnline: true, driverAvailable: true,
     }, at(0)))!;
     const progress = (event: string, seconds: number) => reportRemoteBatchProgress(device, job.jobId, {
-      batchId: batch.batchId, leaseId: batch.leaseId, event, capturedCount: 0, expectedCount: 20,
+      batchId: batch.batchId, leaseId: batch.leaseId, event, capturedCount: 0, expectedCount: 10,
     }, at(seconds));
     await progress('CONSENT_GRANTED', 1);
     for (const seconds of [21, 41, 61, 81, 101, 121, 141, 161]) {
@@ -969,6 +969,63 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     expect(pending?.pages).toHaveLength(0);
     await expect(progress('PROGRESS', 180)).rejects.toMatchObject({ code: 'LEASE_EXPIRED' });
     expect((await readScannerJobRecord(job.jobId, { storageRoot }))?.state).toBe('INTERRUPTED');
+  });
+
+  it('scales active ADF capture hard cap to 360s for 20 pages while still enforcing the 90s active-lease TTL', async () => {
+    await resetRateLimitFiles();
+    const paired = await pairRemoteDeviceViaRoutes(owner, ownerCookie, '203.0.113.85');
+    const opts = { storageRoot, origin: trustedOrigin };
+    const device = { deviceId: paired.deviceId } as Parameters<typeof claimRemoteScanBatch>[0];
+
+    const job = await createScanJob(owner, {
+      pairingId: paired.deviceId, matterId: matterAId, proceedingId: null,
+      source: 'ADF', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', duplex: false,
+    }, opts);
+    await captureScanBatch(owner, job.jobId, {
+      expectedJobVersion: job.version, expectedMatterId: matterAId,
+      expectedProceedingId: null, pageCount: 20,
+    }, opts);
+    const start = Date.now();
+    const at = (seconds: number) => ({ ...opts, now: new Date(start + 1000 * seconds) });
+    const batch = (await claimRemoteScanBatch(device, {
+      helperVersion: '1.1.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION,
+      scannerOnline: true, driverAvailable: true,
+    }, at(0)))!;
+    const progress = (event: string, seconds: number) => reportRemoteBatchProgress(device, job.jobId, {
+      batchId: batch.batchId, leaseId: batch.leaseId, event, capturedCount: 0, expectedCount: 20,
+    }, at(seconds));
+    await progress('CONSENT_GRANTED', 1);
+    for (const seconds of [21, 41, 61, 81, 101, 121, 141, 161, 181, 201, 221, 241, 261, 281, 301, 321, 341]) {
+      const ack = await progress('PROGRESS', seconds);
+      expect(ack.state).toBe('CAPTURING');
+      expect(ack.leaseExpiresAt).toBe(at(Math.min(seconds + 90, 360)).now.toISOString());
+    }
+    const pending = await readScannerJobRecord(job.jobId, { storageRoot });
+    expect(pending?.remoteBatch?.capturedCount).toBe(0);
+    expect(pending?.pages).toHaveLength(0);
+    await expect(progress('PROGRESS', 360)).rejects.toMatchObject({ code: 'LEASE_EXPIRED' });
+    expect((await readScannerJobRecord(job.jobId, { storageRoot }))?.state).toBe('INTERRUPTED');
+
+    // Separate 20-page batch where renewals stop MUST still expire at the 90s active-lease TTL
+    const idleJob = await createScanJob(owner, {
+      pairingId: paired.deviceId, matterId: matterAId, proceedingId: null,
+      source: 'ADF', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', duplex: false,
+    }, opts);
+    await captureScanBatch(owner, idleJob.jobId, {
+      expectedJobVersion: idleJob.version, expectedMatterId: matterAId,
+      expectedProceedingId: null, pageCount: 20,
+    }, opts);
+    const idleBatch = (await claimRemoteScanBatch(device, {
+      helperVersion: '1.1.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION,
+      scannerOnline: true, driverAvailable: true,
+    }, at(0)))!;
+    const idleProgress = (event: string, seconds: number) => reportRemoteBatchProgress(device, idleJob.jobId, {
+      batchId: idleBatch.batchId, leaseId: idleBatch.leaseId, event, capturedCount: 0, expectedCount: 20,
+    }, at(seconds));
+    const granted = await idleProgress('CONSENT_GRANTED', 1);
+    expect(granted.leaseExpiresAt).toBe(at(91).now.toISOString());
+    await expect(idleProgress('PROGRESS', 91)).rejects.toMatchObject({ code: 'LEASE_EXPIRED' });
+    expect((await readScannerJobRecord(idleJob.jobId, { storageRoot }))?.state).toBe('INTERRUPTED');
   });
 
   it('rejects oversized >25MiB batch with split guidance, handles lease timeout & late upload, RESTORE_MODE=true 503, and restore-epoch invalidation', async () => {

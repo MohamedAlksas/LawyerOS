@@ -37,6 +37,7 @@ import {
   type RemoteHelperProgressEvent,
   type ScannerFaultCode,
 } from '@/modules/scanner';
+import { computeRemoteBatchMaxTotalMs } from '@/modules/scanner/remote-bridge-contract';
 import { detectDocumentMimeFromBytes } from './content-validator';
 import { MAX_DOCUMENT_BYTES, UnauthorizedError } from './document-types';
 import {
@@ -1408,7 +1409,9 @@ function getBatchExpiryReason(
     return null;
   }
   const leaseMs = rb.leaseExpiresAt ? Date.parse(rb.leaseExpiresAt) : NaN;
-  const capMs = Date.parse(rb.claimedAt ?? rb.queuedAt) + REMOTE_BATCH_MAX_TOTAL_MS;
+  const capMs =
+    Date.parse(rb.claimedAt ?? rb.queuedAt) +
+    computeRemoteBatchMaxTotalMs(rb.source, rb.maxPages);
   if (!Number.isFinite(leaseMs) || leaseMs <= nowMs || nowMs > capMs) {
     return {
       code: 'DISCONNECT_DURING_TRANSFER',
@@ -1683,7 +1686,9 @@ export async function reportRemoteBatchProgress(
 
       const nowMs = now.getTime();
       const leaseMs = rb.leaseExpiresAt ? Date.parse(rb.leaseExpiresAt) : NaN;
-      const capMs = Date.parse(rb.claimedAt ?? rb.queuedAt) + REMOTE_BATCH_MAX_TOTAL_MS;
+      const capMs =
+        Date.parse(rb.claimedAt ?? rb.queuedAt) +
+        computeRemoteBatchMaxTotalMs(rb.source, rb.maxPages);
       if (!Number.isFinite(leaseMs) || leaseMs <= nowMs || nowMs > capMs) {
         await cleanupSubmittedBatchFiles(validJobId, rb.submittedPages, storageOpts);
         await writeScannerJobRecord(
@@ -2077,7 +2082,9 @@ export async function uploadRemoteScannedPage(
 
       const nowMs = now.getTime();
       const leaseMs = rb.leaseExpiresAt ? Date.parse(rb.leaseExpiresAt) : NaN;
-      const capMs = Date.parse(rb.claimedAt ?? rb.queuedAt) + REMOTE_BATCH_MAX_TOTAL_MS;
+      const capMs =
+        Date.parse(rb.claimedAt ?? rb.queuedAt) +
+        computeRemoteBatchMaxTotalMs(rb.source, rb.maxPages);
       if (!Number.isFinite(leaseMs) || leaseMs <= nowMs || nowMs > capMs) {
         throw new ScannerRemoteHttpError(409, 'LEASE_EXPIRED', 'انتهت مهلة حجز دفعة المسح.');
       }

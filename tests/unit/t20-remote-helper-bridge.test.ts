@@ -22,6 +22,7 @@ import {
   type TwainWorkerProcessHandle,
   type TwainWorkerSpawner,
 } from '@/modules/scanner';
+import { computeRemoteBatchMaxTotalMs } from '@/modules/scanner/remote-bridge-contract';
 import { withScannerFileLock } from '@/modules/documents/scanner-storage';
 import { buildSyntheticJpeg, buildSyntheticPng, makePngChunk } from '../helpers/synthetic-files';
 
@@ -466,5 +467,24 @@ describe('T20 Unit: Remote Windows helper contract, origin validation, image bud
         pageCount: 1,
       })
     ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', retryable: false });
+  });
+
+  it('scales computeRemoteBatchMaxTotalMs for large ADF batches and clamps invalid/flatbed inputs to 180s', () => {
+    expect(computeRemoteBatchMaxTotalMs('FLATBED', 1)).toBe(180_000);
+    expect(computeRemoteBatchMaxTotalMs('FLATBED', 20)).toBe(180_000);
+
+    for (let pages = 1; pages <= 10; pages++) {
+      expect(computeRemoteBatchMaxTotalMs('ADF', pages)).toBe(180_000);
+    }
+
+    expect(computeRemoteBatchMaxTotalMs('ADF', 11)).toBe(198_000);
+    expect(computeRemoteBatchMaxTotalMs('ADF', 20)).toBe(360_000);
+    expect(computeRemoteBatchMaxTotalMs('ADF', 35)).toBe(480_000);
+    expect(computeRemoteBatchMaxTotalMs('ADF', 50)).toBe(480_000);
+
+    expect(computeRemoteBatchMaxTotalMs('ADF', 11.5)).toBe(180_000);
+    expect(computeRemoteBatchMaxTotalMs('ADF', Number.NaN)).toBe(180_000);
+    expect(computeRemoteBatchMaxTotalMs('ADF', 0)).toBe(180_000);
+    expect(computeRemoteBatchMaxTotalMs('ADF', -5)).toBe(180_000);
   });
 });
