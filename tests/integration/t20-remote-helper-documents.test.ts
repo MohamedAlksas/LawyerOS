@@ -49,6 +49,8 @@ import { POST as postHeartbeatRoute } from '@/app/api/documents/scanner/helper/h
 import { POST as postJobClaimRoute } from '@/app/api/documents/scanner/helper/jobs/claim/route';
 import { POST as postJobProgressRoute } from '@/app/api/documents/scanner/helper/jobs/[jobId]/progress/route';
 import { POST as postJobPagesRoute } from '@/app/api/documents/scanner/helper/jobs/[jobId]/pages/route';
+import { GET as getJobRoute } from '@/app/api/documents/scanner/jobs/[jobId]/route';
+import { POST as postFinalizeRoute } from '@/app/api/documents/scanner/jobs/[jobId]/finalize/route';
 import { GET as getDocumentContentRoute } from '@/app/api/documents/[id]/content/route';
 import {
   cleanupPartyFixtures,
@@ -1613,5 +1615,513 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     );
     createdDocumentIds.push(finalized.document.id);
     expect(finalized.document.currentVersion?.uploadStatus).toBe('READY');
+  });
+
+  it('handles >=120 concurrent HTTP polls across helper state transitions with zero false 404s, enforces 403/404 boundaries, and blocks late ops after cancel', async () => {
+    await resetRateLimitFiles();
+    const paired = await pairRemoteDeviceViaRoutes(owner, ownerCookie, '203.0.113.83');
+    const svcOpts = { storageRoot, origin: trustedOrigin };
+
+    const job = await createScanJob(
+      owner,
+      {
+        pairingId: paired.deviceId,
+        matterId: matterAId,
+        proceedingId: proceedingA1Id,
+        source: 'ADF',
+        colorMode: 'GRAYSCALE',
+        dpi: 300,
+        paperSize: 'A4',
+        duplex: false,
+      },
+      svcOpts
+    );
+    const queued = await captureScanBatch(
+      owner,
+      job.jobId,
+      {
+        expectedJobVersion: job.version,
+        expectedMatterId: matterAId,
+        expectedProceedingId: proceedingA1Id,
+        pageCount: 5,
+      },
+      svcOpts
+    );
+    expect(queued.state).toBe('QUEUED_FOR_HELPER');
+    const initialVersion = queued.version;
+
+    const ownerStatuses: number[] = [];
+    const ownerBusyCodes: string[] = [];
+    const ownerVersions: number[] = [];
+    const ownerPageCounts: number[] = [];
+    const owner2Statuses: number[] = [];
+    const maintStatuses: number[] = [];
+    const allowedStates = new Set([
+      'QUEUED_FOR_HELPER',
+      'AWAITING_LOCAL_CONSENT',
+      'CAPTURING',
+      'READY_FOR_REVIEW',
+    ]);
+
+    const runPollWave = async (ownerCount: number, unauthCount: number): Promise<void> => {
+      const ownerPolls = Array.from({ length: ownerCount }, async () => {
+        const res = await getJobRoute(
+          makeBrowserReq(`/api/documents/scanner/jobs/${job.jobId}`, { cookie: ownerCookie }),
+          { params: Promise.resolve({ jobId: job.jobId }) }
+        );
+        ownerStatuses.push(res.status);
+        if (res.status === 200) {
+          const body = (await res.json()) as {
+            success: true;
+            data: { state: string; version: number; pages: unknown[] };
+          };
+          expect(allowedStates.has(body.data.state)).toBe(true);
+          expect(Number.isInteger(body.data.version)).toBe(true);
+          expect(body.data.version).toBeGreaterThanOrEqual(initialVersion);
+          expect(body.data.pages.length).toBeGreaterThanOrEqual(0);
+          expect(body.data.pages.length).toBeLessThanOrEqual(5);
+          ownerVersions.push(body.data.version);
+          ownerPageCounts.push(body.data.pages.length);
+        } else if (res.status === 503) {
+          const errBody = (await res.json()) as { code?: string };
+          ownerBusyCodes.push(errBody.code ?? '');
+        }
+      });
+
+      const owner2Polls = Array.from({ length: unauthCount }, async () => {
+        const res = await getJobRoute(
+          makeBrowserReq(`/api/documents/scanner/jobs/${job.jobId}`, { cookie: owner2Cookie }),
+          { params: Promise.resolve({ jobId: job.jobId }) }
+        );
+        owner2Statuses.push(res.status);
+      });
+
+      const maintPolls = Array.from({ length: unauthCount }, async () => {
+        const res = await getJobRoute(
+          makeBrowserReq(`/api/documents/scanner/jobs/${job.jobId}`, { cookie: maintainerCookie }),
+          { params: Promise.resolve({ jobId: job.jobId }) }
+        );
+        maintStatuses.push(res.status);
+      });
+
+      await Promise.all([...ownerPolls, ...owner2Polls, ...maintPolls]);
+    };
+
+    // Wave 1: concurrent polls while helper claims batch (QUEUED_FOR_HELPER -> AWAITING_LOCAL_CONSENT)
+    let claimedBatch!: { jobId: string; batchId: string; leaseId: string };
+    await Promise.all([
+      runPollWave(20, 2),
+      (async () => {
+        const claimRes = await postJobClaimRoute(
+          makeHelperReq('/api/documents/scanner/helper/jobs/claim', {
+            token: paired.deviceToken,
+            jsonBody: {
+              helperVersion: '1.1.0',
+              protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION,
+              scannerOnline: true,
+              driverAvailable: true,
+            },
+          })
+        );
+        expect(claimRes.status).toBe(200);
+        claimedBatch = ((await claimRes.json()) as {
+          ok: true;
+          data: { jobId: string; batchId: string; leaseId: string };
+        }).data;
+      })(),
+    ]);
+
+    // Wave 2: concurrent polls while helper grants consent (AWAITING_LOCAL_CONSENT -> CAPTURING)
+    await Promise.all([
+      runPollWave(20, 2),
+      (async () => {
+        const progRes = await postJobProgressRoute(
+          makeHelperReq(`/api/documents/scanner/helper/jobs/${claimedBatch.jobId}/progress`, {
+            token: paired.deviceToken,
+            jsonBody: {
+              batchId: claimedBatch.batchId,
+              leaseId: claimedBatch.leaseId,
+              event: 'CONSENT_GRANTED',
+              capturedCount: 0,
+              expectedCount: 5,
+            },
+          }),
+          { params: Promise.resolve({ jobId: claimedBatch.jobId }) }
+        );
+        expect(progRes.status).toBe(200);
+      })(),
+    ]);
+
+    // Waves 3..7: concurrent polls overlapping 5 distinct grayscale JPEG page uploads
+    for (let seq = 1; seq <= 5; seq++) {
+      const jpegBytes = buildSyntheticJpeg(`POLL-STRESS-${runSuffix}-P${seq}`);
+      await Promise.all([
+        runPollWave(20, 2),
+        (async () => {
+          const upRes = await postJobPagesRoute(
+            makeHelperReq(`/api/documents/scanner/helper/jobs/${claimedBatch.jobId}/pages`, {
+              token: paired.deviceToken,
+              binaryBody: jpegBytes,
+              contentType: 'image/jpeg',
+              extraHeaders: {
+                'x-diwan-lease-id': claimedBatch.leaseId,
+                'x-diwan-batch-id': claimedBatch.batchId,
+                'x-diwan-page-seq': String(seq),
+                'x-diwan-idempotency-key': `poll-stress-${runSuffix}-${seq}`,
+                'x-diwan-page-sha256': sha256Hex(jpegBytes),
+              },
+            }),
+            { params: Promise.resolve({ jobId: claimedBatch.jobId }) }
+          );
+          expect(upRes.status).toBe(200);
+        })(),
+      ]);
+    }
+
+    // Wave 8: concurrent polls while helper reports COMPLETED (-> READY_FOR_REVIEW)
+    await Promise.all([
+      runPollWave(20, 2),
+      (async () => {
+        const doneRes = await postJobProgressRoute(
+          makeHelperReq(`/api/documents/scanner/helper/jobs/${claimedBatch.jobId}/progress`, {
+            token: paired.deviceToken,
+            jsonBody: {
+              batchId: claimedBatch.batchId,
+              leaseId: claimedBatch.leaseId,
+              event: 'COMPLETED',
+              capturedCount: 5,
+              expectedCount: 5,
+            },
+          }),
+          { params: Promise.resolve({ jobId: claimedBatch.jobId }) }
+        );
+        expect(doneRes.status).toBe(200);
+      })(),
+    ]);
+
+    expect(ownerStatuses.length).toBe(160);
+    expect(ownerStatuses.filter((s) => s === 404)).toEqual([]);
+    expect(ownerStatuses.every((s) => s === 200 || s === 503)).toBe(true);
+    expect(ownerBusyCodes.every((code) => code === 'SCANNER_STORAGE_BUSY')).toBe(true);
+    expect(ownerStatuses.filter((s) => s === 200).length).toBeGreaterThanOrEqual(120);
+    expect(owner2Statuses.length).toBe(16);
+    expect(owner2Statuses.every((s) => s === 403)).toBe(true);
+    expect(maintStatuses.length).toBe(16);
+    expect(maintStatuses.every((s) => s === 403)).toBe(true);
+
+    const maxObservedVersion = Math.max(...ownerVersions);
+    const maxObservedPages = Math.max(...ownerPageCounts);
+    expect(maxObservedPages).toBe(5);
+
+    const finalRes = await getJobRoute(
+      makeBrowserReq(`/api/documents/scanner/jobs/${job.jobId}`, { cookie: ownerCookie }),
+      { params: Promise.resolve({ jobId: job.jobId }) }
+    );
+    expect(finalRes.status).toBe(200);
+    const finalBody = (await finalRes.json()) as {
+      success: true;
+      data: { state: string; version: number; pages: unknown[] };
+    };
+    expect(finalBody.data.state).toBe('READY_FOR_REVIEW');
+    expect(finalBody.data.pages).toHaveLength(5);
+    expect(finalBody.data.version).toBeGreaterThanOrEqual(maxObservedVersion);
+
+    // Genuine nonexistent random job UUID MUST return 404
+    const missingId = crypto.randomUUID();
+    const missingRes = await getJobRoute(
+      makeBrowserReq(`/api/documents/scanner/jobs/${missingId}`, { cookie: ownerCookie }),
+      { params: Promise.resolve({ jobId: missingId }) }
+    );
+    expect(missingRes.status).toBe(404);
+
+    // Cancelled active job rejects late page uploads and finalization cleanly
+    const docCountBeforeCancel = await prisma.document.count({ where: { createdById: owner.id } });
+    const attemptCountBeforeCancel = await prisma.uploadAttempt.count({ where: { actorId: owner.id } });
+
+    const cancelJob = await createScanJob(
+      owner,
+      {
+        pairingId: paired.deviceId,
+        matterId: matterAId,
+        proceedingId: proceedingA1Id,
+        source: 'ADF',
+        colorMode: 'GRAYSCALE',
+        dpi: 300,
+        paperSize: 'A4',
+        duplex: false,
+      },
+      svcOpts
+    );
+    await captureScanBatch(
+      owner,
+      cancelJob.jobId,
+      {
+        expectedJobVersion: cancelJob.version,
+        expectedMatterId: matterAId,
+        expectedProceedingId: proceedingA1Id,
+        pageCount: 2,
+      },
+      svcOpts
+    );
+    const cancelClaim = (await claimRemoteScanBatch(
+      { deviceId: paired.deviceId } as Parameters<typeof claimRemoteScanBatch>[0],
+      {
+        helperVersion: '1.1.0',
+        protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION,
+        scannerOnline: true,
+        driverAvailable: true,
+      },
+      svcOpts
+    ))!;
+    expect(
+      (
+        await postJobProgressRoute(
+          makeHelperReq(`/api/documents/scanner/helper/jobs/${cancelClaim.jobId}/progress`, {
+            token: paired.deviceToken,
+            jsonBody: {
+              batchId: cancelClaim.batchId,
+              leaseId: cancelClaim.leaseId,
+              event: 'CONSENT_GRANTED',
+              capturedCount: 0,
+              expectedCount: 2,
+            },
+          }),
+          { params: Promise.resolve({ jobId: cancelClaim.jobId }) }
+        )
+      ).status
+    ).toBe(200);
+
+    const cancelled = await cancelScanJob(
+      owner,
+      cancelJob.jobId,
+      { expectedMatterId: matterAId },
+      svcOpts
+    );
+    expect(cancelled.cancelled).toBe(true);
+
+    const cancelledView = await getJobRoute(
+      makeBrowserReq(`/api/documents/scanner/jobs/${cancelJob.jobId}`, { cookie: ownerCookie }),
+      { params: Promise.resolve({ jobId: cancelJob.jobId }) }
+    );
+    expect(cancelledView.status).toBe(200);
+    const cancelledData = ((await cancelledView.json()) as {
+      success: true;
+      data: { state: string; version: number };
+    }).data;
+    expect(cancelledData.state).toBe('CANCELLED');
+
+    const lateJpeg = buildSyntheticJpeg(`LATE-CANCEL-${runSuffix}`);
+    const lateUpRes = await postJobPagesRoute(
+      makeHelperReq(`/api/documents/scanner/helper/jobs/${cancelClaim.jobId}/pages`, {
+        token: paired.deviceToken,
+        binaryBody: lateJpeg,
+        contentType: 'image/jpeg',
+        extraHeaders: {
+          'x-diwan-lease-id': cancelClaim.leaseId,
+          'x-diwan-batch-id': cancelClaim.batchId,
+          'x-diwan-page-seq': '1',
+          'x-diwan-idempotency-key': `late-cancel-${runSuffix}`,
+          'x-diwan-page-sha256': sha256Hex(lateJpeg),
+        },
+      }),
+      { params: Promise.resolve({ jobId: cancelClaim.jobId }) }
+    );
+    expect(lateUpRes.status).toBe(409);
+
+    const lateFinalizeRes = await postFinalizeRoute(
+      makeBrowserReq(`/api/documents/scanner/jobs/${cancelJob.jobId}/finalize`, {
+        method: 'POST',
+        cookie: ownerCookie,
+        body: {
+          expectedJobVersion: cancelledData.version,
+          expectedPageCount: 1,
+          expectedMatterId: matterAId,
+          expectedProceedingId: proceedingA1Id,
+          title: `محاولة اعتماد ملغى ${runSuffix}`,
+          documentType: 'EVIDENCE',
+          tags: [],
+          originalPresent: 'UNKNOWN',
+          sensitivity: 'CONFIDENTIAL',
+          confirmed: true,
+          confirmDuplicate: false,
+          idempotencyKey: `late-cancel-fin-${runSuffix}`,
+        },
+      }),
+      { params: Promise.resolve({ jobId: cancelJob.jobId }) }
+    );
+    expect(lateFinalizeRes.status).toBe(409);
+
+    expect(await prisma.document.count({ where: { createdById: owner.id } })).toBe(
+      docCountBeforeCancel
+    );
+    expect(await prisma.uploadAttempt.count({ where: { actorId: owner.id } })).toBe(
+      attemptCountBeforeCancel
+    );
+  });
+
+  it('rejects premature finalization while CAPTURING and mismatched expectedPageCount without creating Document or UploadAttempt rows', async () => {
+    await resetRateLimitFiles();
+    const paired = await pairRemoteDeviceViaRoutes(owner, ownerCookie, '203.0.113.84');
+    const svcOpts = { storageRoot, origin: trustedOrigin };
+
+    const docCountBefore = await prisma.document.count({ where: { createdById: owner.id } });
+    const attemptCountBefore = await prisma.uploadAttempt.count({ where: { actorId: owner.id } });
+
+    const job = await createScanJob(
+      owner,
+      {
+        pairingId: paired.deviceId,
+        matterId: matterAId,
+        proceedingId: proceedingA1Id,
+        source: 'ADF',
+        colorMode: 'GRAYSCALE',
+        dpi: 300,
+        paperSize: 'A4',
+        duplex: false,
+      },
+      svcOpts
+    );
+    await captureScanBatch(
+      owner,
+      job.jobId,
+      {
+        expectedJobVersion: job.version,
+        expectedMatterId: matterAId,
+        expectedProceedingId: proceedingA1Id,
+        pageCount: 2,
+      },
+      svcOpts
+    );
+    const claimed = (await claimRemoteScanBatch(
+      { deviceId: paired.deviceId } as Parameters<typeof claimRemoteScanBatch>[0],
+      {
+        helperVersion: '1.1.0',
+        protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION,
+        scannerOnline: true,
+        driverAvailable: true,
+      },
+      svcOpts
+    ))!;
+
+    expect(
+      (
+        await postJobProgressRoute(
+          makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/progress`, {
+            token: paired.deviceToken,
+            jsonBody: {
+              batchId: claimed.batchId,
+              leaseId: claimed.leaseId,
+              event: 'CONSENT_GRANTED',
+              capturedCount: 0,
+              expectedCount: 2,
+            },
+          }),
+          { params: Promise.resolve({ jobId: claimed.jobId }) }
+        )
+      ).status
+    ).toBe(200);
+
+    // Upload only 1 of 2 expected pages; job remains in CAPTURING
+    const page1 = buildSyntheticJpeg(`INCOMPLETE-${runSuffix}-P1`);
+    const upRes = await postJobPagesRoute(
+      makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/pages`, {
+        token: paired.deviceToken,
+        binaryBody: page1,
+        contentType: 'image/jpeg',
+        extraHeaders: {
+          'x-diwan-lease-id': claimed.leaseId,
+          'x-diwan-batch-id': claimed.batchId,
+          'x-diwan-page-seq': '1',
+          'x-diwan-idempotency-key': `incomplete-${runSuffix}-1`,
+          'x-diwan-page-sha256': sha256Hex(page1),
+        },
+      }),
+      { params: Promise.resolve({ jobId: claimed.jobId }) }
+    );
+    expect(upRes.status).toBe(200);
+
+    const capturingView = await getScanJob(owner, job.jobId, svcOpts);
+    expect(capturingView.state).toBe('CAPTURING');
+
+    for (const expectedPageCount of [1, 2]) {
+      const prematureRes = await postFinalizeRoute(
+        makeBrowserReq(`/api/documents/scanner/jobs/${job.jobId}/finalize`, {
+          method: 'POST',
+          cookie: ownerCookie,
+          body: {
+            expectedJobVersion: capturingView.version,
+            expectedPageCount,
+            expectedMatterId: matterAId,
+            expectedProceedingId: proceedingA1Id,
+            title: `اعتماد مبكر ${runSuffix}`,
+            documentType: 'EVIDENCE',
+            tags: [],
+            originalPresent: 'UNKNOWN',
+            sensitivity: 'CONFIDENTIAL',
+            confirmed: true,
+            confirmDuplicate: false,
+            idempotencyKey: `premature-${runSuffix}-${expectedPageCount}`,
+          },
+        }),
+        { params: Promise.resolve({ jobId: job.jobId }) }
+      );
+      expect(prematureRes.status).toBe(409);
+    }
+
+    expect(await prisma.document.count({ where: { createdById: owner.id } })).toBe(docCountBefore);
+    expect(await prisma.uploadAttempt.count({ where: { actorId: owner.id } })).toBe(
+      attemptCountBefore
+    );
+
+    // Move to READY_FOR_REVIEW with 1 submitted page, then verify mismatched expectedPageCount (2 !== 1) rejects with 409
+    expect(
+      (
+        await postJobProgressRoute(
+          makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/progress`, {
+            token: paired.deviceToken,
+            jsonBody: {
+              batchId: claimed.batchId,
+              leaseId: claimed.leaseId,
+              event: 'COMPLETED',
+              capturedCount: 1,
+              expectedCount: 1,
+            },
+          }),
+          { params: Promise.resolve({ jobId: claimed.jobId }) }
+        )
+      ).status
+    ).toBe(200);
+
+    const readyView = await getScanJob(owner, job.jobId, svcOpts);
+    expect(readyView.state).toBe('READY_FOR_REVIEW');
+    expect(readyView.pages).toHaveLength(1);
+
+    const mismatchRes = await postFinalizeRoute(
+      makeBrowserReq(`/api/documents/scanner/jobs/${job.jobId}/finalize`, {
+        method: 'POST',
+        cookie: ownerCookie,
+        body: {
+          expectedJobVersion: readyView.version,
+          expectedPageCount: 2,
+          expectedMatterId: matterAId,
+          expectedProceedingId: proceedingA1Id,
+          title: `عدد صفحات غير مطابق ${runSuffix}`,
+          documentType: 'EVIDENCE',
+          tags: [],
+          originalPresent: 'UNKNOWN',
+          sensitivity: 'CONFIDENTIAL',
+          confirmed: true,
+          confirmDuplicate: false,
+          idempotencyKey: `mismatch-cnt-${runSuffix}`,
+        },
+      }),
+      { params: Promise.resolve({ jobId: job.jobId }) }
+    );
+    expect(mismatchRes.status).toBe(409);
+
+    expect(await prisma.document.count({ where: { createdById: owner.id } })).toBe(docCountBefore);
+    expect(await prisma.uploadAttempt.count({ where: { actorId: owner.id } })).toBe(
+      attemptCountBefore
+    );
   });
 });

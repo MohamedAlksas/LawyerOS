@@ -198,6 +198,51 @@ function deterministicNoise1bpp(width: number, height: number, seedInit = 0x1234
   return out;
 }
 
+function padGrayscaleJpegByExactDelta(base: Buffer, extraBytes: number): Buffer {
+  if (extraBytes === 0) return Buffer.from(base);
+  if (extraBytes < 0 || base[0] !== 0xff || base[1] !== 0xd8) {
+    throw new Error(`Invalid JPEG padding delta: ${extraBytes}`);
+  }
+  const chunks: Buffer[] = [];
+  let remaining = extraBytes;
+
+  // If the trailing remainder is 1..3 bytes, extend the existing initial COM segment (built by buildSyntheticJpeg).
+  const rem = remaining % 65_537;
+  let workingBase = base;
+  if (rem > 0 && rem < 4) {
+    if (base[2] !== 0xff || base[3] !== 0xfe) {
+      throw new Error('Expected leading COM marker in synthetic grayscale JPEG');
+    }
+    const existingLen = base.readUInt16BE(4);
+    const grownLen = existingLen + rem;
+    if (grownLen > 0xffff) {
+      throw new Error('Leading COM marker overflow');
+    }
+    const patched = Buffer.allocUnsafe(base.byteLength + rem);
+    base.copy(patched, 0, 0, 4);
+    patched.writeUInt16BE(grownLen, 4);
+    base.copy(patched, 6, 6, 4 + existingLen);
+    patched.fill(0x41, 4 + existingLen, 4 + existingLen + rem);
+    base.copy(patched, 4 + existingLen + rem, 4 + existingLen);
+    workingBase = patched;
+    remaining -= rem;
+  }
+
+  while (remaining > 0) {
+    const segTotal = Math.min(65_537, remaining);
+    const payloadLen = segTotal - 4;
+    const seg = Buffer.allocUnsafe(segTotal);
+    seg[0] = 0xff;
+    seg[1] = 0xfe;
+    seg.writeUInt16BE(payloadLen + 2, 2);
+    if (payloadLen > 0) seg.fill(0x50, 4);
+    chunks.push(seg);
+    remaining -= segTotal;
+  }
+
+  return Buffer.concat([workingBase.subarray(0, 2), ...chunks, workingBase.subarray(2)]);
+}
+
 describe('T20 Unit: CCITT G4, PDF 1.4 compression optimization, PNG/JPEG budgets & adapter limits', () => {
   let tmpDir: string;
 
@@ -524,6 +569,175 @@ describe('T20 Unit: CCITT G4, PDF 1.4 compression optimization, PNG/JPEG budgets
       expect(struct.filters[2]).toBe('/FlateDecode');
       expect(struct.colorSpaces[3]).toBe('/DeviceRGB');
       expect(struct.filters[3]).toBe('/DCTDecode');
+    });
+
+    it('succeeds at exact MAX_DOCUMENT_BYTES (26,214,400 B) and rejects MAX_DOCUMENT_BYTES - 1 with zero leftover temp files', async () => {
+      const exactDir = fs.mkdtempSync(path.join(tmpDir, 'exact-25m-'));
+      try {
+        const pageCount = 20;
+        const basePages = Array.from({ length: pageCount }, (_, i) =>
+          buildSyntheticJpeg(`EXACT25-P${String(i + 1).padStart(2, '0')}`)
+        );
+        const rotCycle: ScannerRotation[] = [0, 90, 180, 270];
+        const probePath = path.join(exactDir, 'probe.pdf');
+        const probe = await assembleScannedPagesToPdfFile({
+          pages: basePages.map((bytes, i) => ({
+            bytes,
+            mimeType: 'image/jpeg' as const,
+            rotation: rotCycle[i % 4]!,
+            pageNumber: i + 1,
+          })),
+          outputPath: probePath,
+        });
+        fs.unlinkSync(probePath);
+
+        // Iteratively pad valid COM segments across the 20 grayscale JPEGs so assembled size === MAX_DOCUMENT_BYTES exactly.
+        const extras = new Array<number>(pageCount).fill(0);
+        let diff = MAX_DOCUMENT_BYTES - probe.sizeBytes;
+        let exactPages: Buffer[] = [];
+        let exactSize = probe.sizeBytes;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const perPage = Math.floor(diff / pageCount);
+          const rem = diff - perPage * pageCount;
+          for (let i = 0; i < pageCount; i++) {
+            extras[i] = extras[i]! + perPage + (i < rem ? 1 : 0);
+          }
+          exactPages = basePages.map((base, i) => padGrayscaleJpegByExactDelta(base, extras[i]!));
+          const checkPath = path.join(exactDir, `check-${attempt}.pdf`);
+          const checkRes = await assembleScannedPagesToPdfFile({
+            pages: exactPages.map((bytes, i) => ({
+              bytes,
+              mimeType: 'image/jpeg' as const,
+              rotation: rotCycle[i % 4]!,
+              pageNumber: i + 1,
+            })),
+            outputPath: checkPath,
+            maxBytes: MAX_DOCUMENT_BYTES + 4096,
+          });
+          exactSize = checkRes.sizeBytes;
+          fs.unlinkSync(checkPath);
+          diff = MAX_DOCUMENT_BYTES - exactSize;
+          if (diff === 0) break;
+        }
+        expect(exactSize).toBe(MAX_DOCUMENT_BYTES);
+
+        const okPath = path.join(exactDir, 'exact-max-ok.pdf');
+        const okRes = await assembleScannedPagesToPdfFile({
+          pages: exactPages.map((bytes, i) => ({
+            bytes,
+            mimeType: 'image/jpeg' as const,
+            rotation: rotCycle[i % 4]!,
+            pageNumber: i + 1,
+          })),
+          outputPath: okPath,
+          maxBytes: MAX_DOCUMENT_BYTES,
+        });
+        expect(okRes.sizeBytes).toBe(MAX_DOCUMENT_BYTES);
+        expect(okRes.pageCount).toBe(pageCount);
+        expect(fs.statSync(okPath).size).toBe(MAX_DOCUMENT_BYTES);
+        expect(fs.readdirSync(exactDir)).toEqual(['exact-max-ok.pdf']);
+        fs.unlinkSync(okPath);
+
+        const failPath = path.join(exactDir, 'exact-max-fail.pdf');
+        await expect(
+          assembleScannedPagesToPdfFile({
+            pages: exactPages.map((bytes, i) => ({
+              bytes,
+              mimeType: 'image/jpeg' as const,
+              rotation: rotCycle[i % 4]!,
+              pageNumber: i + 1,
+            })),
+            outputPath: failPath,
+            maxBytes: MAX_DOCUMENT_BYTES - 1,
+          })
+        ).rejects.toMatchObject({ name: 'DocumentValidationError', reasonCode: 'PAYLOAD_TOO_LARGE' });
+        expect(fs.readdirSync(exactDir)).toEqual([]);
+      } finally {
+        fs.rmSync(exactDir, { recursive: true, force: true });
+      }
+    });
+
+    it('assembles 20 distinct grayscale JPEG streams with mixed rotations, zero recompression, bounded overhead, and no active PDF features', async () => {
+      const gray20Dir = fs.mkdtempSync(path.join(tmpDir, 'gray20-'));
+      try {
+        const rotCycle: ScannerRotation[] = [0, 90, 180, 270];
+        const pages = Array.from({ length: 20 }, (_, i) => {
+          const base = buildSyntheticJpeg(`GRAY20-SHEET-${String(i + 1).padStart(2, '0')}-${'X'.repeat(i)}`);
+          const bytes = padGrayscaleJpegByExactDelta(base, 512 + i * 137);
+          return {
+            bytes,
+            mimeType: 'image/jpeg' as const,
+            rotation: rotCycle[i % 4]!,
+            pageNumber: i + 1,
+          };
+        });
+        const inputShas = pages.map((p) => sha256Hex(p.bytes));
+        expect(new Set(inputShas).size).toBe(20);
+        const sumPageBytes = pages.reduce((sum, p) => sum + p.bytes.byteLength, 0);
+
+        const outPath = path.join(gray20Dir, 'realistic-gray-20.pdf');
+        const res = await assembleScannedPagesToPdfFile({
+          pages,
+          outputPath: outPath,
+          maxBytes: MAX_DOCUMENT_BYTES,
+        });
+        const pdfBuf = fs.readFileSync(outPath);
+
+        expect(res.pageCount).toBe(20);
+        expect(res.rotations).toEqual(pages.map((p) => p.rotation));
+        expect(res.sizeBytes - sumPageBytes).toBeGreaterThan(0);
+        expect(res.sizeBytes - sumPageBytes).toBeLessThanOrEqual(estimatePdfAssemblyOverheadBytes(20));
+        expect(hasActivePdfFeatures(pdfBuf)).toBe(false);
+        expect(fs.readdirSync(gray20Dir)).toEqual(['realistic-gray-20.pdf']);
+
+        const struct = inspectAssembledPdfStructure(pdfBuf);
+        expect(struct.pageCount).toBe(20);
+        expect(struct.pageMarkers).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+        expect(struct.rotations).toEqual(pages.map((p) => p.rotation));
+        expect(struct.colorSpaces).toEqual(Array.from({ length: 20 }, () => '/DeviceGray'));
+        expect(struct.filters).toEqual(Array.from({ length: 20 }, () => '/DCTDecode'));
+        expect(struct.bitsPerComponents).toEqual(Array.from({ length: 20 }, () => 8));
+        expect(struct.imageStreamSha256s).toEqual(inputShas);
+      } finally {
+        fs.rmSync(gray20Dir, { recursive: true, force: true });
+      }
+    });
+
+    it('cleans up temp files and leaves no partial output when page 12 of 20 is corrupt', async () => {
+      const corruptDir = fs.mkdtempSync(path.join(tmpDir, 'corrupt12-'));
+      try {
+        const pages = Array.from({ length: 20 }, (_, i) => {
+          if (i === 11) {
+            return {
+              bytes: Buffer.from('CORRUPT-PAGE-12-NOT-A-VALID-IMAGE', 'ascii'),
+              mimeType: 'image/jpeg' as const,
+              rotation: 0 as ScannerRotation,
+              pageNumber: 12,
+            };
+          }
+          return {
+            bytes: buildSyntheticJpeg(`VALID-20-P${String(i + 1).padStart(2, '0')}`),
+            mimeType: 'image/jpeg' as const,
+            rotation: ([0, 90, 180, 270] as ScannerRotation[])[i % 4]!,
+            pageNumber: i + 1,
+          };
+        });
+
+        const outPath = path.join(corruptDir, 'corrupt-mid-batch.pdf');
+        await expect(
+          assembleScannedPagesToPdfFile({
+            pages,
+            outputPath: outPath,
+            maxBytes: MAX_DOCUMENT_BYTES,
+          })
+        ).rejects.toMatchObject({
+          name: 'DocumentValidationError',
+          message: expect.stringContaining('12'),
+        });
+        expect(fs.readdirSync(corruptDir)).toEqual([]);
+      } finally {
+        fs.rmSync(corruptDir, { recursive: true, force: true });
+      }
     });
   });
 
