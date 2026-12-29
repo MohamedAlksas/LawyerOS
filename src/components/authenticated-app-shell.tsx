@@ -218,7 +218,9 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
   }, [sessionStatus, draftResetKey, shellChrome]);
 
   const viewLocked = sessionStatus !== 'ready' || refreshingSession || !shellChrome;
-  const concealPrivateView = viewLocked || isLaunchOverlayActive;
+  // Only the verified home view may paint beneath the moving curtain.
+  const homeReady = pathname === '/' && !viewLocked;
+  const concealPrivateView = viewLocked || (isLaunchOverlayActive && !homeReady);
 
   useIsomorphicLayoutEffect(() => {
     if (privateViewRef.current) {
@@ -422,7 +424,11 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
   return (
     <>
       {isLaunchOverlayActive && (
-        <DiwanAppLaunchOverlay onComplete={handleLaunchOverlayComplete} />
+        <DiwanAppLaunchOverlay
+          homeReady={homeReady}
+          shellRef={privateViewRef}
+          onComplete={handleLaunchOverlayComplete}
+        />
       )}
       {viewLocked && !isLaunchOverlayActive && <ConnectivityBanner />}
       {viewLocked && !isLaunchOverlayActive && (
@@ -447,7 +453,12 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
           )}
         </main>
       )}
-      <div ref={privateViewRef} hidden={concealPrivateView}>
+      <div
+        ref={privateViewRef}
+        hidden={concealPrivateView}
+        inert={isLaunchOverlayActive}
+        aria-hidden={isLaunchOverlayActive || undefined}
+      >
     <AppShellViewLockedContext.Provider value={viewLocked}>
     <DiwanPreferencesProvider actorKey={actorKey}>
     <QuickAddProvider>
@@ -475,7 +486,7 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
               drawerTriggerRef={triggerRef}
               user={viewUser}
               showNotifications={sessionStatus === 'ready' && viewUser?.role === 'OWNER'}
-              showQuickSearch={commandPaletteEnabled}
+              showQuickSearch={commandPaletteEnabled || (homeReady && viewUser?.role === 'OWNER')}
               isCommandPaletteOpen={isCommandPaletteOpen}
               onOpenCommandPalette={handleOpenCommandPalette}
               commandPaletteTriggerRef={commandPaletteTriggerRef}
