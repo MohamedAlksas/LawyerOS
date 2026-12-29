@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { PrismaClient } from '@prisma/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DocumentNotFoundError } from '@/modules/documents/document-types';
+import { DocumentNotFoundError, DocumentStoragePathError } from '@/modules/documents/document-types';
 import {
   DOCUMENT_NO_STORE_HEADERS,
   remoteHelperErrorResponse,
@@ -517,14 +517,22 @@ describe('T20 Unit: R2-01 scanner storage concurrency and transient error resili
 
     const openSpy = vi.spyOn(fs.promises, 'open');
     const lstatSpy = vi.spyOn(fs.promises, 'lstat');
-    if (!createdRealSymlink) {
-      lstatSpy.mockResolvedValueOnce({
-        isSymbolicLink: () => true,
-        isFile: () => false,
-        isDirectory: () => false,
-      } as fs.Stats);
+    if (createdRealSymlink) {
+      // Real paths are checked before the asynchronous read. The target is outside staging.
+      await expect(readScannerJobRecord(job.jobId, { storageRoot })).rejects.toBeInstanceOf(
+        DocumentStoragePathError
+      );
+      expect(lstatSpy).not.toHaveBeenCalled();
+      expect(openSpy).not.toHaveBeenCalled();
+      fs.unlinkSync(jobJsonPath);
     }
 
+    // Independently simulate a link swapped in after the initial path check.
+    lstatSpy.mockResolvedValueOnce({
+      isSymbolicLink: () => true,
+      isFile: () => false,
+      isDirectory: () => false,
+    } as fs.Stats);
     expect(await readScannerJobRecord(job.jobId, { storageRoot })).toBeNull();
     expect(lstatSpy).toHaveBeenCalledTimes(1);
     expect(openSpy).not.toHaveBeenCalled();
@@ -602,7 +610,7 @@ describe('T20 Unit: R2-01 scanner storage concurrency and transient error resili
     expect(targetOpens).toBe(2);
   });
 
-  it('retries writeAtomicFile rename on transient EBUSY/EPERM and unlinks temp file on final failure', async () => {
+  it('retries transient EBUSY/ESTALE renames and unlinks the temp file on final failure', async () => {
     const job = makeJobRecord({ version: 1 });
     const jobJsonPath = getJobJsonPath(storageRoot, job.jobId);
     const jobDir = getJobDirPath(storageRoot, job.jobId);
@@ -612,7 +620,7 @@ describe('T20 Unit: R2-01 scanner storage concurrency and transient error resili
     vi.spyOn(fs.promises, 'rename').mockImplementation(async (oldPath, newPath) => {
       if (path.resolve(String(newPath)) === path.resolve(jobJsonPath) && failCount < 2) {
         failCount += 1;
-        throw makeErrno(failCount === 1 ? 'EBUSY' : 'EPERM');
+        throw makeErrno(failCount === 1 ? 'EBUSY' : 'ESTALE');
       }
       return await realRename(oldPath, newPath);
     });
@@ -643,6 +651,23 @@ describe('T20 Unit: R2-01 scanner storage concurrency and transient error resili
     expect(filesAfterFailure.filter((f) => f.includes('.tmp-'))).toHaveLength(0);
     // Original v1 record remains intact.
     expect((await readScannerJobRecord(job.jobId, { storageRoot }))?.version).toBe(1);
+  });
+
+  it.each(['EPERM', 'EACCES'])('treats rename %s as transient only on Windows', async (code) => {
+    const job = makeJobRecord({ version: 1 });
+    await writeScannerJobRecord(job, { storageRoot });
+    const rename = vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(makeErrno(code));
+    const update = writeScannerJobRecord({ ...job, version: 2 }, { storageRoot });
+    if (process.platform === 'win32') {
+      await update;
+      expect(rename).toHaveBeenCalledTimes(2);
+      expect((await readScannerJobRecord(job.jobId, { storageRoot }))?.version).toBe(2);
+    } else {
+      await expect(update).rejects.toMatchObject({ code });
+      expect(rename).toHaveBeenCalledTimes(1);
+      expect((await readScannerJobRecord(job.jobId, { storageRoot }))?.version).toBe(1);
+    }
+    expect(fs.readdirSync(getJobDirPath(storageRoot, job.jobId))).toEqual(['job.json']);
   });
 
   it('retries openScannerPagePreview on inode replacement and fails closed immediately on missing file', async () => {
