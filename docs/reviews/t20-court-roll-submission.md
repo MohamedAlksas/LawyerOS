@@ -2,9 +2,9 @@
 
 - **Task ID:** T20 — Workstream B (Arabic Court Roll Printing; separate owner-authorized slice alongside sibling T20 workstreams; does not modify `docs/reviews/T20-submission.md`)
 - **Base commit / snapshot:** `origin/main` at `6b43c344c9a3eac1b2294eb836378b5abbf9aedd` (merged PR #44; note `origin/main` subsequently advanced by non-conflicting CI-mirror PR #47 `4fdcbe98238f2e6167e7b58b3592013efa93151f` touching only `.github/*`, `docs/reviews/ci-ghcr-submission.md`, `ops/scripts/backup-lib.mjs`, `ops/scripts/verify-t18-compose.mjs`, and `tests/integration/t19-backup-restore.test.ts` — zero overlap with Workstream B files)
-- **Branch / upstream / PR URL:** `feature/t20-court-roll-printing` / `origin/feature/t20-court-roll-printing` / *(draft PR URL to be populated in sync commit immediately after opening draft PR)*
+- **Branch / upstream / PR URL:** `feature/t20-court-roll-printing` / `origin/feature/t20-court-roll-printing` / `https://github.com/MohamedAlksas/LawyerOS/pull/48` (Draft)
 - **Implementation frozen SHA:** `8b73962fc34bf7cecc902cc93ac7470978e8d3c3` (following initial frozen checkpoint `3b5648378d6920d2d0062bc2d167122e365c0f7c` and accessibility remediation commit)
-- **Local HEAD / independently verified remote pushed SHA:** *(populated in sync commit after push)*
+- **Local HEAD / independently verified remote pushed SHA:** Initial submission pushed at `1d6c9789593d033db201359f1715832714d58ec0`; final PR-URL sync commit HEAD is verified independently via `git rev-parse HEAD`, `git ls-remote`, and PR #48 `headRefOid` (see PR body and submission summary)
 
 ## Changed files
 
