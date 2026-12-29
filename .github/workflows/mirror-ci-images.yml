@@ -1,0 +1,53 @@
+name: Mirror pinned CI images
+
+on:
+  push:
+    branches: [ci/ghcr-image-mirrors]
+    paths: [.github/workflows/mirror-ci-images.yml]
+
+permissions: {}
+
+concurrency: mirror-ci-images
+
+jobs:
+  mirror:
+    if: github.repository == 'MohamedAlksas/LawyerOS' && github.actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      packages: write
+    steps:
+      - name: Install pinned registry client
+        run: GOBIN="$RUNNER_TEMP" go install github.com/google/go-containerregistry/cmd/crane@v0.20.6
+
+      - name: Copy exact upstream indexes and verify both native platforms
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP:$PATH"
+          export DOCKER_CONFIG
+          DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -f "$DOCKER_CONFIG/config.json"' EXIT
+          printf '%s' "$GHCR_TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+
+          mirror() {
+            local image="$1" pin="${1#*@}" dest source
+            dest="ghcr.io/mohamedalksas/lawyeros-ci-${image%%@*}"
+            if [[ "$(crane digest "$dest" 2>/dev/null || true)" != "$pin" ]]; then
+              for source in docker.io/library public.ecr.aws/docker/library mirror.gcr.io/library; do
+                if crane copy "$source/${image%%:*}@$pin" "$dest"; then
+                  break
+                fi
+              done
+            fi
+            [[ "$(crane digest "$dest")" == "$pin" ]]
+            crane manifest "${dest%:*}@$pin" | jq -e '
+              [.manifests[].platform | select(.os == "linux") | .architecture]
+              | contains(["amd64","arm64"])'
+            echo "Verified $dest@$pin (linux/amd64 and linux/arm64)"
+          }
+          mirror 'postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c'
+          mirror 'node:26.13.0-bookworm-slim@sha256:add5c17c14752c54d2f3d519ec46a3815684d41c33f198bcb09fb998f7dcbf68'
