@@ -121,6 +121,10 @@ async function makeUserSessionsStale(ownerId: string): Promise<void> {
   const { pool } = createValidatedTestPool();
   try {
     await pool.query(
+      `DELETE FROM "verification" WHERE "identifier" IN (SELECT 'strong-auth-proof:' || id FROM "session" WHERE "userId" = $1)`,
+      [ownerId]
+    );
+    await pool.query(
       `UPDATE "session" SET "createdAt" = NOW() - interval '15 minutes' WHERE "userId" = $1`,
       [ownerId]
     );
@@ -193,7 +197,7 @@ test.afterAll(async () => {
 });
 
 test.describe('Diwan Passkey (WebAuthn) Browser Journeys', () => {
-  test('enrolls, renames, signs in with mandatory TOTP, enforces step-up reauth, and handles failure/cancel recovery', async ({
+  test('enrolls, renames, signs in directly with UV=1 passkey, enforces step-up reauth, and handles failure/cancel recovery', async ({
     page,
   }) => {
     const owner = await seedSyntheticOwner('lifecycle');
@@ -264,7 +268,7 @@ test.describe('Diwan Passkey (WebAuthn) Browser Journeys', () => {
         authenticatorId: secondAuth.authenticatorId,
       });
 
-      // 4. Sign out and verify deterministic loading state + passkey sign-in with mandatory TOTP
+      // 4. Sign out and verify deterministic loading state + direct UV=1 passkey sign-in (no /verify)
       await signOutFromBrowser(page);
       await page.goto('/login');
       await expect(passkeySignInBtn).toBeEnabled({ timeout: 10_000 });
@@ -312,25 +316,12 @@ test.describe('Diwan Passkey (WebAuthn) Browser Journeys', () => {
         }
       }
 
-      await page.waitForURL('**/verify*');
-      await expect(page.locator('h1')).toContainText('التحقق الثنائي');
-
-      // Direct access to protected page BEFORE completing TOTP must redirect back to /login
-      await page.goto('/settings/security');
-      await page.waitForURL('**/login*');
-      await expect(passkeySignInBtn).toBeEnabled({ timeout: 10_000 });
-
-      // Sign in again with passkey, then complete TOTP
-      await passkeySignInBtn.click();
-      await page.waitForURL('**/verify*');
-      await page.fill('#totpCode', await generateTotpCode());
-      await page.click('button[type="submit"]');
+      // UV=1 passkey sign-in lands directly on the authenticated app without a second /verify prompt
       await page.waitForURL(
         (url) => !url.pathname.includes('/verify') && !url.pathname.includes('/login')
       );
 
-      // 5. Stale session (>10 min) triggers step-up reauth modal on delete
-      await makeUserSessionsStale(owner.id);
+      // 5. Passkey-only UV session triggers step-up reauth modal on delete (even when fresh in time)
       await page.goto('/settings/security');
       const primaryRow = page.locator('[data-testid^="passkey-row-"]', {
         hasText: 'جهاز المالك الأساسي',
@@ -505,7 +496,7 @@ test.describe('Diwan Passkey (WebAuthn) Browser Journeys', () => {
       await cleanupOwnerById(owner.id);
     }
   });
-  test('preserves returnTo through passkey + mandatory /verify MFA without replaying Diwan launch intro or replaying on logout', async ({
+  test('preserves returnTo through direct UV=1 passkey sign-in without replaying Diwan launch intro or replaying on logout', async ({
     page,
   }) => {
     const owner = await seedSyntheticOwner('returnto-no-replay');
@@ -530,18 +521,8 @@ test.describe('Diwan Passkey (WebAuthn) Browser Journeys', () => {
       const passkeySignInBtn = page.getByTestId('passkey-signin-btn');
       await expect(passkeySignInBtn).toBeEnabled({ timeout: 10_000 });
 
-      // Passkey sign-in routes to /verify?returnTo=%2Fmatters without replaying intro
+      // Direct UV=1 passkey sign-in lands on /matters with zero /verify hop and zero overlay replay
       await passkeySignInBtn.click();
-      await page.waitForURL((url) => url.pathname === '/verify' && url.searchParams.get('returnTo') === '/matters');
-      await expect(page.getByTestId('diwan-auth-stage')).toHaveAttribute(
-        'data-diwan-launch-state',
-        'complete'
-      );
-      await expect(page.getByTestId('diwan-brand-logo')).toHaveCount(1);
-
-      // Completing TOTP lands on /matters with zero overlay replay
-      await page.fill('#totpCode', await generateTotpCode());
-      await page.click('button[type="submit"]');
       await expect(page).toHaveURL(/\/matters(?:[/?]|$)/);
       await expect(page.getByTestId('diwan-launch-overlay')).toHaveCount(0);
 
@@ -580,7 +561,7 @@ const SW_STATIC_ALLOWLIST = [
 test.describe('Diwan Passkey with Active Service Worker', () => {
   test.use({ serviceWorkers: 'allow' });
 
-  test('executes full passkey + mandatory MFA auth journey under active SW control without caching auth/private data', async ({
+  test('executes full direct UV=1 passkey auth journey under active SW control without caching auth/private data', async ({
     page,
   }) => {
     const owner = await seedSyntheticOwner('sw-enabled');
@@ -663,7 +644,7 @@ test.describe('Diwan Passkey with Active Service Worker', () => {
       });
       expect(signedOutStatus).toBe(401);
 
-      // 4. Passkey sign-in under active SW -> mandatory MFA gate enforced
+      // 4. Passkey UV=1 sign-in under active SW -> direct authenticated access (no /verify hop)
       const passkeySignInBtn = page.getByTestId('passkey-signin-btn');
       await expect(passkeySignInBtn).toBeEnabled({ timeout: 10_000 });
       await expect(passkeySignInBtn).toBeVisible();
@@ -671,31 +652,6 @@ test.describe('Diwan Passkey with Active Service Worker', () => {
       expect(swBeforePk).toBe(true);
 
       await passkeySignInBtn.click();
-      await page.waitForURL('**/verify*');
-      await expect(page.locator('h1')).toContainText('التحقق الثنائي');
-      await collectSessionCookieValues();
-
-      const preMfaOpsStatusOnVerify = await page.evaluate(async () => {
-        const res = await fetch('/api/operations/status', { cache: 'no-store' });
-        return res.status;
-      });
-      expect(preMfaOpsStatusOnVerify).toBe(401);
-
-      // Attempt protected page before completing MFA -> redirects to /login & /api/operations/status is 401
-      await page.goto('/settings/security');
-      await page.waitForURL('**/login*');
-      await expect(passkeySignInBtn).toBeEnabled({ timeout: 10_000 });
-      const preMfaOpsStatusAfterRedirect = await page.evaluate(async () => {
-        const res = await fetch('/api/operations/status', { cache: 'no-store' });
-        return res.status;
-      });
-      expect(preMfaOpsStatusAfterRedirect).toBe(401);
-
-      // Passkey sign-in again -> complete TOTP -> lands on authenticated app -> reload stays authenticated
-      await passkeySignInBtn.click();
-      await page.waitForURL('**/verify*');
-      await page.fill('#totpCode', await generateTotpCode());
-      await page.click('button[type="submit"]');
       await page.waitForURL(
         (url) => !url.pathname.includes('/verify') && !url.pathname.includes('/login')
       );
@@ -784,8 +740,8 @@ test.describe('Diwan Passkey with Active Service Worker', () => {
         swRegistered: true,
         swControlledAuthJourney: true,
         passkeyEnrolledAndPersistedAcrossReload: true,
-        mfaRequiredBeforeProtectedAccess: true,
-        authenticatedAfterTotpAndReload: true,
+        directUvPasskeyLoginSucceeded: true,
+        authenticatedAfterReload: true,
         revokedSessionRejectedAfterSignOut: true,
         cacheCount: cacheAudit.cacheCount,
         totalCacheEntries: cacheAudit.totalEntries,

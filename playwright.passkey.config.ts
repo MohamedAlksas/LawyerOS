@@ -30,7 +30,7 @@ Object.assign(process.env, {
 
 export default defineConfig({
   testDir: './tests/e2e',
-  testMatch: ['**/passkey.spec.ts'],
+  testMatch: ['**/passkey.spec.ts', '**/remembered-browser.spec.ts'],
   globalTeardown: './tests/helpers/playwright-storage-teardown.ts',
   fullyParallel: false,
   forbidOnly: true,

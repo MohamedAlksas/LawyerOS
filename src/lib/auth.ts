@@ -4,7 +4,6 @@ import { passkey } from '@better-auth/passkey';
 import { twoFactor } from 'better-auth/plugins';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { deleteSessionCookie } from 'better-auth/cookies';
-import { generateRandomString } from 'better-auth/crypto';
 import { PrismaClient } from '@prisma/client';
 import { createPrismaPgAdapter } from './prisma-pg-adapter';
 import { getDbPool, registerDbPoolCloseHook } from './db';
@@ -306,8 +305,11 @@ function createAuthInstance() {
           ],
           after: [
             {
-              // Mandatory MFA gate for passkey sign-in: mirrors Better Auth twoFactor after-hook
-              // so OWNER and 2FA-enabled accounts never receive a full session without TOTP/backup verification.
+              // Passkey UV sign-in policy:
+              // - OWNER without 2FA enabled or any 2FA user with unverified TOTP setup is strictly blocked (403 MFA_REQUIRED).
+              // - Eligible users who complete WebAuthn verification with UP=1 & UV=1 receive a session directly
+              //   without a second TOTP prompt (handled as non-fresh for step-up sensitive actions).
+              // - Password sign-in continues to require TOTP/backup code unconditionally.
               matcher(context) {
                 return context.path === '/passkey/verify-authentication';
               },
@@ -355,32 +357,6 @@ function createAuthInstance() {
                       code: 'MFA_REQUIRED',
                     });
                   }
-
-                  await evictTransientSession();
-                  const maxAge = 600;
-                  const twoFactorCookie = ctx.context.createAuthCookie('two_factor', { maxAge });
-                  const identifier = `2fa-${generateRandomString(20)}`;
-                  const expiresAt = new Date(Date.now() + maxAge * 1000);
-                  await ctx.context.internalAdapter.createVerificationValue({
-                    value: data.user.id,
-                    identifier,
-                    expiresAt,
-                  });
-                  await ctx.context.internalAdapter.createVerificationValue({
-                    value: '0',
-                    identifier: `2fa-attempts-${identifier}`,
-                    expiresAt,
-                  });
-                  await ctx.setSignedCookie(
-                    twoFactorCookie.name,
-                    identifier,
-                    ctx.context.secret,
-                    twoFactorCookie.attributes
-                  );
-                  return ctx.json({
-                    twoFactorRedirect: true,
-                    twoFactorMethods: ['totp'],
-                  });
                 }
               }),
             },
@@ -397,6 +373,16 @@ function createAuthInstance() {
         },
         registration: {
           requireSession: true,
+        },
+        authentication: {
+          afterVerification({ verification }) {
+            if (!verification.verified || !verification.authenticationInfo?.userVerified) {
+              throw new APIError('UNAUTHORIZED', {
+                message: 'يتطلب تسجيل الدخول بمفتاح المرور التحقق الحيوي أو رمز قفل الجهاز (UV).',
+                code: 'PASSKEY_UV_REQUIRED',
+              });
+            }
+          },
         },
       }),
       twoFactor({

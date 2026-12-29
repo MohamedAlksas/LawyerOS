@@ -4,6 +4,8 @@ import { recordAuditEvent } from '@/lib/audit';
 import { verifyPassword, symmetricEncrypt, generateRandomString } from 'better-auth/crypto';
 import { Actor, AuthenticationError } from './types';
 import { assertAuthorized } from './authorize';
+import { assertFreshStrongAuthSession } from './passkeys';
+import { revokeAllRememberedBrowsersForUser } from './remembered-browsers';
 import {
   ACCOUNT_MAX_FAILED_ATTEMPTS,
   isAccountLocked,
@@ -31,6 +33,25 @@ export async function regenerateRecoveryCodes(
 
   const prisma = getPrismaClient();
   const env = getEnv();
+
+  try {
+    await assertFreshStrongAuthSession(
+      actor.sessionId,
+      actor.id,
+      'يلزم إعادة تأكيد الهوية بكلمة المرور ورمز التحقق الثنائي قبل إعادة توليد رموز الاسترداد.'
+    );
+  } catch (err) {
+    if (err instanceof AuthenticationError && err.code === 'SESSION_NOT_FRESH') {
+      await recordAuditEvent(prisma, {
+        userId: actor.id,
+        action: 'REJECT_RECOVERY_CODE_REGENERATION',
+        entityType: 'User',
+        entityId: actor.id,
+        changedFields: { reason: 'SESSION_NOT_FRESH' },
+      }).catch(() => {});
+    }
+    throw err;
+  }
 
   interface TwoFactorRow {
     id: string;
@@ -129,6 +150,15 @@ export async function regenerateRecoveryCodes(
           failedVerificationCount: 0,
           lockedUntil: null,
         },
+      });
+
+      await revokeAllRememberedBrowsersForUser(actor.id, {
+        tx,
+        keepSessionId: actor.sessionId,
+        actorId: actor.id,
+        action: 'REVOKE_ALL_REMEMBERED_BROWSERS',
+        reason: 'RECOVERY_CODES_REGENERATED',
+        now,
       });
 
       await recordAuditEvent(tx, {

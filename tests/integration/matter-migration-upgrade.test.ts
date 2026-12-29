@@ -387,13 +387,20 @@ describe('T06-15: Schema Migrations & Upgrade Safety (Integration)', () => {
         expect(verifyTotpRes.status).toBe(200);
         preMigrationSessionToken = await browserSessionToken(verifyTotpRes);
 
-        // Verify authenticated actor behavior before migration
-        const actorPre = await requireActor({ headers: makeSessionHeaders(preMigrationSessionToken) });
-        expect(actorPre.id).toBe(ownerResult.user.id);
-        expect(actorPre.email).toBe('t05upgrade@lawoffice.test');
-        expect(actorPre.role).toBe('OWNER');
-        expect(actorPre.twoFactorVerified).toBe(true);
-        expect(authorize(actorPre, 'READ_CLIENT_DATA')).toBe(true);
+        // Verify genuine pre-migration session row directly on the 6-migration T05 DB
+        // (current requireActor() fails closed on missing remembered_browser_session before upgrade)
+        const preSessionRow = await clientPre.query(
+          `SELECT s."userId", u.email, u.role, u."twoFactorEnabled"
+           FROM public.session s
+           INNER JOIN public."user" u ON u.id = s."userId"
+           WHERE s.token = $1`,
+          [preMigrationSessionToken]
+        );
+        expect(preSessionRow.rows).toHaveLength(1);
+        expect(preSessionRow.rows[0].userId).toBe(ownerResult.user.id);
+        expect(preSessionRow.rows[0].email).toBe('t05upgrade@lawoffice.test');
+        expect(preSessionRow.rows[0].role).toBe('OWNER');
+        expect(preSessionRow.rows[0].twoFactorEnabled).toBe(true);
 
         personPartyId = 'existing-person-t05';
         await clientPre.query(`

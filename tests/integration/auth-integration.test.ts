@@ -16,6 +16,7 @@ import {
   revokeOtherSessions,
   listActiveSessions,
   regenerateRecoveryCodes,
+  recordStrongAuthProof,
   AuthenticationError,
   AuthorizationError,
   ProvisioningError,
@@ -139,6 +140,30 @@ async function applyAllTestMigrations(pool: Pool): Promise<void> {
 
     if (credSql) {
       await client.query(credSql);
+    }
+
+    const additiveMigrationFiles = [
+      'prisma/migrations/20261227000000_add_passkey/migration.sql',
+      'prisma/migrations/20261229000000_add_remembered_browser/migration.sql',
+    ];
+    for (const relPath of additiveMigrationFiles) {
+      const fullPath = path.resolve(process.cwd(), relPath);
+      if (!fs.existsSync(fullPath)) continue;
+      const sql = fs.readFileSync(fullPath, 'utf-8');
+      const migStatements = sql
+        .split(';')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      for (const statement of migStatements) {
+        await client.query(statement).catch((err) => {
+          if (
+            !err.message.includes('already exists') &&
+            !err.message.includes('duplicate')
+          ) {
+            throw err;
+          }
+        });
+      }
     }
   } finally {
     client.release();
@@ -1376,36 +1401,89 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(parsedCodes.length).toBe(9);
   });
 
-  it('enforces 30-minute inactivity session expiry server-side', async () => {
+  it('enforces 60-minute inactivity session expiry server-side', async () => {
     const prisma = getPrismaClient();
 
-    // Create an inactive session with updatedAt older than 31 minutes
-    const inactiveToken = `inactive-token-${Date.now()}`;
-    const inactiveSession = await prisma.session.create({
+    // Verify a session idle for 35 minutes remains active and a session idle for 62 minutes fails with SESSION_INACTIVE
+    // Ensure account credentials predate both synthetic session creation times
+    const priorAccount = await prisma.account.findFirst({
+      where: { userId: provisionedOwner.userId, providerId: 'credential' },
+      orderBy: { id: 'asc' },
+      select: { id: true, updatedAt: true },
+    });
+    const priorOwner = await prisma.user.findUnique({
+      where: { id: provisionedOwner.userId },
+      select: { credentialVersion: true },
+    });
+    const credVer = priorOwner?.credentialVersion ?? 1;
+    if (priorAccount) {
+      await prisma.account.update({
+        where: { id: priorAccount.id },
+        data: { updatedAt: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+      });
+    }
+    const midIdleToken = `mid-idle-token-${Date.now()}`;
+    const midIdleSession = await prisma.session.create({
       data: {
-        id: `sess-inactive-${Date.now()}`,
+        id: `sess-mid-idle-${Date.now()}`,
         userId: provisionedOwner.userId,
-        token: inactiveToken,
-        createdAt: new Date(Date.now() - 40 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 32 * 60 * 1000), // Inactive for 32 minutes
+        token: midIdleToken,
+        credentialVersion: credVer,
+        createdAt: new Date(Date.now() - 45 * 60 * 1000),
+        updatedAt: new Date(Date.now() - 35 * 60 * 1000), // Active within 60-minute limit
         expiresAt: new Date(Date.now() + 10 * 3600 * 1000),
       },
     });
-
+    const inactiveToken = `inactive-token-${Date.now()}`;
+    let inactiveSessionId: string | null = null;
     try {
-      await requireActor({ headers: makeSessionHeaders(inactiveToken) });
-      expect.unreachable('Should have rejected inactive session');
-    } catch (err) {
-      expect(err).toBeInstanceOf(AuthenticationError);
-      const authErr = err as AuthenticationError;
-      expect(authErr.code).toBe('SESSION_INACTIVE');
-    }
+      const midActor = await requireActor({
+        headers: makeSessionHeaders(midIdleToken),
+        touchSession: false,
+      });
+      expect(midActor.id).toBe(provisionedOwner.userId);
+      await prisma.session.deleteMany({ where: { id: midIdleSession.id } });
 
-    // Proves the inactive session was evicted/deleted from database
-    const checkDb = await prisma.session.findUnique({
-      where: { id: inactiveSession.id },
-    });
-    expect(checkDb).toBeNull();
+      // Create an inactive session with updatedAt older than 60 minutes
+      const inactiveSession = await prisma.session.create({
+        data: {
+          id: `sess-inactive-${Date.now()}`,
+          userId: provisionedOwner.userId,
+          token: inactiveToken,
+          credentialVersion: credVer,
+          createdAt: new Date(Date.now() - 75 * 60 * 1000),
+          updatedAt: new Date(Date.now() - 62 * 60 * 1000), // Inactive for 62 minutes
+          expiresAt: new Date(Date.now() + 10 * 3600 * 1000),
+        },
+      });
+      inactiveSessionId = inactiveSession.id;
+
+      try {
+        await requireActor({ headers: makeSessionHeaders(inactiveToken) });
+        expect.unreachable('Should have rejected inactive session');
+      } catch (err) {
+        expect(err).toBeInstanceOf(AuthenticationError);
+        const authErr = err as AuthenticationError;
+        expect(authErr.code).toBe('SESSION_INACTIVE');
+      }
+
+      // Proves the inactive session was evicted/deleted from database
+      const checkDb = await prisma.session.findUnique({
+        where: { id: inactiveSession.id },
+      });
+      expect(checkDb).toBeNull();
+    } finally {
+      await prisma.session.deleteMany({ where: { id: midIdleSession.id } });
+      if (inactiveSessionId) {
+        await prisma.session.deleteMany({ where: { id: inactiveSessionId } });
+      }
+      if (priorAccount) {
+        await prisma.account.update({
+          where: { id: priorAccount.id },
+          data: { updatedAt: priorAccount.updatedAt },
+        });
+      }
+    }
   });
 
   it('enforces 12-hour maximum lifetime session expiry server-side', async () => {
@@ -1533,15 +1611,15 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
   it('evicts inactive and expired sessions at route handler before library execution (R03)', async () => {
     const prisma = getPrismaClient();
 
-    // 1. Inactive session (> 30 mins)
+    // 1. Inactive session (> 60 mins)
     const inactiveToken = `route-inactive-${Date.now()}`;
     const inactiveSession = await prisma.session.create({
       data: {
         id: `sess-route-inactive-${Date.now()}`,
         userId: provisionedOwner.userId,
         token: inactiveToken,
-        createdAt: new Date(Date.now() - 40 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 32 * 60 * 1000),
+        createdAt: new Date(Date.now() - 75 * 60 * 1000),
+        updatedAt: new Date(Date.now() - 62 * 60 * 1000),
         expiresAt: new Date(Date.now() + 10 * 3600 * 1000),
       },
     });
@@ -1624,16 +1702,16 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       }
     }
 
-    // 1. Create a consistently aged session: 40 mins old, 31 mins idle (inactive), credentials predate login, 11h remaining
+    // 1. Create a consistently aged session: 75 mins old, 61 mins idle (inactive), credentials predate login, 10h remaining
     const idlePlainToken = `plain-idle-${Date.now()}`;
     const idlePlainSession = await prisma.session.create({
       data: {
         id: `sess-plain-idle-${Date.now()}`,
         userId: targetUserId,
         token: idlePlainToken,
-        createdAt: new Date(Date.now() - 40 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 31 * 60 * 1000), // 31 mins idle (> 30m timeout)
-        expiresAt: new Date(Date.now() + 11 * 3600 * 1000),
+        createdAt: new Date(Date.now() - 75 * 60 * 1000),
+        updatedAt: new Date(Date.now() - 61 * 60 * 1000), // 61 mins idle (> 60m timeout)
+        expiresAt: new Date(Date.now() + 10 * 3600 * 1000),
       },
     });
 
@@ -1665,9 +1743,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         id: `sess-plain-idle-2-${Date.now()}`,
         userId: targetUserId,
         token: idlePlainToken2,
-        createdAt: new Date(Date.now() - 40 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 31 * 60 * 1000),
-        expiresAt: new Date(Date.now() + 11 * 3600 * 1000),
+        createdAt: new Date(Date.now() - 75 * 60 * 1000),
+        updatedAt: new Date(Date.now() - 61 * 60 * 1000),
+        expiresAt: new Date(Date.now() + 10 * 3600 * 1000),
       },
     });
 
@@ -1736,15 +1814,15 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       })).id;
     }
 
-    // Create an idle session (> 30 mins)
+    // Create an idle session (> 60 mins)
     const idleToken = `secure-idle-${Date.now()}`;
     await prisma.session.create({
       data: {
         id: `sess-sec-idle-${Date.now()}`,
         userId: targetUserId,
         token: idleToken,
-        createdAt: new Date(Date.now() - 40 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 32 * 60 * 1000),
+        createdAt: new Date(Date.now() - 75 * 60 * 1000),
+        updatedAt: new Date(Date.now() - 62 * 60 * 1000),
         expiresAt: new Date(Date.now() + 10 * 3600 * 1000),
       },
     });
@@ -1795,6 +1873,18 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         token: sessionAToken,
         expiresAt: new Date(Date.now() + 12 * 3600 * 1000),
       },
+    });
+    const ownerForR04 = await prisma.user.findUniqueOrThrow({
+      where: { id: provisionedOwner.userId },
+      select: { credentialVersion: true },
+    });
+    await recordStrongAuthProof(prisma, {
+      sessionId: sessionA.id,
+      userId: provisionedOwner.userId,
+      credentialVersion: ownerForR04.credentialVersion,
+      method: 'password_totp',
+      verifiedAt: new Date(),
+      freshUntil: new Date(Date.now() + 10 * 60_000),
     });
 
     const sessionB = await prisma.session.create({
@@ -2380,13 +2470,25 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       where: { identifier: `password-lockout:${provisionedOwner.userId}` },
     });
     const testSessionToken = `sess-r09-${Date.now()}`;
-    await prisma.session.create({
+    const r09Session = await prisma.session.create({
       data: {
         id: `sess-r09-id-${Date.now()}`,
         userId: provisionedOwner.userId,
         token: testSessionToken,
         expiresAt: new Date(Date.now() + 12 * 3600 * 1000),
       },
+    });
+    const ownerForR09 = await prisma.user.findUniqueOrThrow({
+      where: { id: provisionedOwner.userId },
+      select: { credentialVersion: true },
+    });
+    await recordStrongAuthProof(prisma, {
+      sessionId: r09Session.id,
+      userId: provisionedOwner.userId,
+      credentialVersion: ownerForR09.credentialVersion,
+      method: 'password_totp',
+      verifiedAt: new Date(),
+      freshUntil: new Date(Date.now() + 10 * 60_000),
     });
     const actorA = await requireActor({ headers: makeSessionHeaders(testSessionToken) });
 
@@ -2453,13 +2555,25 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     });
 
     const testSessionToken = `sess-r09-race-${Date.now()}`;
-    await prisma.session.create({
+    const r09RaceSession = await prisma.session.create({
       data: {
         id: `sess-r09-race-id-${Date.now()}`,
         userId: provisionedOwner.userId,
         token: testSessionToken,
         expiresAt: new Date(Date.now() + 12 * 3600 * 1000),
       },
+    });
+    const ownerForR09Race = await prisma.user.findUniqueOrThrow({
+      where: { id: provisionedOwner.userId },
+      select: { credentialVersion: true },
+    });
+    await recordStrongAuthProof(prisma, {
+      sessionId: r09RaceSession.id,
+      userId: provisionedOwner.userId,
+      credentialVersion: ownerForR09Race.credentialVersion,
+      method: 'password_totp',
+      verifiedAt: new Date(),
+      freshUntil: new Date(Date.now() + 10 * 60_000),
     });
     const actor = await requireActor({ headers: makeSessionHeaders(testSessionToken) });
 
@@ -2678,7 +2792,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     const currentVersion = ownerUser?.credentialVersion ?? 1;
 
     const testSessionToken = `sess-f06-${Date.now()}`;
-    await prisma.session.create({
+    const f06Session = await prisma.session.create({
       data: {
         id: `sess-f06-id-${Date.now()}`,
         userId: provisionedOwner.userId,
@@ -2686,6 +2800,14 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         expiresAt: new Date(Date.now() + 12 * 3600 * 1000),
         credentialVersion: currentVersion,
       },
+    });
+    await recordStrongAuthProof(prisma, {
+      sessionId: f06Session.id,
+      userId: provisionedOwner.userId,
+      credentialVersion: currentVersion,
+      method: 'password_totp',
+      verifiedAt: new Date(),
+      freshUntil: new Date(Date.now() + 10 * 60_000),
     });
     const sessionCookieHeader = `better-auth.session_token=${signSessionTokenCookie(testSessionToken, getEnv().BETTER_AUTH_SECRET)}`;
 
@@ -3341,7 +3463,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     const ownerUser = await prisma.user.findUnique({ where: { id: provisionedOwner.userId } });
     const currentVersion = ownerUser?.credentialVersion ?? 1;
 
-    await prisma.session.create({
+    const r12RotFailSession = await prisma.session.create({
       data: {
         id: `sess-r12-rotfail-id-${Date.now()}`,
         userId: provisionedOwner.userId,
@@ -3349,6 +3471,14 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         expiresAt: new Date(Date.now() + 12 * 3600 * 1000),
         credentialVersion: currentVersion,
       },
+    });
+    await recordStrongAuthProof(prisma, {
+      sessionId: r12RotFailSession.id,
+      userId: provisionedOwner.userId,
+      credentialVersion: currentVersion,
+      method: 'password_totp',
+      verifiedAt: new Date(),
+      freshUntil: new Date(Date.now() + 10 * 60_000),
     });
 
     const sessionCookieHeader = `better-auth.session_token=${signSessionTokenCookie(testSessionToken, env.BETTER_AUTH_SECRET)}`;
@@ -3857,13 +3987,13 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     // 3. POST /api/auth/sign-out and /api/auth/sign-in/email bypass inactivity 401 eviction
     const inactiveSignOutToken = `inactive-signout-${crypto.randomUUID()}`;
     const inactiveSignOutSessionId = `sess-so-${crypto.randomUUID()}`;
-    const inactiveUpdatedAt = new Date(Date.now() - 40 * 60 * 1000);
+    const inactiveUpdatedAt = new Date(Date.now() - 65 * 60 * 1000);
     await prisma.session.create({
       data: {
         id: inactiveSignOutSessionId,
         userId: provisionedOwner.userId,
         token: inactiveSignOutToken,
-        createdAt: new Date(Date.now() - 50 * 60 * 1000),
+        createdAt: new Date(Date.now() - 75 * 60 * 1000),
         updatedAt: inactiveUpdatedAt,
         expiresAt: new Date(Date.now() + 6 * 3600 * 1000),
         credentialVersion: 1,
@@ -3888,7 +4018,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         id: `sess-si-${crypto.randomUUID()}`,
         userId: provisionedOwner.userId,
         token: inactiveSignInToken,
-        createdAt: new Date(Date.now() - 50 * 60 * 1000),
+        createdAt: new Date(Date.now() - 75 * 60 * 1000),
         updatedAt: inactiveUpdatedAt,
         expiresAt: new Date(Date.now() + 6 * 3600 * 1000),
         credentialVersion: 1,
@@ -4513,6 +4643,7 @@ describe('R14 atomic credential rotation and application namespace isolation', (
       '20261114000000_credential_version',
       '20261117000000_parties_communication_poa',
       '20261122010000_audit_password_rotation',
+      '20261229000000_add_remembered_browser',
     ]) {
       await fixture.pool.query(fs.readFileSync(path.resolve('prisma/migrations', migration, 'migration.sql'), 'utf8'));
     }
@@ -4552,7 +4683,16 @@ describe('R14 atomic credential rotation and application namespace isolation', (
 
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('private, no-store');
-    expect(await response.json()).toEqual({ actorId: owner.user.id, sessionId: before.id, role: 'OWNER', name: owner.user.name, email: owner.user.email });
+    expect(await response.json()).toEqual({
+      actorId: owner.user.id,
+      sessionId: before.id,
+      role: 'OWNER',
+      name: owner.user.name,
+      email: owner.user.email,
+      resumed: false,
+      sessionExpiresAt: expect.any(String),
+      rememberedBrowserExpiresAt: null,
+    });
     expect(await getSessionRow()).toEqual(before);
   });
 

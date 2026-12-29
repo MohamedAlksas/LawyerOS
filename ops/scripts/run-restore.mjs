@@ -1481,6 +1481,7 @@ export async function runCleanRestore(opts) {
     await client.connect();
     let identitiesVerifiedCount = 0;
     let revokedSessionsCount = 0;
+    let revokedRememberedBrowsersCount = 0;
     let verifiedCounts = {};
     let jobsPendingCount = 0;
     let remindersPendingCount = 0;
@@ -1750,9 +1751,16 @@ export async function runCleanRestore(opts) {
       );
       remindersPendingCount = Number(remCountRes.rows[0]?.cnt ?? 0);
 
-      // 5g. Revoke ALL pre-restore sessions and bump credentialVersion
+      // 5g. Revoke ALL pre-restore sessions, remembered browsers (when present), and bump credentialVersion
       const delSess = await client.query(`DELETE FROM "session"`);
       revokedSessionsCount = delSess.rowCount ?? 0;
+      const rbTblRes = await client.query(
+        `SELECT to_regclass('public.remembered_browser') AS rb_tbl`
+      );
+      if (rbTblRes.rows[0]?.rb_tbl) {
+        const delRb = await client.query(`DELETE FROM "remembered_browser"`);
+        revokedRememberedBrowsersCount = delRb.rowCount ?? 0;
+      }
       await client.query(`DELETE FROM "verification"`);
       await client.query(`UPDATE "user" SET "credentialVersion" = "credentialVersion" + 1`);
 
@@ -1933,6 +1941,7 @@ export async function runCleanRestore(opts) {
         identitiesVerifiedCount,
         verifiedKeyIds: Array.from(verifiedKeyIds).sort(),
         revokedSessionsCount,
+        revokedRememberedBrowsersCount,
         jobsPendingForReview: jobsPendingCount,
         remindersPendingForReview: remindersPendingCount,
         reconciledInheritedBackupId,

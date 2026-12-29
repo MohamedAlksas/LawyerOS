@@ -18,6 +18,7 @@ import {
   isIdempotencyUniqueConflict,
 } from '@/lib/idempotency';
 import { assertAuthorized } from '@/modules/identity/authorize';
+import { isRememberedBrowserWithinCap } from '@/modules/identity/remembered-browsers';
 import { INACTIVITY_TIMEOUT_MS, MAX_SESSION_LIFETIME_MS } from '@/modules/identity/session-limits';
 import { type Actor, AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import {
@@ -682,7 +683,7 @@ async function verifyJobActorAndSession(
   requestedSessionId: string | null,
   now: Date
 ): Promise<Actor> {
-  if (!requestedSessionId) {
+  if (!requestedSessionId || requestedSessionId.startsWith('rb:')) {
     throw new AuthenticationError('UNAUTHENTICATED', 'لا توجد جلسة نشطة مرتبطة بطلب التصدير.');
   }
 
@@ -722,6 +723,21 @@ async function verifyJobActorAndSession(
       createdAt: true,
       updatedAt: true,
       credentialVersion: true,
+      rememberedBrowserSession: {
+        select: {
+          freshUntil: true,
+          rememberedBrowser: {
+            select: {
+              id: true,
+              userId: true,
+              credentialVersion: true,
+              createdAt: true,
+              expiresAt: true,
+              revokedAt: true,
+            },
+          },
+        },
+      },
     },
   });
   const nowMs = now.getTime();
@@ -729,7 +745,25 @@ async function verifyJobActorAndSession(
     !session ||
     session.userId !== user.id ||
     session.expiresAt <= now ||
-    session.credentialVersion !== user.credentialVersion ||
+    session.credentialVersion !== user.credentialVersion
+  ) {
+    throw new AuthenticationError('SESSION_EXPIRED', 'انتهت صلاحية الجلسة أو تم إلغاؤها قبل تنفيذ التصدير.');
+  }
+
+  const linkedRb = session.rememberedBrowserSession?.rememberedBrowser;
+  if (session.rememberedBrowserSession) {
+    if (
+      !linkedRb ||
+      linkedRb.userId !== user.id ||
+      linkedRb.credentialVersion !== user.credentialVersion ||
+      !isRememberedBrowserWithinCap(linkedRb, nowMs)
+    ) {
+      throw new AuthenticationError(
+        'SESSION_EXPIRED',
+        'انتهت صلاحية المتصفح المتذكّر أو تم إلغاؤه قبل تنفيذ التصدير.'
+      );
+    }
+  } else if (
     nowMs - session.createdAt.getTime() > MAX_SESSION_LIFETIME_MS ||
     nowMs - session.updatedAt.getTime() > INACTIVITY_TIMEOUT_MS
   ) {

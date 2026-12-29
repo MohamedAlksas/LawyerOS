@@ -88,6 +88,34 @@ const ownerActor = {
   twoFactorVerified: true,
 };
 
+function makeFreshStrongAuthProofRow(sessionId = ownerActor.sessionId, userId = ownerActor.id) {
+  const now = new Date();
+  const freshUntil = new Date(now.getTime() + 10 * 60 * 1000);
+  return {
+    id: 'proof-1',
+    identifier: `strong-auth-proof:${sessionId}`,
+    value: JSON.stringify({
+      userId,
+      credentialVersion: 1,
+      method: 'password_totp',
+      verifiedAt: now.toISOString(),
+      freshUntil: freshUntil.toISOString(),
+    }),
+    expiresAt: freshUntil,
+  };
+}
+
+function makeFreshSessionRow(sessionId = ownerActor.sessionId, userId = ownerActor.id) {
+  return {
+    id: sessionId,
+    userId,
+    createdAt: new Date(),
+    credentialVersion: 1,
+    user: { role: 'OWNER', twoFactorEnabled: true, credentialVersion: 1 },
+    rememberedBrowserSession: null,
+  };
+}
+
 describe('UI shell & identity bug fixes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -138,11 +166,31 @@ describe('UI shell & identity bug fixes', () => {
       twoFactor: {
         update: twoFactorUpdateSpy,
       },
+      rememberedBrowser: {
+        findMany: vi.fn(async () => []),
+        updateMany: vi.fn(async () => ({ count: 0 })),
+      },
+      rememberedBrowserSession: {
+        findMany: vi.fn(async () => []),
+        deleteMany: vi.fn(async () => ({ count: 0 })),
+      },
+      session: {
+        deleteMany: vi.fn(async () => ({ count: 0 })),
+      },
     };
 
     const prisma = {
+      session: {
+        findFirst: vi.fn(async () => makeFreshSessionRow()),
+      },
       verification: {
-        findFirst: vi.fn(async () => null),
+        findFirst: vi.fn(async ({ where }: { where?: { identifier?: string } }) => {
+          if (where?.identifier?.startsWith('strong-auth-proof:')) {
+            return makeFreshStrongAuthProofRow();
+          }
+          return null;
+        }),
+        deleteMany: vi.fn(async () => ({ count: 0 })),
       },
       twoFactor: {
         findFirst: vi.fn(async () => ({ lockedUntil: null })),
@@ -174,6 +222,32 @@ describe('UI shell & identity bug fixes', () => {
       tx,
       expect.objectContaining({ action: 'REGENERATE_RECOVERY_CODES' })
     );
+  });
+
+  it('#15: regenerateRecoveryCodes rejects non-fresh session with SESSION_NOT_FRESH before touching twoFactor or lockout', async () => {
+    const txSpy = vi.fn();
+    const prisma = {
+      session: {
+        findFirst: vi.fn(async () => makeFreshSessionRow()),
+      },
+      verification: {
+        findFirst: vi.fn(async () => null),
+        deleteMany: vi.fn(async () => ({ count: 0 })),
+      },
+      twoFactor: {
+        findFirst: vi.fn(),
+      },
+      $transaction: txSpy,
+    };
+
+    mockGetPrismaClient.mockReturnValue(prisma);
+
+    await expect(regenerateRecoveryCodes(ownerActor, 'correct-password')).rejects.toMatchObject({
+      code: 'SESSION_NOT_FRESH',
+    });
+    expect(prisma.twoFactor.findFirst).not.toHaveBeenCalled();
+    expect(txSpy).not.toHaveBeenCalled();
+    expect(mockVerifyPassword).not.toHaveBeenCalled();
   });
 
   it('#15: regenerateRecoveryCodes records auth failure outside the outer transaction on invalid password', async () => {
@@ -211,8 +285,17 @@ describe('UI shell & identity bug fixes', () => {
     };
 
     const prisma = {
+      session: {
+        findFirst: vi.fn(async () => makeFreshSessionRow()),
+      },
       verification: {
-        findFirst: vi.fn(async () => null),
+        findFirst: vi.fn(async ({ where }: { where?: { identifier?: string } }) => {
+          if (where?.identifier?.startsWith('strong-auth-proof:')) {
+            return makeFreshStrongAuthProofRow();
+          }
+          return null;
+        }),
+        deleteMany: vi.fn(async () => ({ count: 0 })),
       },
       twoFactor: {
         findFirst: vi.fn(async () => ({ lockedUntil: null })),
@@ -263,28 +346,77 @@ describe('UI shell & identity bug fixes', () => {
     const replaceMock = vi.fn();
     const dispatchMock = vi.fn();
     vi.stubGlobal('window', {
-      location: { replace: replaceMock },
+      location: { replace: replaceMock, origin: 'http://localhost:3190' },
       dispatchEvent: dispatchMock,
       removeEventListener: vi.fn(),
     });
     vi.stubGlobal('Event', class MockEvent { constructor(public type: string) {} });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          serverRevocationConfirmed: true,
+          localCookiesCleared: true,
+          rememberedBrowserRevocation: 'absent',
+        }),
+      }))
+    );
 
-    mockSignOut.mockResolvedValue({ data: { success: true }, error: null });
     await signOutAndReset();
 
     expect(dispatchMock).toHaveBeenCalledTimes(1);
     expect(replaceMock).toHaveBeenCalledWith('/login');
   });
 
+  it('#4: signOutAndReset redirects to /login?signout=incomplete when server revocation is incomplete after local cookie clear', async () => {
+    const replaceMock = vi.fn();
+    const dispatchMock = vi.fn();
+    vi.stubGlobal('window', {
+      location: { replace: replaceMock, origin: 'http://localhost:3190' },
+      dispatchEvent: dispatchMock,
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal('Event', class MockEvent { constructor(public type: string) {} });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 503,
+        json: async () => ({
+          success: false,
+          code: 'SIGN_OUT_REVOCATION_INCOMPLETE',
+          localCookiesCleared: true,
+          serverRevocationConfirmed: false,
+        }),
+      }))
+    );
+
+    const res = await signOutAndReset();
+
+    expect(res?.error).toBeNull();
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    expect(replaceMock).toHaveBeenCalledWith('/login?signout=incomplete');
+  });
+
   it('#4: signOutAndReset does not redirect when signOut returns a non-401 error', async () => {
     const replaceMock = vi.fn();
     vi.stubGlobal('window', {
-      location: { replace: replaceMock },
+      location: { replace: replaceMock, origin: 'http://localhost:3190' },
       dispatchEvent: vi.fn(),
       removeEventListener: vi.fn(),
     });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 500,
+        json: async () => ({ error: 'Server error' }),
+      }))
+    );
 
-    mockSignOut.mockResolvedValue({ data: null, error: { status: 500, message: 'Server error' } });
     const res = await signOutAndReset();
 
     expect(res?.error?.status).toBe(500);

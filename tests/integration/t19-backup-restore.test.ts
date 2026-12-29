@@ -237,6 +237,7 @@ const T19_MIG_1 = '20261221000000_t19_backup_runs_and_gate';
 const T19_MIG_2 = '20261221010000_t19_restore_drill_evidence';
 const T19_MIG_3 = '20261222000000_t19_restore_stage_metrics';
 const PASSKEY_MIG = '20261227000000_add_passkey';
+const REMEMBERED_BROWSER_MIG = '20261229000000_add_remembered_browser';
 
 interface ExpectedRetentionInput {
   id: string;
@@ -946,15 +947,22 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     }
   }, 60_000);
 
-  it('Migration upgrade: upgrades T18 (50->54) & T19 R1 (52->54) preserving rows & pins, and verifies fresh 54 schema', async () => {
+  it('Migration upgrade: upgrades T18 (50->55) & T19 R1 (52->55) preserving rows & pins, and verifies fresh 55 schema', async () => {
     const upgUrl = await createEmptySiblingDb(baseTestDbUrl, upgradeDbName);
     const migRoot = path.resolve(REPO_ROOT, 'prisma/migrations');
     const allMigDirs = fs.readdirSync(migRoot, { withFileTypes: true })
       .filter((d) => d.isDirectory())
       .map((d) => d.name)
       .sort();
-    expect(allMigDirs.length).toBe(54);
-    const preT19 = allMigDirs.filter((n) => n !== T19_MIG_1 && n !== T19_MIG_2 && n !== T19_MIG_3 && n !== PASSKEY_MIG);
+    expect(allMigDirs.length).toBe(55);
+    const preT19 = allMigDirs.filter(
+      (n) =>
+        n !== T19_MIG_1 &&
+        n !== T19_MIG_2 &&
+        n !== T19_MIG_3 &&
+        n !== PASSKEY_MIG &&
+        n !== REMEMBERED_BROWSER_MIG
+    );
     expect(preT19.length).toBe(50);
 
     const client = new Client({ connectionString: upgUrl });
@@ -1011,10 +1019,15 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       runPrismaMigrateDeploy(upgUrl);
 
       const migCountRes = await client.query(`SELECT COUNT(*)::int AS cnt FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL`);
-      expect(migCountRes.rows[0].cnt).toBe(54);
+      expect(migCountRes.rows[0].cnt).toBe(55);
 
       const upgPasskeyTblRes = await client.query(`SELECT to_regclass('public.passkey') AS passkey_tbl`);
       expect(upgPasskeyTblRes.rows[0].passkey_tbl).toBeTruthy();
+      const upgRbTblRes = await client.query(
+        `SELECT to_regclass('public.remembered_browser') AS rb_tbl, to_regclass('public.remembered_browser_session') AS rbs_tbl`
+      );
+      expect(upgRbTblRes.rows[0].rb_tbl).toBeTruthy();
+      expect(upgRbTblRes.rows[0].rbs_tbl).toBeTruthy();
 
       const pinRes = await client.query(`SELECT "backup_id" FROM "backup_file_pin" WHERE "backup_id" = 'bkp-legacy-01'`);
       expect(pinRes.rowCount).toBe(1);
@@ -1024,7 +1037,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       );
       expect(idxRes.rowCount).toBe(4);
 
-      // Verify upgrade from T19 R1 (52 -> 54) preserving existing restore_verification_record & restore_drill_evidence
+      // Verify upgrade from T19 R1 (52 -> 55) preserving existing restore_verification_record & restore_drill_evidence
       const r1DbName = `lawoffice_t19_r1upg_${process.pid}_${Date.now()}`;
       createdExtraDbNames.push(r1DbName);
       const r1Url = await createEmptySiblingDb(baseTestDbUrl, r1DbName);
@@ -1043,7 +1056,9 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
             "applied_steps_count" INTEGER NOT NULL DEFAULT 0
           )
         `);
-        const preR2 = allMigDirs.filter((n) => n !== T19_MIG_3 && n !== PASSKEY_MIG);
+        const preR2 = allMigDirs.filter(
+          (n) => n !== T19_MIG_3 && n !== PASSKEY_MIG && n !== REMEMBERED_BROWSER_MIG
+        );
         expect(preR2.length).toBe(52);
         for (const name of preR2) {
           const sql = fs.readFileSync(path.join(migRoot, name, 'migration.sql'));
@@ -1073,7 +1088,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         runPrismaMigrateDeploy(r1Url);
         expect(
           (await r1Client.query(`SELECT COUNT(*)::int AS cnt FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL`)).rows[0].cnt
-        ).toBe(54);
+        ).toBe(55);
         expect(
           (await r1Client.query(`SELECT to_regclass('public.passkey') AS passkey_tbl`)).rows[0].passkey_tbl
         ).toBeTruthy();
@@ -1099,12 +1114,12 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         await r1Client.end().catch(() => {});
       }
 
-      // Verify fresh DB also has all 54 migrations, passkey table, and restore_drill_stage_timing constraints
+      // Verify fresh DB also has all 55 migrations, passkey & remembered_browser tables, and restore_drill_stage_timing constraints
       const freshClient = new Client({ connectionString: srcDbUrl });
       await freshClient.connect();
       try {
         const fMig = await freshClient.query(`SELECT COUNT(*)::int AS cnt FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL`);
-        expect(fMig.rows[0].cnt).toBe(54);
+        expect(fMig.rows[0].cnt).toBe(55);
         const fPasskey = await freshClient.query(`SELECT to_regclass('public.passkey') AS passkey_tbl`);
         expect(fPasskey.rows[0].passkey_tbl).toBeTruthy();
         const fIdx = await freshClient.query(
@@ -5921,10 +5936,14 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       expect(resA.resticSnapshotId).toBe(bkpOut.resticSnapshotId);
       expect(resA.originalSchemaMigrationCount).toBe(52);
       expect(resA.originalLatestMigrationName).toBe(LEGACY_C6A7495_LATEST_MIGRATION);
-      expect(resA.destinationSchemaMigrationCount).toBe(54);
-      expect(resA.destinationLatestMigrationName).toBe('20261227000000_add_passkey');
+      expect(resA.destinationSchemaMigrationCount).toBe(55);
+      expect(resA.destinationLatestMigrationName).toBe('20261229000000_add_remembered_browser');
       expect(resA.destinationSchemaUpgraded).toBe(true);
-      expect(resA.destinationAppliedMigrations).toEqual([T19_MIG_3, '20261227000000_add_passkey']);
+      expect(resA.destinationAppliedMigrations).toEqual([
+        T19_MIG_3,
+        '20261227000000_add_passkey',
+        '20261229000000_add_remembered_browser',
+      ]);
       expect(resA.appReleaseVersion).toBeNull();
       expect(resA.gitRevision).toBeNull();
       expect(resA.legacyReleaseMetadataWaived).toBe(true);
@@ -6021,7 +6040,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       const cliOut = JSON.parse(cliOk.stdout) as Record<string, unknown>;
       expect(cliOut.recoveryMode).toBe('ARCHIVAL_LEGACY_INSPECTION');
       expect(cliOut.originalSchemaMigrationCount).toBe(52);
-      expect(cliOut.destinationSchemaMigrationCount).toBe(54);
+      expect(cliOut.destinationSchemaMigrationCount).toBe(55);
       expect(cliOut.legacyReleaseMetadataWaived).toBe(true);
 
       // NEGATIVE 2 (Target B): Ordinary Stage 2 certification MUST refuse waived snapshot (NOT ReferenceError!)
