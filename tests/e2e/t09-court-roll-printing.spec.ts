@@ -306,9 +306,18 @@ test.describe('T20 Court Roll Printing E2E', () => {
     const startAgendaUrl = `/agenda?view=week&anchorDate=${cairoToday}&courtId=${courtAId}&types=HEARING`;
     await page.goto(startAgendaUrl);
     await expectShellReady(page);
-    await expect(page.getByTestId('agenda-court-roll-button')).toBeVisible();
+    const rollLink = page.getByTestId('agenda-court-roll-button');
+    await expect(rollLink).toBeVisible();
+    const dateBox = await page.getByTestId('agenda-date-input').boundingBox();
+    const rollBox = await rollLink.boundingBox();
+    if (!dateBox || !rollBox) throw new Error('Missing agenda date or roll control');
+    expect(rollBox.x + rollBox.width).toBeLessThan(dateBox.x);
+    expect(Math.abs(rollBox.y - dateBox.y)).toBeLessThan(dateBox.height / 2);
 
-    await page.getByTestId('agenda-court-roll-button').click();
+    await page.getByTestId('agenda-next-period').focus();
+    expect(await tabToTestId(page, 'agenda-court-roll-button', 3)).toBe(true);
+    await expectVisibleFocus(page, rollLink);
+    await page.keyboard.press('Enter');
     await expect(page).toHaveURL(/\/agenda\/court-roll\?/);
     await expect(page.getByTestId('court-roll-sheet')).toBeVisible();
 

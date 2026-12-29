@@ -1481,22 +1481,6 @@ export function AgendaView({
                 <IconCourt className="w-4 h-4 text-[#15594B] shrink-0" />
                 <span className="break-words">وضع المحكمة</span>
               </button>
-              <Link
-                href={buildCourtRollHref({
-                  view,
-                  anchorDate,
-                  selectedMonthDate,
-                  courtId,
-                  itemType,
-                  includeCompleted,
-                  agenda,
-                })}
-                data-testid="agenda-court-roll-button"
-                className="px-3 py-2 bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold rounded-[10px] border border-[#D7E0D9] min-h-[44px] max-w-full inline-flex flex-wrap items-center justify-center gap-1.5 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
-              >
-                <IconPrint className="w-4 h-4 text-[#15594B] shrink-0" />
-                <span className="break-words">طباعة رول الجلسات</span>
-              </Link>
               <button
                 type="button"
                 data-testid="agenda-refresh-button"
@@ -1612,30 +1596,22 @@ export function AgendaView({
                 </button>
               )}
             </div>
-            <div className="flex flex-wrap gap-2 min-w-0">
-              <button
-                type="button"
-                data-testid="agenda-print-button"
-                disabled={isLoading || !agenda || Boolean(loadError)}
-                onClick={() => window.print()}
-                className="px-4 py-2 bg-[#15594B] hover:bg-[#0D473B] disabled:opacity-50 text-white text-sm font-bold rounded-[10px] min-h-[44px] max-w-full inline-flex flex-wrap items-center justify-center gap-1.5 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
-              >
-                <IconPrint className="w-4 h-4 shrink-0" />
-                <span className="break-words">طباعة كشف الأجندة</span>
-              </button>
-              <Link
-                href={
-                  agenda
-                    ? `/reports?reportType=HEARING_LIST&dateFrom=${encodeURIComponent(agenda.rangeStart)}&dateTo=${encodeURIComponent(agenda.rangeEnd)}`
-                    : '/reports?reportType=HEARING_LIST'
-                }
-                data-testid="agenda-export-pdf-link"
-                className="px-3.5 py-2 bg-white hover:bg-[#F5F9F6] text-[#15594B] text-sm font-bold rounded-[10px] border border-[#15594B]/40 min-h-[44px] max-w-full inline-flex flex-wrap items-center justify-center gap-1.5 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
-              >
-                <IconPrint className="w-4 h-4 shrink-0" />
-                <span className="break-words">تصدير <bdi dir="ltr">PDF / CSV</bdi></span>
-              </Link>
-            </div>
+            <Link
+              href={buildCourtRollHref({
+                view,
+                anchorDate,
+                selectedMonthDate,
+                courtId,
+                itemType,
+                includeCompleted,
+                agenda,
+              })}
+              data-testid="agenda-court-roll-button"
+              className="inline-flex w-full sm:w-auto min-h-[44px] max-w-full items-center justify-center gap-1.5 px-4 py-2 bg-[#15594B] hover:bg-[#0D473B] text-white text-sm font-bold rounded-[10px] diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
+            >
+              <IconPrint className="w-4 h-4 shrink-0" />
+              <span className="min-w-0 break-words">طباعة رول الجلسات</span>
+            </Link>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-[#E8F2ED] min-w-0 max-w-full">
             <div className="space-y-1 min-w-0">

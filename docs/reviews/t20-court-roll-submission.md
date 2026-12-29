@@ -6,10 +6,16 @@
 - **Implementation frozen SHA:** `8b73962fc34bf7cecc902cc93ac7470978e8d3c3` (following initial frozen checkpoint `3b5648378d6920d2d0062bc2d167122e365c0f7c` and accessibility remediation commit)
 - **Local HEAD / independently verified remote pushed SHA:** Initial submission pushed at `1d6c9789593d033db201359f1715832714d58ec0`; final PR-URL sync commit HEAD is verified independently via `git rev-parse HEAD`, `git ls-remote`, and PR #48 `headRefOid` (see PR body and submission summary)
 
+## Owner follow-up — one print action in Agenda
+
+The primary «طباعة رول الجلسات» link replaces both shortcuts in the date row. Below 1024 px, expand «التاريخ والفلاتر والطباعة» to reach it. The list of hearings can still be exported from Reports. Earlier screenshots and audit results describe the initial submission.
+
+Local checks on the updated implementation with synthetic data passed: Next.js production build, TypeScript, ESLint on the three edited source/test files, and seven focused T09 Playwright cases (court roll and TC-06c). The desktop test verifies alignment and keyboard activation. A separate local toolbar check covered 320, 390, 768 and 1440 px and 200% text scaling. No physical print job was sent.
+
 ## Changed files
 
 Modified existing files (5):
-- `src/components/productivity/agenda-view.tsx` — adds `<Link data-testid="agenda-court-roll-button">` labeled «طباعة رول الجلسات» passing the active agenda filter state and `returnTo`; leaves Court Mode, `agenda-print-button`, `agenda-export-pdf-link`, and the existing `hidden print:block` block untouched.
+- `src/components/productivity/agenda-view.tsx` — adds `<Link data-testid="agenda-court-roll-button">` labeled «طباعة رول الجلسات» passing the active agenda filter state and `returnTo`; the owner follow-up places this single primary print link alongside the date controls and removes the old print and export shortcuts. Court Mode, the browser print stylesheet and exports in Reports remain available.
 - `src/modules/operations/export-http.ts` — maps `CourtRollSnapshotChangedError` to HTTP `409` `{ success: false, code: 'SNAPSHOT_CHANGED', error, currentSnapshotHash }` with `EXPORT_NO_STORE_HEADERS`.
 - `src/modules/operations/index.ts` — exports court-roll types, data, shared helpers, and `renderCourtRollPrintHtml`.
 - `src/modules/operations/pdf-renderer.ts` — additive optional `displayHeaderFooter?: boolean` (default `true`) and `margin?: RenderPdfMargin` (defaults unchanged); skips header/footer templates when `displayHeaderFooter === false`.
@@ -124,7 +130,7 @@ Host environment: `Microsoft Windows 11 Pro Build 26300 (10.0.26300)`, `Node v26
 ## Manual demo steps and observations
 
 1. Sign in as synthetic `OWNER` with TOTP and navigate to `/agenda`.
-2. Click «طباعة رول الجلسات» beside «وضع المحكمة» to open `/agenda/court-roll` with preserved agenda filters and `returnTo`.
+2. On narrow screens expand «التاريخ والفلاتر والطباعة». Select «طباعة رول الجلسات» in the date controls to open `/agenda/court-roll` with preserved agenda filters and `returnTo`.
 3. Exercise `اليوم`, `غداً`, `هذا الأسبوع`, `الأسبوع القادم`, inclusive `فترة مخصصة` (confirming inverted-range alert, `aria-invalid`, and focus movement), and court selector.
 4. Confirm exact 8 RTL columns, `١`-restarting daily dividers, `أول جلسة` / previous-hearing notes, warning notices on unreviewed/incomplete history, and completely blank `رول` and `القرار` cells.
 5. Click «حفظ كملف PDF» and «طباعة» to verify parity, A4 portrait black-on-white styling, and `409 SNAPSHOT_CHANGED` blocking if data mutates after preview.

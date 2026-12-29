@@ -1061,9 +1061,15 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
         await tools.focus();
         await page.keyboard.press('Enter');
         await expect(tools).toHaveAttribute('aria-expanded', 'true');
-        await expect(page.getByTestId('agenda-print-button')).toBeVisible();
-        await expect(page.getByTestId('agenda-export-pdf-link')).toBeVisible();
       }
+      const rollLink = page.locator('#agenda-extra-tools').getByRole('link', {
+        name: 'طباعة رول الجلسات',
+        exact: true,
+      });
+      await expect(rollLink).toBeVisible();
+      await expect(page.getByTestId('agenda-court-roll-button')).toHaveCount(1);
+      await expect(page.getByRole('button', { name: 'طباعة كشف الأجندة' })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: /تصدير.*PDF.*CSV/ })).toHaveCount(0);
       await page.getByTestId('agenda-filter-court').selectOption(emptyCourt.id);
       if (width < 1024) {
         await page.getByTestId('agenda-tools-toggle').click();
