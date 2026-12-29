@@ -108,6 +108,7 @@ export function DesktopSidebar({
       <div className="min-w-0">
         <Link
           href="/"
+          data-diwan-landing=""
           className="flex flex-col items-start gap-1.5 mt-[26px] mb-8 mx-2 min-[1231px]:mx-3 min-w-0 rounded-[10px] text-white focus-visible:outline-[3px] focus-visible:outline-[#FFDB91] focus-visible:outline-offset-2"
         >
           <DiwanCompactLockup
