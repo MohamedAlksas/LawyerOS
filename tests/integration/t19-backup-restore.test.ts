@@ -83,6 +83,7 @@ import {
   BACKUP_GATE_LOCK_KEY,
   BACKUP_GATE_LOCK_NS,
   ensureLocalResticRepoInitialized,
+  verificationImage,
   PINNED_POSTGRES_IMAGE,
   readBuildReleaseIdentity as readBuildReleaseIdentityRaw,
   runPgTool as runPgToolRaw,
@@ -4735,6 +4736,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       [
         'services:',
         '  pg-tools:',
+        `    image: ${PINNED_POSTGRES_IMAGE}`,
         ...linuxUserLine,
         '    environment:',
         '      PATH: /canary-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
@@ -7465,6 +7467,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         `      - "${dockerOpsDir}:/probe:ro"`,
         `      - "${normMarkerDir}:/marker-out:rw"`,
         '  pg-tools:',
+        `    image: ${PINNED_POSTGRES_IMAGE}`,
         '    environment:',
         '      PATH: /probe-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
         '    volumes:',
@@ -7495,6 +7498,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       [
         'services:',
         '  pg-tools:',
+        `    image: ${PINNED_POSTGRES_IMAGE}`,
         '    environment:',
         '      PATH: /probe-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
         '    volumes:',
@@ -8150,8 +8154,9 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
 
   it('T19 R7-01: direct Node host commands inspect literal /etc/lawoffice/prod.env in isolated Linux container across Cases A-G', async () => {
     assertActiveDockerContextIsLocal();
-    const PINNED_NODE_IMAGE =
-      'public.ecr.aws/docker/library/node:26.13.0-bookworm-slim@sha256:add5c17c14752c54d2f3d519ec46a3815684d41c33f198bcb09fb998f7dcbf68';
+    const PINNED_NODE_IMAGE = verificationImage(
+      'public.ecr.aws/docker/library/node:26.13.0-bookworm-slim@sha256:add5c17c14752c54d2f3d519ec46a3815684d41c33f198bcb09fb998f7dcbf68'
+    );
 
     // Ensure pinned digest Node image is available locally (pull explicitly if absent on fresh CI runner; never use --pull always)
     const imgCheck = spawnSync('docker', ['image', 'inspect', PINNED_NODE_IMAGE], {

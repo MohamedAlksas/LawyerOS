@@ -3,8 +3,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 
-export const PINNED_POSTGRES_IMAGE =
-  'public.ecr.aws/docker/library/postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c';
+// Accept a registry choice from GitHub's disposable verification jobs only.
+// Neither image names nor versions/digests are taken from the environment.
+export function verificationImage(pinned, env = process.env) {
+  const upstream = 'public.ecr.aws/docker/library/';
+  if (env.GITHUB_ACTIONS !== 'true' || !pinned.startsWith(upstream)) return pinned;
+  const suffix = pinned.slice(upstream.length);
+  const match = /^(postgres|node):[\w.-]+@sha256:[0-9a-f]{64}$/.exec(suffix);
+  if (!match) return pinned;
+  switch (env[`DIWAN_CI_${match[1].toUpperCase()}_SOURCE`]) {
+    case 'ghcr': return 'ghcr.io/mohamedalksas/lawyeros-ci-' + suffix;
+    case 'hub': return 'docker.io/library/' + suffix;
+    case 'ecr':
+    case undefined: return pinned;
+    default: throw new Error('Unknown CI container source');
+  }
+}
+
+export const PINNED_POSTGRES_IMAGE = verificationImage(
+  'public.ecr.aws/docker/library/postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c'
+);
 
 export const PINNED_RESTIC_IMAGE =
   'docker.io/restic/restic:0.17.3@sha256:8f5a62b422a2cb1277ea0dd6e826fe1acf649e5b9f02d60e5268d5fd1976255a';

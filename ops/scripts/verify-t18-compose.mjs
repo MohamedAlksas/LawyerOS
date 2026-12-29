@@ -15,6 +15,7 @@ import {
   resolveAndMaterializeBaseline,
   verifyMigrationCompatibility,
 } from './release-baseline.mjs';
+import { verificationImage, PINNED_POSTGRES_IMAGE } from './backup-lib.mjs';
 import { verifyPdfContent } from './pdf-verify.mjs';
 import {
   assertDistinctReleaseArtifacts,
@@ -168,7 +169,7 @@ function setLinuxOwnership(filePath, uid, gid) {
   }
 }
 
-function buildAndLoadTarget(target, tag, _tmpRoot, platform, contextDir = REPO_ROOT, buildArgsExtra = {}) {
+function buildAndLoadTarget(target, tag, tmpRoot, platform, contextDir = REPO_ROOT, buildArgsExtra = {}) {
   const buildArgs = [
     'buildx',
     'build',
@@ -184,7 +185,18 @@ function buildAndLoadTarget(target, tag, _tmpRoot, platform, contextDir = REPO_R
   for (const [k, v] of Object.entries(buildArgsExtra)) {
     buildArgs.push('--build-arg', `${k}=${v}`);
   }
-  buildArgs.push('--load', '-f', path.join(contextDir, 'Dockerfile'), contextDir);
+  // Keep the candidate and verified prior archive intact. Substitute only the
+  // registry of an already digest-pinned Node FROM in a temporary build file.
+  let dockerfile = path.join(contextDir, 'Dockerfile');
+  if (process.env.GITHUB_ACTIONS === 'true' && process.env.DIWAN_CI_NODE_SOURCE) {
+    const original = fs.readFileSync(dockerfile, 'utf8');
+    const resolved = original.replace(/^FROM (\S+) AS base$/m, (_, ref) => `FROM ${verificationImage(ref)} AS base`);
+    if (resolved !== original) {
+      dockerfile = path.join(tmpRoot, 'Dockerfile.ci');
+      fs.writeFileSync(dockerfile, resolved);
+    }
+  }
+  buildArgs.push('--load', '-f', dockerfile, contextDir);
   runCmd('docker', buildArgs, { cwd: contextDir, timeoutMs: 1_800_000 });
 }
 
@@ -470,6 +482,12 @@ async function main() {
   });
 
   const composeBaseArgs = ['compose', '-p', PROJECT_NAME, '-f', PROD_COMPOSE, '-f', TEST_COMPOSE];
+  if (process.env.GITHUB_ACTIONS === 'true' && process.env.DIWAN_CI_POSTGRES_SOURCE) {
+    const overlay = path.join(tmpRoot, 'ci-images.json');
+    const pg = { image: PINNED_POSTGRES_IMAGE, pull_policy: 'never' };
+    fs.writeFileSync(overlay, JSON.stringify({ services: { postgres: pg, 'init-volumes': pg } }));
+    composeBaseArgs.push('-f', overlay);
+  }
   const dc = (args, opts = {}) =>
     runCmd('docker', [...composeBaseArgs, ...args], { env: opts.env ?? composeEnv, ...opts });
 
