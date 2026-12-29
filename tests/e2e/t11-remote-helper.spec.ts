@@ -596,6 +596,9 @@ test.describe('T20 E2E: Remote Windows helper bridge (two-step pairing, consent,
     await page.getByTestId('scanner-source-select').selectOption('ADF');
     await page.getByTestId('scanner-batch-count-input').fill('3');
     await page.getByTestId('scanner-start-capture-button').click();
+    await expect(page.getByTestId('scanner-capturing-status')).toContainText(
+      'بانتظار استلام كمبيوتر المكتب'
+    );
 
     const denyBatch = await helperClaimBatch(origin, helper.deviceToken);
     expect(denyBatch).not.toBeNull();
@@ -610,6 +613,9 @@ test.describe('T20 E2E: Remote Windows helper bridge (two-step pairing, consent,
 
     // Retry succeeds with 3 pages
     await page.getByTestId('scanner-retry-button').click();
+    await expect(page.getByTestId('scanner-capturing-status')).toContainText(
+      'بانتظار استلام كمبيوتر المكتب'
+    );
     const adfBatch = await helperClaimBatch(origin, helper.deviceToken);
     expect(adfBatch).not.toBeNull();
     expect(
@@ -689,6 +695,9 @@ test.describe('T20 E2E: Remote Windows helper bridge (two-step pairing, consent,
     await page.getByTestId('scanner-new-scan-button').click();
     await page.getByTestId('scanner-source-select').selectOption('FLATBED');
     await page.getByTestId('scanner-start-capture-button').click();
+    await expect(page.getByTestId('scanner-capturing-status')).toContainText(
+      'بانتظار استلام كمبيوتر المكتب'
+    );
     const cancelBatch = await helperClaimBatch(origin, helper.deviceToken);
     expect(cancelBatch).not.toBeNull();
     await helperReportProgress(origin, helper.deviceToken, cancelBatch!.jobId, {

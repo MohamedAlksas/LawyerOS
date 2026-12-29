@@ -168,7 +168,11 @@ async function waitForHttpReady(url, containerName, timeoutMs = 420_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(url, { redirect: 'manual' });
+      const res = await fetch(url, {
+        redirect: 'manual',
+        headers: { Connection: 'close' },
+      });
+      await res.text().catch(() => {});
       if (res.status >= 200 && res.status < 400) {
         return;
       }
@@ -214,6 +218,7 @@ async function apiJson(urlPath, { method = 'GET', cookie, body, headers = {} } =
   const res = await fetch(`${APP_ORIGIN}${urlPath}`, {
     method,
     headers: {
+      Connection: 'close',
       Origin: APP_ORIGIN,
       ...(cookie ? { Cookie: cookie } : {}),
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
@@ -357,6 +362,7 @@ function startLinuxAppContainer({ name, dbHost, dbName, dbPass, storageHostDir, 
       '-e', 'PORT=3333',
       '-e', 'HOSTNAME=0.0.0.0',
       '-e', 'NEXT_TELEMETRY_DISABLED=1',
+      '-e', `GIT_REVISION=${readGitRevision()}`,
       '-e', `TEST_DATABASE_URL=${testDbUrl}`,
       '-e', `BETTER_AUTH_URL=${APP_ORIGIN}`,
       '-e', 'BETTER_AUTH_SECRET',
@@ -776,6 +782,7 @@ async function main() {
     writeSyntheticSheets(synthFbDir, { count: 1, source: 'FLATBED', batchLabel: 'CROSS-FB' });
     writeSyntheticSheets(synthAdfDir, { count: 3, source: 'ADF', batchLabel: 'CROSS-ADF' });
 
+    process.stderr.write('[CROSS-OS] phase 0: building and booting source Linux container\n');
     startLinuxAppContainer({
       name: SRC_APP_CONTAINER,
       dbHost: SRC_PG_CONTAINER,
@@ -787,6 +794,7 @@ async function main() {
     });
     await waitForHttpReady(`${APP_ORIGIN}/login`, SRC_APP_CONTAINER, 480_000);
 
+    process.stderr.write('[CROSS-OS] phase 1: verifying Linux platform and remote mode policy\n');
     // 1) Prove Linux runtime & remote mode with zero local .exe files inside /app
     const linuxPlatform = runDocker(['exec', SRC_APP_CONTAINER, 'node', '-p', 'process.platform']);
     assertOk(linuxPlatform === 'linux', `EXPECTED_LINUX_CONTAINER: got ${linuxPlatform}`);
@@ -805,6 +813,7 @@ async function main() {
       'LINUX_REMOTE_POLICY_INVALID'
     );
 
+    process.stderr.write('[CROSS-OS] phase 2: two-step pairing with real Windows DiwanScannerHelper.exe\n');
     // 2) Two-step pairing with REAL Windows DiwanScannerHelper.exe
     const challengeRes = await apiJson('/api/documents/scanner/remote/pairing/challenge', {
       method: 'POST',
@@ -858,6 +867,7 @@ async function main() {
     assertOk(pairedStatus.status === 200 && pairedStatus.json?.data?.activePairing, 'ACTIVE_PAIRING_MISSING');
     const pairingId = pairedStatus.json.data.activePairing.pairingId;
 
+    process.stderr.write('[CROSS-OS] phase 3: verifying local consent deny flow\n');
     // 3) CONSENT_DENIED -> INTERRUPTED, 0 documents created
     const denyJobRes = await apiJson('/api/documents/scanner/jobs', {
       method: 'POST',
@@ -914,6 +924,7 @@ async function main() {
       body: { expectedMatterId: seed.matterId },
     });
 
+    process.stderr.write('[CROSS-OS] phase 4: verifying 1-page flatbed capture and private download\n');
     // 4) Flatbed 1-page approved capture -> finalize -> download -> SHA-256 & 403 cross-actor
     const fbJobRes = await apiJson('/api/documents/scanner/jobs', {
       method: 'POST',
@@ -992,17 +1003,18 @@ async function main() {
     assertOk(fbDoc.proceedingId === seed.proceeding1Id, 'FB_PROCEEDING_MISMATCH');
 
     const fbDlRes = await fetch(`${APP_ORIGIN}/api/documents/${fbDoc.id}/content?disposition=attachment`, {
-      headers: { Cookie: ownerCookie, Origin: APP_ORIGIN },
+      headers: { Connection: 'close', Cookie: ownerCookie, Origin: APP_ORIGIN },
     });
     assertOk(fbDlRes.status === 200, `FB_DOWNLOAD_FAILED: ${fbDlRes.status}`);
     const fbPdfBytes = Buffer.from(await fbDlRes.arrayBuffer());
     const fbSha256 = sha256Buffer(fbPdfBytes);
     assertOk(fbSha256 === fbDoc.currentVersion.sha256, 'FB_SHA256_MISMATCH');
     const fbOtherRes = await fetch(`${APP_ORIGIN}/api/documents/${fbDoc.id}/content?disposition=attachment`, {
-      headers: { Cookie: otherCookie, Origin: APP_ORIGIN },
+      headers: { Connection: 'close', Cookie: otherCookie, Origin: APP_ORIGIN },
     });
     assertOk(fbOtherRes.status === 403, `FB_CROSS_ACTOR_STATUS: expected 403, got ${fbOtherRes.status}`);
 
+    process.stderr.write('[CROSS-OS] phase 5: verifying 3-page ADF capture, rotate/reorder/delete, and PDF order\n');
     // 5) ADF 3-page approved capture -> rotate page 1 (90), reorder [2,1,3], delete page 3 -> finalize
     const adfJobRes = await apiJson('/api/documents/scanner/jobs', {
       method: 'POST',
@@ -1122,14 +1134,14 @@ async function main() {
     const adfDoc = adfFinRes.json.data.document;
 
     const adfDlRes = await fetch(`${APP_ORIGIN}/api/documents/${adfDoc.id}/content?disposition=attachment`, {
-      headers: { Cookie: ownerCookie, Origin: APP_ORIGIN },
+      headers: { Connection: 'close', Cookie: ownerCookie, Origin: APP_ORIGIN },
     });
     assertOk(adfDlRes.status === 200, `ADF_DOWNLOAD_FAILED: ${adfDlRes.status}`);
     const adfPdfBytes = Buffer.from(await adfDlRes.arrayBuffer());
     const adfSha256 = sha256Buffer(adfPdfBytes);
     assertOk(adfSha256 === adfDoc.currentVersion.sha256, 'ADF_SHA256_MISMATCH');
     const adfOtherRes = await fetch(`${APP_ORIGIN}/api/documents/${adfDoc.id}/content?disposition=attachment`, {
-      headers: { Cookie: otherCookie, Origin: APP_ORIGIN },
+      headers: { Connection: 'close', Cookie: otherCookie, Origin: APP_ORIGIN },
     });
     assertOk(adfOtherRes.status === 403, `ADF_CROSS_ACTOR_STATUS: expected 403, got ${adfOtherRes.status}`);
 
@@ -1143,6 +1155,7 @@ async function main() {
       `ADF_PDF_STRUCTURE_MISMATCH: ${JSON.stringify(adfStruct)}`
     );
 
+    process.stderr.write('[CROSS-OS] phase 6: restarting Linux container and checking pairing persistence\n');
     // 6) Helper status + Linux container restart (pairing survives; queued batch not auto-pulled)
     const helperStatus = runHelperSync(['--mode', 'status', '--state-dir', dpapiDir]);
     assertOk(helperStatus.status === 0, `HELPER_STATUS_EXIT: ${helperStatus.status}`);
@@ -1203,6 +1216,7 @@ async function main() {
     // Stop source Linux app cleanly before taking coordinated backup and freeing port 3333
     runDocker(['stop', SRC_APP_CONTAINER]);
 
+    process.stderr.write('[CROSS-OS] phase 7: running T19 coordinated backup and clean restore\n');
     // 7) T19 coordinated backup & clean restore
     const escrowBundle = encryptKeyEscrowBundle({
       passphrase: escrowPassphrase,
@@ -1246,22 +1260,28 @@ async function main() {
     });
     delete process.env.RESTORE_MODE;
 
-    for (const expectedDoc of [
-      { id: fbDoc.id, objectKey: fbDoc.currentVersion.objectKey, sha256: fbSha256, pages: 1 },
-      { id: adfDoc.id, objectKey: adfDoc.currentVersion.objectKey, sha256: adfSha256, pages: 2 },
-    ]) {
-      const restoredPath = path.join(dstStorageRoot, 'ready', ...expectedDoc.objectKey.split('/'));
-      assertOk(fs.existsSync(restoredPath), `RESTORED_PDF_MISSING: ${expectedDoc.id}`);
-      assertOk(sha256File(restoredPath) === expectedDoc.sha256, `RESTORED_SHA256_MISMATCH: ${expectedDoc.id}`);
-      const struct = inspectPdfFile(restoredPath);
-      assertOk(struct.pageCount === expectedDoc.pages, `RESTORED_PAGE_COUNT_MISMATCH: ${expectedDoc.id}`);
-    }
-
     const dstClient = new Client({ connectionString: dstDbUrl });
     await dstClient.connect();
     let sessionCountAfterRestore = -1;
     let restoreRecordCount = 0;
     try {
+      for (const expectedDoc of [
+        { id: fbDoc.id, versionId: fbDoc.currentVersion.id, sha256: fbSha256, pages: 1 },
+        { id: adfDoc.id, versionId: adfDoc.currentVersion.id, sha256: adfSha256, pages: 2 },
+      ]) {
+        const verRes = await dstClient.query(
+          'SELECT "object_key", "sha256" FROM "document_version" WHERE "id" = $1 AND "document_id" = $2',
+          [expectedDoc.versionId, expectedDoc.id]
+        );
+        assertOk(verRes.rows.length === 1, `RESTORED_VERSION_ROW_MISSING: ${expectedDoc.id}`);
+        const objectKey = String(verRes.rows[0].object_key);
+        assertOk(String(verRes.rows[0].sha256) === expectedDoc.sha256, `RESTORED_DB_SHA256_MISMATCH: ${expectedDoc.id}`);
+        const restoredPath = path.join(dstStorageRoot, 'ready', ...objectKey.split('/'));
+        assertOk(fs.existsSync(restoredPath), `RESTORED_PDF_MISSING: ${expectedDoc.id}`);
+        assertOk(sha256File(restoredPath) === expectedDoc.sha256, `RESTORED_SHA256_MISMATCH: ${expectedDoc.id}`);
+        const struct = inspectPdfFile(restoredPath);
+        assertOk(struct.pageCount === expectedDoc.pages, `RESTORED_PAGE_COUNT_MISMATCH: ${expectedDoc.id}`);
+      }
       sessionCountAfterRestore = Number((await dstClient.query('SELECT COUNT(*)::bigint AS cnt FROM "session"')).rows[0].cnt);
       restoreRecordCount = Number(
         (await dstClient.query('SELECT COUNT(*)::bigint AS cnt FROM "restore_verification_record"')).rows[0].cnt
@@ -1274,6 +1294,7 @@ async function main() {
     const queuedJobsAfterRestore = countQueuedOrCapturingJobsOnDisk(dstStorageRoot);
     assertOk(queuedJobsAfterRestore === 0, `QUEUED_JOBS_AFTER_RESTORE: ${queuedJobsAfterRestore}`);
 
+    process.stderr.write('[CROSS-OS] phase 8: booting restored Linux container and verifying invalidation\n');
     // Boot restored Linux app on 127.0.0.1:3333 reusing built /app volume
     startLinuxAppContainer({
       name: DST_APP_CONTAINER,
@@ -1318,14 +1339,14 @@ async function main() {
     );
 
     const restoredAdfDl = await fetch(`${APP_ORIGIN}/api/documents/${adfDoc.id}/content?disposition=attachment`, {
-      headers: { Cookie: freshOwnerCookie, Origin: APP_ORIGIN },
+      headers: { Connection: 'close', Cookie: freshOwnerCookie, Origin: APP_ORIGIN },
     });
     assertOk(
       restoredAdfDl.status === 200 && sha256Buffer(Buffer.from(await restoredAdfDl.arrayBuffer())) === adfSha256,
       'RESTORED_HTTP_DOWNLOAD_MISMATCH'
     );
     const restoredOtherDl = await fetch(`${APP_ORIGIN}/api/documents/${adfDoc.id}/content?disposition=attachment`, {
-      headers: { Cookie: freshOtherCookie, Origin: APP_ORIGIN },
+      headers: { Connection: 'close', Cookie: freshOtherCookie, Origin: APP_ORIGIN },
     });
     assertOk(restoredOtherDl.status === 403, `RESTORED_CROSS_ACTOR_STATUS: ${restoredOtherDl.status}`);
 
@@ -1360,6 +1381,28 @@ async function main() {
     };
 
     process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
+  } catch (err) {
+    process.stderr.write(`[CROSS-OS] ERROR: ${err instanceof Error ? (err.stack || err.message) : String(err)}\n`);
+    if (err && typeof err === 'object' && 'cause' in err && err.cause) {
+      const cause = err.cause;
+      process.stderr.write(`[CROSS-OS] CAUSE: ${cause instanceof Error ? (cause.stack || cause.message) : JSON.stringify(cause)}\n`);
+    }
+    for (const cName of [SRC_APP_CONTAINER, DST_APP_CONTAINER]) {
+      try {
+        const logs = spawnSync('docker', ['logs', '--tail', '60', cName], {
+          env: buildOsChildEnv(),
+          encoding: 'utf8',
+          timeout: 15_000,
+          windowsHide: true,
+        });
+        if (logs.status === 0 || (logs.stdout || logs.stderr)) {
+          process.stderr.write(`[CROSS-OS] LOGS(${cName}):\n${((logs.stdout || '') + (logs.stderr || '')).slice(-2500)}\n`);
+        }
+      } catch {
+        // Best-effort diagnostics
+      }
+    }
+    throw err;
   } finally {
     if (pairProc?.child && !pairProc.child.killed) {
       try {
