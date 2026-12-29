@@ -39,7 +39,7 @@ test('native Windows scanner acknowledgements', { timeout: 120_000 }, async (t) 
     }
     if (req.url.endsWith('/heartbeat')) return reply({});
     if (req.url.endsWith('/jobs/claim')) {
-      return reply({ jobId, batchId, leaseId: randomUUID(), leaseExpiresAt: future(), source: 'FLATBED', maxPages: 1 });
+      return reply({ startMode: scenario.unmarked ? undefined : 'OWNER_REQUEST', jobId, batchId, leaseId: randomUUID(), leaseExpiresAt: future(), source: 'FLATBED', maxPages: 1 });
     }
     if (req.url.endsWith('/pages')) {
       uploaded++;
@@ -68,15 +68,16 @@ test('native Windows scanner acknowledgements', { timeout: 120_000 }, async (t) 
     child.stdout.on('data', chunk => { output += chunk; });
     const [code] = await once(child, 'close');
     const events = output.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line).event);
-    return { code, completed: events.includes('JOB_COMPLETED'), started: events.includes('CONSENT_GRANTED') };
+    return { code, completed: events.includes('JOB_COMPLETED'), started: events.includes('CAPTURE_STARTING') };
   }
   assert.equal((await run(['--mode', 'pair', '--code', 'ABCD-EFGH-JKLM'])).code, 0);
   for (const spec of [
-    { name: 'expired consent', event: 'CONSENT_GRANTED', status: 409 },
-    { name: 'lost consent reply', event: 'CONSENT_GRANTED', drop: true },
-    { name: 'wrong consent batch', event: 'CONSENT_GRANTED', override: { batchId: randomUUID() } },
-    { name: 'expired renewal', event: 'CONSENT_GRANTED', override: { leaseExpiresAt: new Date(0).toISOString() } },
-    { name: 'revoked device', event: 'CONSENT_GRANTED', status: 401 },
+    { name: 'unmarked legacy job never starts', unmarked: true, event: 'CAPTURE_STARTING' },
+    { name: 'expired start', event: 'CAPTURE_STARTING', status: 409 },
+    { name: 'lost start reply', event: 'CAPTURE_STARTING', drop: true },
+    { name: 'wrong start batch', event: 'CAPTURE_STARTING', override: { batchId: randomUUID() } },
+    { name: 'expired renewal', event: 'CAPTURE_STARTING', override: { leaseExpiresAt: new Date(0).toISOString() } },
+    { name: 'revoked device', event: 'CAPTURE_STARTING', status: 401 },
     { name: 'progress rejected', event: 'PROGRESS', status: 409 },
     { name: 'completion rejected', event: 'COMPLETED', status: 503 },
     { name: 'completion uncertain', event: 'COMPLETED', drop: true },
@@ -87,15 +88,15 @@ test('native Windows scanner acknowledgements', { timeout: 120_000 }, async (t) 
     await t.test(spec.name, async () => {
       scenario = spec;
       uploaded = 0;
-      const result = await run(['--mode', 'run', '--once', '--test-consent', 'approve', '--test-synthetic-dir', pages]);
-      const started = spec.event !== 'CONSENT_GRANTED';
+      const result = await run(['--mode', 'run', '--once', '--test-synthetic-dir', pages]);
+      const started = spec.event !== 'CAPTURE_STARTING';
       assert.equal(uploaded, started ? 1 : 0);
       assert.deepEqual(result, { started, completed: !!spec.success, code: spec.success ? 0 : spec.status === 401 ? 4 : 2 });
     });
   }
 });
 
-test('native Windows scanner helper 1.1.0 streaming upload and remainingByteBudget', { timeout: 120_000 }, async (t) => {
+test('native Windows scanner helper 1.2.0 streaming upload and remainingByteBudget', { timeout: 120_000 }, async (t) => {
   const { createHash } = await import('node:crypto');
   const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
@@ -153,6 +154,7 @@ test('native Windows scanner helper 1.1.0 streaming upload and remainingByteBudg
       return reply({
         jobId,
         batchId,
+        startMode: 'OWNER_REQUEST',
         leaseId: randomUUID(),
         leaseExpiresAt: future(),
         source: maxPagesReply === 1 ? 'FLATBED' : 'ADF',
@@ -217,7 +219,7 @@ test('native Windows scanner helper 1.1.0 streaming upload and remainingByteBudg
     progressEvents = [];
     completedReplySent = false;
 
-    const result = await run(['--mode', 'run', '--once', '--test-consent', 'approve', '--test-synthetic-dir', pages1]);
+    const result = await run(['--mode', 'run', '--once', '--test-synthetic-dir', pages1]);
     assert.equal(result.code, 0);
     assert.equal(completedReplySent, true);
     assert.ok(result.events.some(e => e.event === 'JOB_COMPLETED'));
@@ -233,7 +235,7 @@ test('native Windows scanner helper 1.1.0 streaming upload and remainingByteBudg
     progressEvents = [];
     completedReplySent = false;
 
-    const result = await run(['--mode', 'run', '--once', '--test-consent', 'approve', '--test-synthetic-dir', pages3]);
+    const result = await run(['--mode', 'run', '--once', '--test-synthetic-dir', pages3]);
     assert.equal(result.code, 0);
     assert.equal(completedReplySent, true);
     assert.deepEqual(receivedUploads.map(u => u.seq), [1, 2, 3]);
@@ -258,7 +260,7 @@ test('native Windows scanner helper 1.1.0 streaming upload and remainingByteBudg
     progressEvents = [];
     completedReplySent = false;
 
-    const result = await run(['--mode', 'run', '--once', '--test-consent', 'approve', '--test-synthetic-dir', pages3]);
+    const result = await run(['--mode', 'run', '--once', '--test-synthetic-dir', pages3]);
     assert.equal(result.code, 2);
     assert.equal(completedReplySent, false);
     assert.equal(result.events.some(e => e.event === 'JOB_COMPLETED'), false);
@@ -282,7 +284,7 @@ test('native Windows scanner helper 1.1.0 streaming upload and remainingByteBudg
     progressEvents = [];
     completedReplySent = false;
 
-    const result = await run(['--mode', 'run', '--once', '--test-consent', 'approve', '--test-synthetic-dir', pages3]);
+    const result = await run(['--mode', 'run', '--once', '--test-synthetic-dir', pages3]);
     assert.equal(result.code, 2);
     assert.equal(completedReplySent, false);
     assert.equal(result.events.some(e => e.event === 'JOB_COMPLETED'), false);
@@ -559,7 +561,7 @@ namespace DiwanScannerHelper {
         else if (a == "--poll-interval-ms") cfg.PollIntervalMs = int.Parse(v);
         else return 64;
       }
-      return Program.RunDaemonModeCore(cfg, delegate(Program.ClaimedJob job) { return true; }, 120);
+      return Program.RunDaemonModeCore(cfg, 120);
     }
   }
 }
@@ -650,6 +652,7 @@ namespace DiwanScannerHelper {
   const jobReply = (id = randomUUID(), batch = randomUUID()) => ({
     jobId: id,
     batchId: batch,
+    startMode: 'OWNER_REQUEST',
     leaseId: randomUUID(),
     leaseExpiresAt: future(),
     source: 'FLATBED',

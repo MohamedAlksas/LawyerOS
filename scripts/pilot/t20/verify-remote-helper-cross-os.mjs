@@ -39,7 +39,7 @@ const DB_USER = 't20_remote';
 const SRC_DB_NAME = 'diwan_remote_src_test';
 const DST_DB_NAME = 'diwan_remote_restored_test';
 const HELPER_PROTOCOL_HEADER = 'x-diwan-helper-protocol';
-const HELPER_PROTOCOL_VERSION = '1';
+const HELPER_PROTOCOL_VERSION = '2';
 const CROSS_OS_BASE_DIR = path.join(REPO_ROOT, 'work', 't20-scanner', 'cross-os');
 
 const RESTORE_MODE_ENV_KEYS = [
@@ -684,7 +684,7 @@ function countQueuedOrCapturingJobsOnDisk(storageRoot) {
       const data = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
       if (
         data.state === 'QUEUED_FOR_HELPER' ||
-        data.state === 'AWAITING_LOCAL_CONSENT' ||
+        data.state === 'AWAITING_CAPTURE_START' ||
         data.state === 'CAPTURING'
       ) {
         active += 1;
@@ -846,7 +846,7 @@ async function main() {
     const unauthClaim = await apiJson('/api/documents/scanner/helper/jobs/claim', {
       method: 'POST',
       headers: { [HELPER_PROTOCOL_HEADER]: HELPER_PROTOCOL_VERSION },
-      body: { protocolVersion: 1 },
+      body: { protocolVersion: Number(HELPER_PROTOCOL_VERSION) },
     });
     assertOk(unauthClaim.status === 401, `UNAUTH_CLAIM_STATUS: expected 401, got ${unauthClaim.status}`);
 
@@ -867,8 +867,8 @@ async function main() {
     assertOk(pairedStatus.status === 200 && pairedStatus.json?.data?.activePairing, 'ACTIVE_PAIRING_MISSING');
     const pairingId = pairedStatus.json.data.activePairing.pairingId;
 
-    process.stderr.write('[CROSS-OS] phase 3: verifying local consent deny flow\n');
-    // 3) CONSENT_DENIED -> INTERRUPTED, 0 documents created
+    process.stderr.write('[CROSS-OS] phase 3: verifying owner cancellation before pickup\n');
+    // 3) Owner cancels queued job, 0 documents created
     const denyJobRes = await apiJson('/api/documents/scanner/jobs', {
       method: 'POST',
       cookie: ownerCookie,
@@ -902,6 +902,12 @@ async function main() {
     });
     assertOk(denyCapRes.status === 200 && denyCapRes.json.data.state === 'QUEUED_FOR_HELPER', 'DENY_CAPTURE_NOT_QUEUED');
 
+    const cancelled = await apiJson(`/api/documents/scanner/jobs/${denyJobId}`, {
+      method: 'DELETE',
+      cookie: ownerCookie,
+      body: { expectedMatterId: seed.matterId },
+    });
+    assertOk(cancelled.status === 200, 'CANCEL_QUEUED_FAILED');
     const denyRun = runHelperSync([
       '--mode', 'run',
       '--once',
@@ -911,21 +917,12 @@ async function main() {
       '--allow-loopback-http',
       '--state-dir', dpapiDir,
       '--test-synthetic-dir', synthFbDir,
-      '--test-consent', 'deny',
     ]);
     assertOk(denyRun.status === 0, `HELPER_DENY_EXIT: ${denyRun.status}`);
-    assertOk(denyRun.events.some((e) => e.event === 'CONSENT_DENIED'), 'MISSING_CONSENT_DENIED_EVENT');
-
-    const afterDenyJob = await apiJson(`/api/documents/scanner/jobs/${denyJobId}`, { cookie: ownerCookie });
-    assertOk(afterDenyJob.status === 200 && afterDenyJob.json.data.state === 'INTERRUPTED', 'DENY_JOB_NOT_INTERRUPTED');
-    await apiJson(`/api/documents/scanner/jobs/${denyJobId}`, {
-      method: 'DELETE',
-      cookie: ownerCookie,
-      body: { expectedMatterId: seed.matterId },
-    });
+    assertOk(denyRun.events.some((e) => e.event === 'IDLE_EXIT'), 'CANCELLED_JOB_CLAIMED');
 
     process.stderr.write('[CROSS-OS] phase 4: verifying 1-page flatbed capture and private download\n');
-    // 4) Flatbed 1-page approved capture -> finalize -> download -> SHA-256 & 403 cross-actor
+    // 4) Flatbed 1-page direct capture -> finalize -> download -> SHA-256 & 403 cross-actor
     const fbJobRes = await apiJson('/api/documents/scanner/jobs', {
       method: 'POST',
       cookie: ownerCookie,
@@ -968,7 +965,6 @@ async function main() {
       '--allow-loopback-http',
       '--state-dir', dpapiDir,
       '--test-synthetic-dir', synthFbDir,
-      '--test-consent', 'approve',
     ]);
     assertOk(fbRun.status === 0, `HELPER_FB_EXIT: ${fbRun.status}`);
 
@@ -1015,7 +1011,7 @@ async function main() {
     assertOk(fbOtherRes.status === 403, `FB_CROSS_ACTOR_STATUS: expected 403, got ${fbOtherRes.status}`);
 
     process.stderr.write('[CROSS-OS] phase 5: verifying 3-page ADF capture, rotate/reorder/delete, and PDF order\n');
-    // 5) ADF 3-page approved capture -> rotate page 1 (90), reorder [2,1,3], delete page 3 -> finalize
+    // 5) ADF 3-page direct capture -> rotate page 1 (90), reorder [2,1,3], delete page 3 -> finalize
     const adfJobRes = await apiJson('/api/documents/scanner/jobs', {
       method: 'POST',
       cookie: ownerCookie,
@@ -1058,7 +1054,6 @@ async function main() {
       '--allow-loopback-http',
       '--state-dir', dpapiDir,
       '--test-synthetic-dir', synthAdfDir,
-      '--test-consent', 'approve',
     ]);
     assertOk(adfRun.status === 0, `HELPER_ADF_EXIT: ${adfRun.status}`);
 
@@ -1357,7 +1352,7 @@ async function main() {
       helperBinaryUsed: HELPER_EXE_PATH,
       durationMs: Date.now() - startedAt,
       pairingVerified: true,
-      consentDeniedInterrupted: true,
+      queuedCancellationPreventedCapture: true,
       flatbedVerified: { documentId: fbDoc.id, sha256: fbSha256, pageCount: 1, crossActorStatus: fbOtherRes.status },
       adfVerified: {
         documentId: adfDoc.id,

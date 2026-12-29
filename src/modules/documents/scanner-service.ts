@@ -1434,7 +1434,7 @@ export async function getScanJob(
     canMutate &&
     record.transport === 'REMOTE_WINDOWS_HELPER' &&
     (record.state === 'QUEUED_FOR_HELPER' ||
-      record.state === 'AWAITING_LOCAL_CONSENT' ||
+      record.state === 'AWAITING_CAPTURE_START' ||
       record.state === 'CAPTURING')
   ) {
     await reconcileRemoteHelperJobs({
@@ -1556,7 +1556,7 @@ export async function captureScanBatch(
     if (
       job.state === 'CAPTURING' ||
       job.state === 'QUEUED_FOR_HELPER' ||
-      job.state === 'AWAITING_LOCAL_CONSENT'
+      job.state === 'AWAITING_CAPTURE_START'
     ) {
       throw new IdempotencyConcurrentConflictError('توجد عملية سحب صفحات جارية أو في انتظار جهاز المكتب بالفعل.');
     }
@@ -1602,7 +1602,8 @@ export async function captureScanBatch(
           leaseExpiresAt: null,
           queuedAt: now.toISOString(),
           claimedAt: null,
-          consentGrantedAt: null,
+          requestedBySessionId: actor.sessionId,
+          captureStartedAt: null,
           maxPages: parsed.pageCount,
           source: effectiveSettings.source,
           colorMode: effectiveSettings.colorMode,
@@ -1866,7 +1867,7 @@ export async function mutateScanJobPages(
       job.state === 'FINALIZING' ||
       job.state === 'CAPTURING' ||
       job.state === 'QUEUED_FOR_HELPER' ||
-      job.state === 'AWAITING_LOCAL_CONSENT'
+      job.state === 'AWAITING_CAPTURE_START'
     ) {
       throw new ConcurrencyConflictError('لا يمكن تعديل الصفحات في الحالة الحالية لجلسة المسح.');
     }
@@ -2002,7 +2003,8 @@ export async function mutateScanJobPages(
           leaseExpiresAt: null,
           queuedAt: now.toISOString(),
           claimedAt: null,
-          consentGrantedAt: null,
+          requestedBySessionId: actor.sessionId,
+          captureStartedAt: null,
           maxPages: 1,
           source: effectiveSettings.source,
           colorMode: effectiveSettings.colorMode,
@@ -2506,7 +2508,7 @@ export async function finalizeScanJob(
     if (
       job.state === 'CAPTURING' ||
       job.state === 'QUEUED_FOR_HELPER' ||
-      job.state === 'AWAITING_LOCAL_CONSENT'
+      job.state === 'AWAITING_CAPTURE_START'
     ) {
       throw new IdempotencyConcurrentConflictError(
         'توجد عملية سحب صفحات جارية أو منتظرة حالياً. يرجى انتظار اكتمالها.'

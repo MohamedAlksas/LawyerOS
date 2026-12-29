@@ -108,9 +108,9 @@ This record strictly separates **(1) Official Vendor Documentation**, **(2) Tran
 ## 4. Code Boundary Mapping
 
 - `tools/ricoh-twain-worker/DiwanTwainWorker.cs`, `build.ps1`, `README.md` — Auditable 32-bit `x86` `.NET Framework 4.x` TWAIN 1.9 CLI worker.
-- `tools/diwan-scanner-helper/DiwanScannerHelper.cs`, `build.ps1`, `README.md` — Outbound-only 32-bit `x86` remote Windows helper (`Allow/Cancel` local consent, DPAPI + ACL, pinned worker SHA-256).
-- `docs/pilot/T20/REMOTE-WINDOWS-HELPER-ARCHITECTURE.md` — Protocol v1 remote-helper bridge ADR, sequence/state diagrams, and threat model.
-- `src/modules/scanner/remote-bridge-contract.ts` — Protocol v1 constants, Base32 pairing codes, `computeRemotePairingLookupTag`, device-token HMAC/HKDF helpers, origin validator, and pixel-budget check.
+- `tools/diwan-scanner-helper/DiwanScannerHelper.cs`, `build.ps1`, `README.md` — Outbound-only 32-bit `x86` remote Windows helper (direct owner-initiated start, fresh lease, DPAPI + ACL, pinned worker SHA-256).
+- `docs/pilot/T20/REMOTE-WINDOWS-HELPER-ARCHITECTURE.md` — Protocol v2 remote-helper bridge ADR, sequence/state diagrams, and threat model.
+- `src/modules/scanner/remote-bridge-contract.ts` — Protocol v2 constants, Base32 pairing codes, `computeRemotePairingLookupTag`, device-token HMAC/HKDF helpers, origin validator, and pixel-budget check.
 - `src/modules/scanner/types.ts` — Shared contracts (`RICOH_TWAIN_HELPER_ACTIVE`, `REMOTE_WINDOWS_HELPER_ACTIVE`, `mode: 'disabled' | 'simulator' | 'ricoh_twain_helper' | 'remote_windows_helper'`, `transport: 'TWAIN_32_VERIFIED' | 'REMOTE_WINDOWS_HELPER'`).
 - `src/modules/scanner/release-guard.ts` — Fail-closed 4-gate check for `ricoh_twain_helper` + simulator strictly restricted to runtime `NODE_ENV === 'test'`.
 - `src/modules/scanner/windows-twain-adapter.ts` — Hardened Node adapter with single-flight lock, sanitized env, temp-dir containment, SHA-256 verification, and external watchdog PID/tree kill.

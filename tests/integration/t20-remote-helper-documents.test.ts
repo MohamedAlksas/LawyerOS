@@ -82,7 +82,7 @@ function buildOversizedHeaderPng(): Buffer {
   return Buffer.concat([sig, makePngChunk('IHDR', ihdr), makePngChunk('IDAT', idat), makePngChunk('IEND', Buffer.alloc(0))]);
 }
 
-describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasing, consent & restore epoch)', () => {
+describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasing, direct start & restore epoch)', () => {
   const prisma = getPrismaClient();
   const runSuffix = crypto.randomUUID().slice(0, 8);
 
@@ -640,7 +640,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     expect(revHb.status).toBe(401);
   });
 
-  it('runs atomic single-device claim (zero PII), consent deny/approve, out-of-order idempotent upload, session refresh, finalize, and audit redaction', async () => {
+  it('runs atomic single-device claim (zero PII), pre-start failure/retry, out-of-order idempotent upload, session refresh, finalize, and audit redaction', async () => {
     await resetRateLimitFiles();
     const paired = await pairRemoteDeviceViaRoutes(owner, ownerCookie, '203.0.113.60');
     const svcOpts = { storageRoot, origin: trustedOrigin };
@@ -690,11 +690,11 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     expect(claimedJson).not.toContain('proceedingId');
     expect(claimedJson).not.toContain('title');
 
-    // CONSENT_DENIED -> INTERRUPTED (retryable)
+    // FAILED before start -> INTERRUPTED (retryable)
     const denyRes = await postJobProgressRoute(
       makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/progress`, {
         token: paired.deviceToken,
-        jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'CONSENT_DENIED', capturedCount: 0, expectedCount: 2 },
+        jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'FAILED', faultCode: 'CANCELLED', capturedCount: 0, expectedCount: 2 },
       }),
       { params: Promise.resolve({ jobId: claimed.jobId }) }
     );
@@ -716,12 +716,14 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     expect(claim2Res.status).toBe(200);
     const cl2 = ((await claim2Res.json()) as { ok: true; data: typeof claimed }).data;
 
-    // CONSENT_GRANTED -> CAPTURING
+    expect(cl2).toMatchObject({ startMode: 'OWNER_REQUEST' });
+    expect(cl2).not.toHaveProperty('requestedBySessionId');
+    // CAPTURE_STARTING -> CAPTURING
     expect(
       (await postJobProgressRoute(
         makeHelperReq(`/api/documents/scanner/helper/jobs/${cl2.jobId}/progress`, {
           token: paired.deviceToken,
-          jsonBody: { batchId: cl2.batchId, leaseId: cl2.leaseId, event: 'CONSENT_GRANTED', capturedCount: 0, expectedCount: 2 },
+          jsonBody: { batchId: cl2.batchId, leaseId: cl2.leaseId, event: 'CAPTURE_STARTING', capturedCount: 0, expectedCount: 2 },
         }),
         { params: Promise.resolve({ jobId: cl2.jobId }) }
       )).status
@@ -958,7 +960,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     const progress = (event: string, seconds: number) => reportRemoteBatchProgress(device, job.jobId, {
       batchId: batch.batchId, leaseId: batch.leaseId, event, capturedCount: 0, expectedCount: 10,
     }, at(seconds));
-    await progress('CONSENT_GRANTED', 1);
+    await progress('CAPTURE_STARTING', 1);
     for (const seconds of [21, 41, 61, 81, 101, 121, 141, 161]) {
       const ack = await progress('PROGRESS', seconds);
       expect(ack.state).toBe('CAPTURING');
@@ -994,7 +996,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     const progress = (event: string, seconds: number) => reportRemoteBatchProgress(device, job.jobId, {
       batchId: batch.batchId, leaseId: batch.leaseId, event, capturedCount: 0, expectedCount: 20,
     }, at(seconds));
-    await progress('CONSENT_GRANTED', 1);
+    await progress('CAPTURE_STARTING', 1);
     for (const seconds of [21, 41, 61, 81, 101, 121, 141, 161, 181, 201, 221, 241, 261, 281, 301, 321, 341]) {
       const ack = await progress('PROGRESS', seconds);
       expect(ack.state).toBe('CAPTURING');
@@ -1015,15 +1017,17 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
       expectedJobVersion: idleJob.version, expectedMatterId: matterAId,
       expectedProceedingId: null, pageCount: 20,
     }, opts);
+    const idleStart = Date.now();
+    const idleAt = (seconds: number) => ({ ...opts, now: new Date(idleStart + 1000 * seconds) });
     const idleBatch = (await claimRemoteScanBatch(device, {
       helperVersion: '1.1.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION,
       scannerOnline: true, driverAvailable: true,
-    }, at(0)))!;
+    }, idleAt(0)))!;
     const idleProgress = (event: string, seconds: number) => reportRemoteBatchProgress(device, idleJob.jobId, {
       batchId: idleBatch.batchId, leaseId: idleBatch.leaseId, event, capturedCount: 0, expectedCount: 20,
-    }, at(seconds));
-    const granted = await idleProgress('CONSENT_GRANTED', 1);
-    expect(granted.leaseExpiresAt).toBe(at(91).now.toISOString());
+    }, idleAt(seconds));
+    const granted = await idleProgress('CAPTURE_STARTING', 1);
+    expect(granted.leaseExpiresAt).toBe(idleAt(91).now.toISOString());
     await expect(idleProgress('PROGRESS', 91)).rejects.toMatchObject({ code: 'LEASE_EXPIRED' });
     expect((await readScannerJobRecord(idleJob.jobId, { storageRoot }))?.state).toBe('INTERRUPTED');
   });
@@ -1047,7 +1051,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     await postJobProgressRoute(
       makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/progress`, {
         token: paired.deviceToken,
-        jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'CONSENT_GRANTED', capturedCount: 0, expectedCount: 2 },
+        jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'CAPTURE_STARTING', capturedCount: 0, expectedCount: 2 },
       }),
       { params: Promise.resolve({ jobId: claimed.jobId }) }
     );
@@ -1234,14 +1238,48 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     expect(rejectInnocent.status).toBe(200);
   });
 
-  it('runs a 20-page compressed JPEG remote batch end-to-end with zero-recompression /DCTDecode and cross-actor 403', async () => {
+  it('does not start a claimed batch after owner session expiry or a stale request', async () => {
+    await resetRateLimitFiles();
+    const paired = await pairRemoteDeviceViaRoutes(owner, ownerCookie, '203.0.113.83');
+    const opts = { storageRoot, origin: trustedOrigin };
+    const device = { deviceId: paired.deviceId } as Parameters<typeof claimRemoteScanBatch>[0];
+    const claim = { helperVersion: '1.2.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true };
+    const job = await createScanJob(owner, {
+      pairingId: paired.deviceId, matterId: matterAId, proceedingId: null,
+      source: 'ADF', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', duplex: false,
+    }, opts);
+    const queue = (version: number) => captureScanBatch(owner, job.jobId, {
+      expectedJobVersion: version, expectedMatterId: matterAId, expectedProceedingId: null, pageCount: 35,
+    }, opts);
+    await queue(job.version);
+    await expect(claimRemoteScanBatch(device, { ...claim, protocolVersion: 1 }, opts)).rejects.toMatchObject({ code: 'INCOMPATIBLE_PROTOCOL' });
+    const batch = (await claimRemoteScanBatch(device, claim, opts))!;
+    const session = await prisma.session.findUniqueOrThrow({ where: { id: owner.sessionId } });
+    try {
+      await prisma.session.update({ where: { id: owner.sessionId }, data: { expiresAt: new Date(0) } });
+      await expect(reportRemoteBatchProgress(device, job.jobId, {
+        batchId: batch.batchId, leaseId: batch.leaseId, event: 'CAPTURE_STARTING',
+      }, opts)).rejects.toMatchObject({ code: 'LEASE_EXPIRED' });
+    } finally {
+      await prisma.session.update({ where: { id: owner.sessionId }, data: { expiresAt: session.expiresAt } });
+    }
+    const interrupted = await getScanJob(owner, job.jobId, opts);
+    expect(interrupted.state).toBe('INTERRUPTED');
+    await queue(interrupted.version);
+    const later = { ...opts, now: new Date(Date.now() + 91_000) };
+    expect(await claimRemoteScanBatch(device, claim, later)).toBeNull();
+    expect((await getScanJob(owner, job.jobId, opts)).pages).toHaveLength(0);
+    await cancelScanJob(owner, job.jobId, { expectedMatterId: matterAId }, opts);
+  });
+
+  it.each([[20], [35, 15]].map(batches => ({ batches, total: batches.reduce((a, b) => a + b, 0) })))('finalizes $total JPEG pages from $batches in one ordered PDF without recompression and enforces cross-actor 403', async ({ batches, total }) => {
     await resetRateLimitFiles();
     const paired = await pairRemoteDeviceViaRoutes(owner, ownerCookie, '203.0.113.80');
     const svcOpts = { storageRoot, origin: trustedOrigin };
 
     const makeDistinctRgbJpeg = (seq: number): Buffer => {
       const base = buildSyntheticJpeg(0x1100 + seq);
-      const comment = Buffer.from(`BATCH-20-RGB-${seq}`, 'ascii');
+      const comment = Buffer.from(`BATCH-${total}-RGB-${seq}`, 'ascii');
       const comHeader = Buffer.alloc(4);
       comHeader[0] = 0xff;
       comHeader[1] = 0xfe;
@@ -1254,74 +1292,79 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
       { pairingId: paired.deviceId, matterId: matterAId, proceedingId: proceedingA1Id, source: 'ADF', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', duplex: false },
       svcOpts
     );
-    await captureScanBatch(
-      owner,
-      job.jobId,
-      { expectedJobVersion: job.version, expectedMatterId: matterAId, expectedProceedingId: proceedingA1Id, pageCount: 20 },
-      svcOpts
-    );
-
-    const claimed = (await claimRemoteScanBatch(
-      { deviceId: paired.deviceId } as Parameters<typeof claimRemoteScanBatch>[0],
-      { helperVersion: '1.1.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true },
-      svcOpts
-    ))!;
-    expect(claimed.remainingByteBudget).toBeDefined();
-    expect(claimed.remainingByteBudget!).toBeGreaterThan(0);
-    expect(claimed.remainingByteBudget!).toBeLessThan(MAX_DOCUMENT_BYTES);
-
-    expect(
-      (await postJobProgressRoute(
-        makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/progress`, {
-          token: paired.deviceToken,
-          jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'CONSENT_GRANTED', capturedCount: 0, expectedCount: 20 },
-        }),
-        { params: Promise.resolve({ jobId: claimed.jobId }) }
-      )).status
-    ).toBe(200);
-
     const expectedShas: string[] = [];
     const expectedColorSpaces: string[] = [];
-    for (let seq = 1; seq <= 20; seq++) {
-      const isGray = seq % 2 === 1;
-      const jpegBytes = isGray
-        ? buildSyntheticJpeg(`BATCH-20-GRAY-${seq}`)
-        : makeDistinctRgbJpeg(seq);
-      const sha = sha256Hex(jpegBytes);
-      expectedShas.push(sha);
-      expectedColorSpaces.push(isGray ? '/DeviceGray' : '/DeviceRGB');
-
-      const upRes = await postJobPagesRoute(
-        makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/pages`, {
-          token: paired.deviceToken,
-          binaryBody: jpegBytes,
-          contentType: 'image/jpeg',
-          extraHeaders: {
-            'x-diwan-lease-id': claimed.leaseId,
-            'x-diwan-batch-id': claimed.batchId,
-            'x-diwan-page-seq': String(seq),
-            'x-diwan-idempotency-key': `jpeg20-${runSuffix}-${seq}`,
-            'x-diwan-page-sha256': sha,
-          },
-        }),
-        { params: Promise.resolve({ jobId: claimed.jobId }) }
+    let ready = job;
+    for (const count of batches) {
+      await captureScanBatch(
+        owner,
+        job.jobId,
+        { expectedJobVersion: ready.version, expectedMatterId: matterAId, expectedProceedingId: proceedingA1Id, pageCount: count },
+        svcOpts
       );
-      expect(upRes.status).toBe(200);
+
+      const claimed = (await claimRemoteScanBatch(
+        { deviceId: paired.deviceId } as Parameters<typeof claimRemoteScanBatch>[0],
+        { helperVersion: '1.1.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true },
+        svcOpts
+      ))!;
+      expect(claimed.remainingByteBudget).toBeDefined();
+      expect(claimed.remainingByteBudget!).toBeGreaterThan(0);
+      expect(claimed.remainingByteBudget!).toBeLessThan(MAX_DOCUMENT_BYTES);
+
+      expect(
+        (await postJobProgressRoute(
+          makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/progress`, {
+            token: paired.deviceToken,
+            jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'CAPTURE_STARTING', capturedCount: 0, expectedCount: count },
+          }),
+          { params: Promise.resolve({ jobId: claimed.jobId }) }
+        )).status
+      ).toBe(200);
+
+      for (let slot = 1; slot <= count; slot++) {
+        const seq = expectedShas.length + 1;
+        const isGray = seq % 2 === 1;
+        const jpegBytes = isGray
+          ? buildSyntheticJpeg(`BATCH-${total}-GRAY-${seq}`)
+          : makeDistinctRgbJpeg(seq);
+        const sha = sha256Hex(jpegBytes);
+        expectedShas.push(sha);
+        expectedColorSpaces.push(isGray ? '/DeviceGray' : '/DeviceRGB');
+
+        const upRes = await postJobPagesRoute(
+          makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/pages`, {
+            token: paired.deviceToken,
+            binaryBody: jpegBytes,
+            contentType: 'image/jpeg',
+            extraHeaders: {
+              'x-diwan-lease-id': claimed.leaseId,
+              'x-diwan-batch-id': claimed.batchId,
+              'x-diwan-page-seq': String(slot),
+              'x-diwan-idempotency-key': `jpeg${total}-${runSuffix}-${seq}`,
+              'x-diwan-page-sha256': sha,
+            },
+          }),
+          { params: Promise.resolve({ jobId: claimed.jobId }) }
+        );
+        expect(upRes.status).toBe(200);
+      }
+
+      expect(
+        (await postJobProgressRoute(
+          makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/progress`, {
+            token: paired.deviceToken,
+            jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'COMPLETED', capturedCount: count, expectedCount: count },
+          }),
+          { params: Promise.resolve({ jobId: claimed.jobId }) }
+        )).status
+      ).toBe(200);
+
+      ready = await getScanJob(owner, job.jobId, svcOpts);
+      expect(ready.pages).toHaveLength(expectedShas.length);
     }
-
-    expect(
-      (await postJobProgressRoute(
-        makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/progress`, {
-          token: paired.deviceToken,
-          jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'COMPLETED', capturedCount: 20, expectedCount: 20 },
-        }),
-        { params: Promise.resolve({ jobId: claimed.jobId }) }
-      )).status
-    ).toBe(200);
-
-    const ready = await getScanJob(owner, job.jobId, svcOpts);
     expect(ready.state).toBe('READY_FOR_REVIEW');
-    expect(ready.pages.map((p) => p.pageNumber)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+    expect(ready.pages.map((p) => p.pageNumber)).toEqual(Array.from({ length: total }, (_, i) => i + 1));
     await expect(getScanJob(owner2, job.jobId, svcOpts)).rejects.toMatchObject({ statusCode: 403 });
 
     const finalized = await finalizeScanJob(
@@ -1329,17 +1372,17 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
       job.jobId,
       {
         expectedJobVersion: ready.version,
-        expectedPageCount: 20,
+        expectedPageCount: total,
         expectedMatterId: matterAId,
         expectedProceedingId: proceedingA1Id,
-        title: `دفعة 20 صفحة JPEG ${runSuffix}`,
+        title: `دفعة ${total} صفحة JPEG ${runSuffix}`,
         documentType: 'EVIDENCE',
         tags: [],
         originalPresent: 'UNKNOWN',
         sensitivity: 'CONFIDENTIAL',
         confirmed: true,
         confirmDuplicate: false,
-        idempotencyKey: `jpeg20-fin-${runSuffix}`,
+        idempotencyKey: `jpeg${total}-fin-${runSuffix}`,
       },
       svcOpts
     );
@@ -1353,9 +1396,9 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     const pdfBuf = Buffer.from(await dlRes.arrayBuffer());
     expect(sha256Hex(pdfBuf)).toBe(finalized.document.currentVersion?.sha256);
     expect(inspectAssembledPdfStructure(pdfBuf)).toMatchObject({
-      pageCount: 20,
-      pageMarkers: Array.from({ length: 20 }, (_, i) => i + 1),
-      filters: Array.from({ length: 20 }, () => '/DCTDecode'),
+      pageCount: total,
+      pageMarkers: Array.from({ length: total }, (_, i) => i + 1),
+      filters: Array.from({ length: total }, () => '/DCTDecode'),
       colorSpaces: expectedColorSpaces,
       imageStreamSha256s: expectedShas,
     });
@@ -1418,7 +1461,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
       (await postJobProgressRoute(
         makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/progress`, {
           token: paired.deviceToken,
-          jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'CONSENT_GRANTED', capturedCount: 0, expectedCount: 1 },
+          jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'CAPTURE_STARTING', capturedCount: 0, expectedCount: 1 },
         }),
         { params: Promise.resolve({ jobId: claimed.jobId }) }
       )).status
@@ -1520,7 +1563,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
       (await postJobProgressRoute(
         makeHelperReq(`/api/documents/scanner/helper/jobs/${c1.jobId}/progress`, {
           token: paired.deviceToken,
-          jsonBody: { batchId: c1.batchId, leaseId: c1.leaseId, event: 'CONSENT_GRANTED', capturedCount: 0, expectedCount: 2 },
+          jsonBody: { batchId: c1.batchId, leaseId: c1.leaseId, event: 'CAPTURE_STARTING', capturedCount: 0, expectedCount: 2 },
         }),
         { params: Promise.resolve({ jobId: c1.jobId }) }
       )).status
@@ -1593,7 +1636,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
       (await postJobProgressRoute(
         makeHelperReq(`/api/documents/scanner/helper/jobs/${c2.jobId}/progress`, {
           token: paired.deviceToken,
-          jsonBody: { batchId: c2.batchId, leaseId: c2.leaseId, event: 'CONSENT_GRANTED', capturedCount: 0, expectedCount: 1 },
+          jsonBody: { batchId: c2.batchId, leaseId: c2.leaseId, event: 'CAPTURE_STARTING', capturedCount: 0, expectedCount: 1 },
         }),
         { params: Promise.resolve({ jobId: c2.jobId }) }
       )).status
@@ -1715,7 +1758,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     const maintStatuses: number[] = [];
     const allowedStates = new Set([
       'QUEUED_FOR_HELPER',
-      'AWAITING_LOCAL_CONSENT',
+      'AWAITING_CAPTURE_START',
       'CAPTURING',
       'READY_FOR_REVIEW',
     ]);
@@ -1764,7 +1807,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
       await Promise.all([...ownerPolls, ...owner2Polls, ...maintPolls]);
     };
 
-    // Wave 1: concurrent polls while helper claims batch (QUEUED_FOR_HELPER -> AWAITING_LOCAL_CONSENT)
+    // Wave 1: concurrent polls while helper claims batch (QUEUED_FOR_HELPER -> AWAITING_CAPTURE_START)
     let claimedBatch!: { jobId: string; batchId: string; leaseId: string };
     await Promise.all([
       runPollWave(20, 2),
@@ -1788,7 +1831,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
       })(),
     ]);
 
-    // Wave 2: concurrent polls while helper grants consent (AWAITING_LOCAL_CONSENT -> CAPTURING)
+    // Wave 2: concurrent polls while helper acknowledges start (AWAITING_CAPTURE_START -> CAPTURING)
     await Promise.all([
       runPollWave(20, 2),
       (async () => {
@@ -1798,7 +1841,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
             jsonBody: {
               batchId: claimedBatch.batchId,
               leaseId: claimedBatch.leaseId,
-              event: 'CONSENT_GRANTED',
+              event: 'CAPTURE_STARTING',
               capturedCount: 0,
               expectedCount: 5,
             },
@@ -1938,7 +1981,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
             jsonBody: {
               batchId: cancelClaim.batchId,
               leaseId: cancelClaim.leaseId,
-              event: 'CONSENT_GRANTED',
+              event: 'CAPTURE_STARTING',
               capturedCount: 0,
               expectedCount: 2,
             },
@@ -2068,7 +2111,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
             jsonBody: {
               batchId: claimed.batchId,
               leaseId: claimed.leaseId,
-              event: 'CONSENT_GRANTED',
+              event: 'CAPTURE_STARTING',
               capturedCount: 0,
               expectedCount: 2,
             },

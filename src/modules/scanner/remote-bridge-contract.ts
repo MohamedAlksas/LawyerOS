@@ -7,7 +7,7 @@ import {
   type ScannerSource,
 } from './types';
 
-export const REMOTE_HELPER_PROTOCOL_VERSION = 1;
+export const REMOTE_HELPER_PROTOCOL_VERSION = 2;
 export const REMOTE_HELPER_PROTOCOL_HEADER = 'x-diwan-helper-protocol';
 export const REMOTE_HELPER_HEARTBEAT_TTL_MS = 35_000;
 export const REMOTE_PAIRING_CHALLENGE_TTL_MS = 5 * 60 * 1000;
@@ -391,12 +391,12 @@ export function inspectImageDimensionsAndPixelBudget(
   throw new ScannerAdapterError('CORRUPT_PAGE_BYTES', 'نوع الصورة غير مدعوم.', false);
 }
 
-// --- Protocol v1 HTTP Contracts (zero matter/proceeding/client/path fields) ---
+// --- Protocol v2 HTTP Contracts (zero matter/proceeding/client/path fields) ---
 
 export type RemoteBatchJobState =
   | 'OPEN'
   | 'QUEUED_FOR_HELPER'
-  | 'AWAITING_LOCAL_CONSENT'
+  | 'AWAITING_CAPTURE_START'
   | 'CAPTURING'
   | 'READY_FOR_REVIEW'
   | 'FINALIZING'
@@ -475,12 +475,11 @@ export interface RemoteHelperClaimedBatchDTO {
   duplex: false;
   maxPages: number;
   remainingByteBudget?: number;
-  consentSummaryAr: string;
+  startMode: 'OWNER_REQUEST';
 }
 
 export type RemoteHelperProgressEvent =
-  | 'CONSENT_GRANTED'
-  | 'CONSENT_DENIED'
+  | 'CAPTURE_STARTING'
   | 'PROGRESS'
   | 'FAILED'
   | 'COMPLETED';

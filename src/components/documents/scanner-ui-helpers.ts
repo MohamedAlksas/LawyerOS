@@ -49,7 +49,7 @@ export const SCANNER_PAPER_SIZE_LABELS_AR: Record<ScannerPaperSize, string> = {
 export const SCANNER_JOB_STATE_LABELS_AR: Record<ScannerJobState, string> = {
   OPEN: 'جلسة مسح جاهزة',
   QUEUED_FOR_HELPER: 'بانتظار استلام كمبيوتر المكتب...',
-  AWAITING_LOCAL_CONSENT: 'بانتظار موافقتك على شاشة كمبيوتر المكتب...',
+  AWAITING_CAPTURE_START: 'جارٍ تجهيز الماسح على كمبيوتر المكتب...',
   CAPTURING: 'جارٍ المسح الضوئي...',
   READY_FOR_REVIEW: 'جاهز للمراجعة والاعتماد',
   INTERRUPTED: 'توقف أثناء المسح — يحتاج متابعة',
@@ -62,7 +62,7 @@ export const SCANNER_JOB_STATE_LABELS_AR: Record<ScannerJobState, string> = {
 export const LIVE_SCANNER_JOB_STATES = new Set<ScannerJobState>([
   'OPEN',
   'QUEUED_FOR_HELPER',
-  'AWAITING_LOCAL_CONSENT',
+  'AWAITING_CAPTURE_START',
   'CAPTURING',
   'READY_FOR_REVIEW',
   'INTERRUPTED',
@@ -71,7 +71,7 @@ export const LIVE_SCANNER_JOB_STATES = new Set<ScannerJobState>([
 
 export const REMOTE_ACTIVE_JOB_STATES = new Set<ScannerJobState>([
   'QUEUED_FOR_HELPER',
-  'AWAITING_LOCAL_CONSENT',
+  'AWAITING_CAPTURE_START',
   'CAPTURING',
 ]);
 
@@ -240,14 +240,14 @@ export function getFaultGuidanceAr(code?: string | null): ScannerFaultGuidanceAr
   return null;
 }
 
-export function getRemoteProgressMessageAr(job: ScannerJobDTO): string {
-  if (job.state === 'QUEUED_FOR_HELPER') {
-    return 'بانتظار استلام كمبيوتر المكتب...';
+export function getRemoteProgressMessageAr(job: ScannerJobDTO, scanAll = false): string {
+  if (job.state === 'QUEUED_FOR_HELPER' || job.state === 'AWAITING_CAPTURE_START') {
+    return SCANNER_JOB_STATE_LABELS_AR[job.state];
   }
-  if (job.state === 'AWAITING_LOCAL_CONSENT') {
-    return 'بانتظار موافقتك على شاشة كمبيوتر المكتب (اضغط السماح بالمسح)...';
+  const captured = job.remoteBatch?.capturedCount ?? 0;
+  if (scanAll) {
+    return `جارٍ نقل الصفحات (تم استلام ${toArabicDigits(captured)})...`;
   }
-  const captured = job.remoteBatch?.capturedCount ?? job.pages.length;
   const expected = job.remoteBatch?.expectedCount ?? 0;
   if (expected > 0) {
     return `جارٍ نقل الصفحات (${toArabicDigits(captured)} من ${toArabicDigits(expected)})...`;

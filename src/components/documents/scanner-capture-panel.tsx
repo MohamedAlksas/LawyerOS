@@ -32,6 +32,7 @@ import {
   type ScannerUiConfig,
 } from '@/modules/documents/scanner-types';
 import { generateClientRequestId } from '@/components/matters/matter-ui-types';
+import { normalizeArabicDigits } from '@/lib/normalization';
 import { GuardedLink as Link, useLeaveGuard } from '@/components/navigation-guard';
 import {
   IconCheck,
@@ -231,7 +232,9 @@ export function ScannerCapturePanel({
   const [dpi, setDpi] = useState<number>(300);
   const [paperSize, setPaperSize] = useState<ScannerPaperSize>('A4');
   const [duplex, setDuplex] = useState<boolean>(false);
-  const [batchPageCount, setBatchPageCount] = useState<number>(1);
+  const [automaticAdf, setAutomaticAdf] = useState(true);
+  const [batchPageCount, setBatchPageCount] = useState('');
+  const [shortfalls, setShortfalls] = useState<{ received: number; requested: number }[]>([]);
 
   const [activeJob, setActiveJob] = useState<ScannerJobDTO | null>(null);
   const [isCapturing, setIsCapturing] = useState<boolean>(false);
@@ -264,7 +267,12 @@ export function ScannerCapturePanel({
   const defaultsAppliedRef = useRef<boolean>(false);
   const finalizeInFlightRef = useRef<boolean>(false);
   const finalizeIdempotencyKeyRef = useRef<string | null>(null);
-  const lastCaptureModeRef = useRef<'start' | 'append'>('start');
+  const pendingBatchRef = useRef<{
+    jobId: string;
+    previousCount: number;
+    requested: number;
+    scanAll: boolean;
+  } | null>(null);
 
   const isRemoteHelperMode = scannerUiConfig.mode === 'remote_windows_helper';
   const device = status?.device ?? null;
@@ -308,18 +316,20 @@ export function ScannerCapturePanel({
     return null;
   }, [activeJob, proceedings, selectedProceedingId]);
 
-  const maxAdfSheets = device?.maxAdfSheets ?? RICOH_SP3500SF_MAX_ADF_SHEETS;
-  const maxPages = activeJob?.maxPages ?? MAX_SCAN_PAGES_PER_JOB;
+  const maxAdfSheets = Math.min(
+    device?.maxAdfSheets ?? RICOH_SP3500SF_MAX_ADF_SHEETS,
+    RICOH_SP3500SF_MAX_ADF_SHEETS
+  );
+  const maxPages = Math.min(activeJob?.maxPages ?? MAX_SCAN_PAGES_PER_JOB, MAX_SCAN_PAGES_PER_JOB);
   const maxTotalBytes = activeJob?.maxTotalBytes ?? MAX_DOCUMENT_BYTES;
   const remainingPages = Math.max(0, maxPages - sortedPages.length);
-  const effectiveMaxBatch =
-    source === 'FLATBED'
-      ? 1
-      : Math.max(1, Math.min(maxAdfSheets, remainingPages > 0 ? remainingPages : maxAdfSheets));
-  const effectiveBatchCount =
-    source === 'FLATBED'
-      ? 1
-      : Math.min(effectiveMaxBatch, Math.max(1, Math.trunc(batchPageCount) || 1));
+  const effectiveMaxBatch = Math.min(source === 'FLATBED' ? 1 : maxAdfSheets, remainingPages);
+  const scanAll = source === 'ADF' && automaticAdf;
+  const manualAdf = source === 'ADF' && !automaticAdf;
+  const digits = normalizeArabicDigits(batchPageCount.trim());
+  const manualCount = /^\d+$/.test(digits) ? Number(digits) : 0;
+  const effectiveBatchCount = manualAdf ? manualCount : effectiveMaxBatch;
+  const validBatch = effectiveBatchCount >= 1 && effectiveBatchCount <= effectiveMaxBatch;
 
   const isBusy =
     isPairing ||
@@ -330,6 +340,11 @@ export function ScannerCapturePanel({
     isFinalizing;
   const metadataLocked =
     isBusy || duplicateMatches.length > 0 || isUncertainFinalize;
+  const captureDisabled =
+    metadataLocked ||
+    !canCaptureFromDevice ||
+    !validBatch ||
+    Boolean(activeJob && (!hasLiveJob || activeJob.state === 'FINALIZING' || panelError?.needsJobRefresh));
   const hasUnsavedPages = Boolean(
     activeJob &&
       sortedPages.length > 0 &&
@@ -340,8 +355,8 @@ export function ScannerCapturePanel({
   useLeaveGuard(hasUnsavedPages, isCapturing || isRemoteJobPolling || isFinalizing);
 
   const applyDeviceDefaults = useCallback((nextDevice: ScannerDeviceCapabilities) => {
-    const initialSource = nextDevice.supportedSources.includes(nextDevice.defaultSource)
-      ? nextDevice.defaultSource
+    const initialSource = nextDevice.supportedSources.includes('ADF')
+      ? 'ADF'
       : (nextDevice.supportedSources[0] ?? 'FLATBED');
     const initialColor = nextDevice.supportedColorModes.includes(nextDevice.defaultColorMode)
       ? nextDevice.defaultColorMode
@@ -360,7 +375,8 @@ export function ScannerCapturePanel({
     setDpi(initialDpi);
     setPaperSize(initialPaper);
     setDuplex(false);
-    setBatchPageCount(1);
+    setAutomaticAdf(true);
+    setBatchPageCount('');
     defaultsAppliedRef.current = true;
   }, []);
   const buildErrorFromFailure = useCallback(
@@ -483,6 +499,23 @@ export function ScannerCapturePanel({
     [matterId]
   );
 
+  // Remote completions no longer include remoteBatch. Compare only the pages
+  // added by this request, even if polling was interrupted and resumed manually.
+  const recordBatchResult = useCallback((job: ScannerJobDTO) => {
+    const batch = pendingBatchRef.current;
+    if (!batch || batch.jobId !== job.jobId || REMOTE_ACTIVE_JOB_STATES.has(job.state)) return;
+    pendingBatchRef.current = null;
+    const received = job.pages.length - batch.previousCount;
+    if (
+      job.state === 'READY_FOR_REVIEW' &&
+      !batch.scanAll &&
+      received > 0 &&
+      received < batch.requested
+    ) {
+      setShortfalls((previous) => [...previous, { received, requested: batch.requested }]);
+    }
+  }, []);
+
   const refetchJob = useCallback(
     async (jobId: string, options?: { clearError?: boolean }): Promise<ScannerJobDTO | null> => {
       try {
@@ -515,6 +548,7 @@ export function ScannerCapturePanel({
           return null;
         }
         setActiveJob(body.data);
+        recordBatchResult(body.data);
         if (options?.clearError) {
           setPanelError(null);
         } else if (body.data.lastError) {
@@ -537,7 +571,7 @@ export function ScannerCapturePanel({
         return null;
       }
     },
-    [assertJobMatchesMatter]
+    [assertJobMatchesMatter, recordBatchResult]
   );
 
   const fetchScannerStatus = useCallback(
@@ -739,12 +773,13 @@ export function ScannerCapturePanel({
   const remotePollingJobId =
     canInitializeHardware &&
     isRemoteHelperMode &&
+    !panelError?.needsJobRefresh &&
     activeJob &&
     REMOTE_ACTIVE_JOB_STATES.has(activeJob.state)
       ? activeJob.jobId
       : null;
 
-  // Poll /jobs/[jobId] every 1.5s while remote Windows helper owns capture or consent.
+  // Poll every 1.5s while the paired Windows helper prepares or captures a batch.
   useEffect(() => {
     if (!remotePollingJobId) return;
     let cancelled = false;
@@ -809,22 +844,23 @@ export function ScannerCapturePanel({
           setActiveJob(job);
 
           if (REMOTE_ACTIVE_JOB_STATES.has(job.state)) {
-            setStatusBanner(getRemoteProgressMessageAr(job));
+            setStatusBanner(getRemoteProgressMessageAr(job, pendingBatchRef.current?.scanAll));
             scheduleNext();
             return;
           }
-          if (job.state === 'READY_FOR_REVIEW') {
+          recordBatchResult(job);
+          if (job.state === 'READY_FOR_REVIEW' && !job.lastError) {
             finalizeIdempotencyKeyRef.current = null;
             setDuplicateMatches([]);
             setIsUncertainFinalize(false);
             setConfirmedReview(false);
             setPanelError(null);
             setStatusBanner(
-              `تم استقبال الصفحات بنجاح (الإجمالي: ${toArabicDigits(job.pages.length)}). راجع الصفحات قبل الحفظ.`
+              `إجمالي الصفحات: ${toArabicDigits(job.pages.length)}. راجع الصفحات قبل الحفظ.`
             );
             return;
           }
-          if (job.state === 'INTERRUPTED') {
+          if (job.state === 'INTERRUPTED' || (job.state === 'READY_FOR_REVIEW' && job.lastError)) {
             setStatusBanner(null);
             const err = job.lastError;
             const guidance = getFaultGuidanceAr(err?.code);
@@ -856,7 +892,7 @@ export function ScannerCapturePanel({
       if (timerId !== null) window.clearTimeout(timerId);
       remotePollAbortRef.current?.abort();
     };
-  }, [assertJobMatchesMatter, fetchJobById, remotePollingJobId]);
+  }, [assertJobMatchesMatter, fetchJobById, recordBatchResult, remotePollingJobId]);
 
   const refreshStatusSilently = useCallback(async () => {
     statusAbortRef.current?.abort();
@@ -1141,7 +1177,7 @@ export function ScannerCapturePanel({
   const handleSourceChange = (nextSource: ScannerSource) => {
     setSource(nextSource);
     if (nextSource === 'FLATBED') {
-      setBatchPageCount(1);
+      setAutomaticAdf(true);
       if (paperSize === 'LEGAL') {
         setPaperSize(device ? pickSafePaperSize(device, 'FLATBED', 'A4') : 'A4');
       }
@@ -1217,6 +1253,10 @@ export function ScannerCapturePanel({
     if (!mountedRef.current) return;
     setActiveJob(null);
     setFinalizedDocument(null);
+    pendingBatchRef.current = null;
+    setShortfalls([]);
+    setAutomaticAdf(true);
+    setBatchPageCount('');
     setDuplicateMatches([]);
     setIsUncertainFinalize(false);
     setConfirmedReview(false);
@@ -1232,8 +1272,8 @@ export function ScannerCapturePanel({
     setIsUncertainFinalize(false);
     setConfirmedReview(false);
   };
-  const handleCapture = async (mode: 'start' | 'append') => {
-    if (!device || !activePairing || isBusy) return;
+  const handleCapture = async () => {
+    if (!device || !activePairing || captureDisabled || captureAbortRef.current) return;
     if (isRemoteHelperMode) {
       if (!remoteDevice || !remoteDevice.helperOnline) {
         setPanelError({
@@ -1269,7 +1309,6 @@ export function ScannerCapturePanel({
       return;
     }
 
-    lastCaptureModeRef.current = mode;
     cancelRequestedRef.current = false;
     captureAbortReasonRef.current = null;
     const controller = new AbortController();
@@ -1283,15 +1322,9 @@ export function ScannerCapturePanel({
       source === 'FLATBED' && paperSize === 'LEGAL' ? 'A4' : paperSize;
     const effectiveDuplex = device.supportsDuplex ? duplex : false;
     const pageCountToScan = effectiveBatchCount;
+    let targetJob = activeJob;
 
     try {
-      let targetJob =
-        mode === 'append' && activeJob && LIVE_SCANNER_JOB_STATES.has(activeJob.state)
-          ? activeJob
-          : activeJob && LIVE_SCANNER_JOB_STATES.has(activeJob.state)
-            ? activeJob
-            : null;
-
       if (!targetJob) {
         setStatusBanner('جارٍ فتح جلسة مسح جديدة وربطها بالملف...');
         const createRes = await fetch('/api/documents/scanner/jobs', {
@@ -1338,13 +1371,23 @@ export function ScannerCapturePanel({
         }
 
         targetJob = createBody.data;
+        setShortfalls([]);
         setActiveJob(targetJob);
       } else if (!assertJobMatchesMatter(targetJob)) {
         return;
       }
 
+      resetFinalizeIntentOnContentChange();
+      pendingBatchRef.current = {
+        jobId: targetJob.jobId,
+        previousCount: targetJob.pages.length,
+        requested: pageCountToScan,
+        scanAll,
+      };
       setStatusBanner(
-        `جارٍ سحب ${toArabicDigits(pageCountToScan)} ${pageCountToScan === 1 ? 'صفحة' : 'صفحات'} عبر ${SCANNER_SOURCE_LABELS_AR[source]}...`
+        scanAll
+          ? `جارٍ مسح الأوراق المتاحة حتى ${toArabicDigits(pageCountToScan)} ورقة...`
+          : `جارٍ المسح عبر ${SCANNER_SOURCE_LABELS_AR[source]}...`
       );
 
       const captureRes = await fetch(
@@ -1372,7 +1415,7 @@ export function ScannerCapturePanel({
         | ScannerApiResponse<ScannerJobDTO>
         | null;
 
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || controller.signal.aborted) return;
 
       if (!captureRes.ok || !captureBody || !captureBody.success) {
         setStatusBanner(null);
@@ -1394,12 +1437,12 @@ export function ScannerCapturePanel({
 
       setActiveJob(captureBody.data);
       if (isRemoteHelperMode && REMOTE_ACTIVE_JOB_STATES.has(captureBody.data.state)) {
-        setStatusBanner(getRemoteProgressMessageAr(captureBody.data));
+        setStatusBanner(getRemoteProgressMessageAr(captureBody.data, scanAll));
         return;
       }
-      resetFinalizeIntentOnContentChange();
+      recordBatchResult(captureBody.data);
       setStatusBanner(
-        `تم استقبال الصفحات بنجاح (الإجمالي: ${toArabicDigits(captureBody.data.pages.length)}). راجع الصفحات قبل الحفظ.`
+        `إجمالي الصفحات: ${toArabicDigits(captureBody.data.pages.length)}. راجع الصفحات قبل الحفظ.`
       );
     } catch (err) {
       if (!mountedRef.current) return;
@@ -1416,11 +1459,11 @@ export function ScannerCapturePanel({
         messageAr: 'انقطع الاتصال بالخادم أثناء المسح الضوئي.',
         guidanceAr: 'اضغط «تحديث الحالة» للتحقق من الصفحات التي وصلت قبل إعادة المحاولة.',
         retryable: true,
-        needsJobRefresh: Boolean(activeJob),
+        needsJobRefresh: Boolean(targetJob),
         lastFailedOperation: 'capture',
       });
-      if (activeJob?.jobId) {
-        await refetchJob(activeJob.jobId, { clearError: false });
+      if (targetJob) {
+        await refetchJob(targetJob.jobId, { clearError: true });
       }
     } finally {
       if (mountedRef.current) {
@@ -1694,6 +1737,10 @@ export function ScannerCapturePanel({
 
   const handleStartAnotherScan = () => {
     setActiveJob(null);
+    pendingBatchRef.current = null;
+    setShortfalls([]);
+    setAutomaticAdf(true);
+    setBatchPageCount('');
     setFinalizedDocument(null);
     setDuplicateMatches([]);
     setIsUncertainFinalize(false);
@@ -1977,7 +2024,7 @@ export function ScannerCapturePanel({
                     </bdi>
                     {' • '}
                     أقصى سعة ADF:{' '}
-                    <span>{toArabicDigits(device.maxAdfSheets)} ورقة</span>
+                    <span>{toArabicDigits(maxAdfSheets)} ورقة</span>
                   </p>
                   {!device.supportsDuplex && (
                     <p
@@ -2264,6 +2311,23 @@ export function ScannerCapturePanel({
             </div>
           )}
 
+          {hasLiveJob && shortfalls.length > 0 && !finalizedDocument && (
+            <div
+              id={`scanner-shortfall-${matterId}`}
+              data-testid="scanner-shortfall-alert"
+              role="alert"
+              className="rounded-[10px] bg-[#FBF3DF] border border-[#EACA88] p-4 space-y-1 text-sm text-[#805C24]"
+            >
+              <h4 className="font-bold">الدفعة غير مكتملة</h4>
+              {shortfalls.map(({ received, requested }, index) => (
+                <p key={index}>
+                  استلمنا {toArabicDigits(received)} من {toArabicDigits(requested)} فقط.
+                </p>
+              ))}
+              <p>راجع الصفحات وأضف أي أوراق ناقصة قبل الحفظ.</p>
+            </div>
+          )}
+
           {/* Warnings Banner (e.g., MISSING_PAGE_DROP) */}
           {activeJob && activeJob.warnings.length > 0 && !finalizedDocument && (
             <div
@@ -2316,7 +2380,7 @@ export function ScannerCapturePanel({
                   <button
                     type="button"
                     data-testid="scanner-refresh-job-button"
-                    disabled={isBusy}
+                    disabled={isBusy && !isRemoteJobPolling}
                     onClick={() => void refetchJob(activeJob.jobId, { clearError: true })}
                     className={SCANNER_SECONDARY_BUTTON_CLASS}
                   >
@@ -2330,8 +2394,8 @@ export function ScannerCapturePanel({
                     <button
                       type="button"
                       data-testid="scanner-retry-button"
-                      disabled={isBusy}
-                      onClick={() => void handleCapture(lastCaptureModeRef.current)}
+                      disabled={captureDisabled}
+                      onClick={() => void handleCapture()}
                       className={SCANNER_SECONDARY_BUTTON_CLASS}
                     >
                       <IconRefresh className="w-4 h-4 text-[#15594B]" />
@@ -2554,32 +2618,94 @@ export function ScannerCapturePanel({
                   </select>
                 </div>
 
-                {/* Batch Page Count */}
-                <div className="min-w-0">
-                  <label
-                    htmlFor={`scanner-batch-count-${matterId}`}
-                    className="block text-xs font-semibold text-[#586B65] mb-1"
+                {source === 'ADF' && (
+                  <fieldset
+                    disabled={isBusy || remainingPages === 0}
+                    className="min-w-0 col-span-full text-sm text-[#182E2A]"
                   >
-                    عدد الأوراق في الدفعة
-                  </label>
-                  <input
-                    id={`scanner-batch-count-${matterId}`}
-                    data-testid="scanner-batch-count-input"
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    max={effectiveMaxBatch}
-                    value={effectiveBatchCount}
-                    onChange={(e) => setBatchPageCount(Number(e.target.value))}
-                    disabled={isBusy || source === 'FLATBED'}
-                    className={SCANNER_INPUT_CLASS}
-                  />
-                  <p className="text-[11px] text-[#586B65] mt-1">
-                    {source === 'FLATBED'
-                      ? 'الزجاج المسطح يمسح ورقة واحدة في كل مرة.'
-                      : `من ${toArabicDigits(1)} إلى ${toArabicDigits(effectiveMaxBatch)} ورقة.`}
+                    <legend className="font-semibold">طريقة سحب الأوراق</legend>
+                    <div className="flex flex-wrap gap-x-5 gap-y-1">
+                      <label className="inline-flex items-center min-h-[44px] gap-2 cursor-pointer">
+                        <input
+                          type="radio"
+                          name={`scanner-batch-mode-${matterId}`}
+                          data-testid="scanner-batch-auto"
+                          checked={automaticAdf}
+                          onChange={() => setAutomaticAdf(true)}
+                          className="w-4 h-4 accent-[#15594B] focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                        />
+                        مسح كل الأوراق المتاحة
+                      </label>
+                      <label className="inline-flex items-center min-h-[44px] gap-2 cursor-pointer">
+                        <input
+                          type="radio"
+                          name={`scanner-batch-mode-${matterId}`}
+                          data-testid="scanner-batch-manual"
+                          checked={!automaticAdf}
+                          onChange={() => setAutomaticAdf(false)}
+                          className="w-4 h-4 accent-[#15594B] focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                        />
+                        تحديد عدد الأوراق
+                      </label>
+                    </div>
+                    {scanAll && remainingPages > 0 && (
+                      <p className="text-sm text-[#586B65]">
+                        يتوقف المسح عند نفاد الورق أو بلوغ حد الدفعة ({toArabicDigits(effectiveMaxBatch)} ورقة).
+                      </p>
+                    )}
+                  </fieldset>
+                )}
+                {!scanAll && (
+                  <div className="min-w-0">
+                    <label
+                      htmlFor={`scanner-batch-count-${matterId}`}
+                      className="block text-xs font-semibold text-[#586B65] mb-1"
+                    >
+                      عدد الأوراق في الدفعة
+                    </label>
+                    <input
+                      id={`scanner-batch-count-${matterId}`}
+                      data-testid="scanner-batch-count-input"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      dir="ltr"
+                      value={manualAdf ? batchPageCount : '1'}
+                      onChange={(e) => setBatchPageCount(e.target.value)}
+                      disabled={isBusy || !manualAdf || remainingPages === 0}
+                      aria-invalid={manualAdf && !validBatch && remainingPages > 0}
+                      aria-describedby={`scanner-batch-hint-${matterId}`}
+                      className={SCANNER_INPUT_CLASS}
+                    />
+                    <p
+                      id={`scanner-batch-hint-${matterId}`}
+                      aria-live="polite"
+                      className={`text-sm mt-1 ${!validBatch ? 'text-[#A4262C]' : 'text-[#586B65]'}`}
+                    >
+                      {source === 'FLATBED'
+                        ? 'الزجاج المسطح يمسح ورقة واحدة في كل مرة.'
+                        : remainingPages > 0 &&
+                          `أدخل عددًا صحيحًا من ١ إلى ${toArabicDigits(effectiveMaxBatch)}.`}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1 text-sm text-[#586B65] leading-relaxed">
+                <p data-testid="scanner-remaining-pages" role="status">
+                  المتبقي في المستند: {toArabicDigits(remainingPages)} من {toArabicDigits(maxPages)} صفحة.
+                  {' '}الحد الأقصى للحجم: <bdi dir="ltr">{formatBytesLtr(maxTotalBytes)}</bdi>.
+                </p>
+                {remainingPages === 0 ? (
+                  <p>اكتمل عدد الصفحات. راجع المستند واحفظه أو احذف صفحة لإضافة أخرى.</p>
+                ) : (
+                  <p>يمكنك إضافة دفعات أخرى وترتيب الصفحات قبل حفظها في ملف <bdi dir="ltr">PDF</bdi> واحد.</p>
+                )}
+                {isRemoteHelperMode && activePairing && (
+                  <p className="font-semibold text-[#182E2A]">
+                    يبدأ المسح فور طلبه على كمبيوتر المكتب المقترن دون تأكيد إضافي.
                   </p>
-                </div>
+                )}
               </div>
 
               {/* Duplex toggle rendered ONLY when hardware explicitly reports supportsDuplex === true */}
@@ -2603,12 +2729,8 @@ export function ScannerCapturePanel({
                   <button
                     type="button"
                     data-testid="scanner-start-capture-button"
-                    disabled={
-                      isBusy ||
-                      !canCaptureFromDevice ||
-                      metadataLocked
-                    }
-                    onClick={() => void handleCapture('start')}
+                    disabled={captureDisabled}
+                    onClick={() => void handleCapture()}
                     className={SCANNER_PRIMARY_BUTTON_CLASS}
                   >
                     <ScannerDeviceIcon className="w-4 h-4" />
@@ -2620,13 +2742,8 @@ export function ScannerCapturePanel({
                   <button
                     type="button"
                     data-testid="scanner-add-pages-button"
-                    disabled={
-                      isBusy ||
-                      !canCaptureFromDevice ||
-                      remainingPages === 0 ||
-                      metadataLocked
-                    }
-                    onClick={() => void handleCapture('append')}
+                    disabled={captureDisabled}
+                    onClick={() => void handleCapture()}
                     className={SCANNER_PRIMARY_BUTTON_CLASS}
                   >
                     <ScannerDeviceIcon className="w-4 h-4" />
@@ -3072,6 +3189,7 @@ export function ScannerCapturePanel({
                 <input
                   data-testid="scanner-confirm-checkbox"
                   type="checkbox"
+                  aria-describedby={shortfalls.length ? `scanner-shortfall-${matterId}` : undefined}
                   checked={confirmedReview}
                   onChange={(e) => setConfirmedReview(e.target.checked)}
                   disabled={metadataLocked}
@@ -3079,6 +3197,9 @@ export function ScannerCapturePanel({
                 />
                 <span className="leading-relaxed">
                   أؤكد مراجعة جميع الصفحات وترتيبها وصحة الملف المستهدف
+                  {shortfalls.length > 0 && (
+                    <strong className="block text-[#805C24]">وراجعت تنبيه نقص الأوراق</strong>
+                  )}
                 </span>
               </label>
 

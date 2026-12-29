@@ -200,7 +200,7 @@ describe('T20 Unit: R2-01 scanner storage concurrency and transient error resili
   });
 
   it('retries cleanly on transient ENOENT during lstat while the job directory exists', async () => {
-    const job = makeJobRecord({ state: 'AWAITING_LOCAL_CONSENT', version: 4 });
+    const job = makeJobRecord({ state: 'AWAITING_CAPTURE_START', version: 4 });
     await writeScannerJobRecord(job, { storageRoot });
 
     const jobJsonPath = getJobJsonPath(storageRoot, job.jobId);
@@ -219,7 +219,7 @@ describe('T20 Unit: R2-01 scanner storage concurrency and transient error resili
     const result = await readScannerJobRecord(job.jobId, { storageRoot });
     expect(result).not.toBeNull();
     expect(result?.version).toBe(4);
-    expect(result?.state).toBe('AWAITING_LOCAL_CONSENT');
+    expect(result?.state).toBe('AWAITING_CAPTURE_START');
     expect(jobJsonMisses).toBe(2);
   });
 
@@ -348,7 +348,7 @@ describe('T20 Unit: R2-01 scanner storage concurrency and transient error resili
 
     for (let round = 0; round < 3; round++) {
       pushState('QUEUED_FOR_HELPER');
-      pushState('AWAITING_LOCAL_CONSENT');
+      pushState('AWAITING_CAPTURE_START');
       pushState('CAPTURING');
       for (let p = 0; p < 4; p++) {
         const pageNum = pages.length + 1;

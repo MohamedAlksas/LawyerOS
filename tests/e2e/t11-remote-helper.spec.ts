@@ -14,6 +14,8 @@ import {
   REMOTE_HELPER_PROTOCOL_VERSION,
   inspectAssembledPdfStructure,
   renderSyntheticSheetPng,
+  type RemoteHelperClaimedBatchDTO as ClaimedBatch,
+  type RemoteHelperProgressEvent,
 } from '@/modules/scanner';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, type T04Owner } from '../helpers/t04-auth';
 import { deleteAuditEventsForTest } from '../helpers/test-db';
@@ -58,20 +60,6 @@ interface PairedHelperSession {
   origin: string;
   pairingCode: string;
   confirmationCode: string;
-}
-
-interface ClaimedBatch {
-  jobId: string;
-  batchId: string;
-  leaseId: string;
-  leaseExpiresAt: string;
-  source: 'FLATBED' | 'ADF';
-  colorMode: 'COLOR' | 'GRAYSCALE' | 'MONOCHROME';
-  dpi: number;
-  paperSize: 'A4' | 'LETTER' | 'LEGAL';
-  duplex: boolean;
-  maxPages: number;
-  consentSummaryAr: string;
 }
 
 function helperHeaders(origin: string, deviceToken?: string, extra?: Record<string, string>): Record<string, string> {
@@ -368,7 +356,7 @@ async function cleanupScopedData(opts: {
     await cleanupReferenceFixtures(prisma, { courtIds: opts.courtIds });
   }
 }
-test.describe('T20 E2E: Remote Windows helper bridge (two-step pairing, consent, progress, RTL & privacy)', () => {
+test.describe('T20 E2E: Remote Windows helper bridge (two-step pairing, progress, RTL & privacy)', () => {
   test.skip(
     !REMOTE_MODE_ACTIVE,
     'Requires SCANNER_ADAPTER_MODE=remote_windows_helper and SCANNER_REMOTE_HELPER_ENABLED=true'
@@ -462,7 +450,7 @@ test.describe('T20 E2E: Remote Windows helper bridge (two-step pairing, consent,
     await closeDbPool();
   });
 
-  test('supports two-step pairing, reject flow, distinct offline message, flatbed & multi-page ADF transfer, consent wait/deny, and cancel @t20 @remote-helper', async ({
+  test('pairs a helper, starts on owner request, retries, reviews a short ADF append and cancels @t20 @remote-helper', async ({
     page,
     baseURL,
   }) => {
@@ -514,7 +502,9 @@ test.describe('T20 E2E: Remote Windows helper bridge (two-step pairing, consent,
     await expect(page.getByTestId('scanner-remote-helper-status')).toContainText('جاهز للمسح');
     await expect(page.getByTestId('scanner-start-capture-button')).toBeEnabled();
 
-    // 4) Flatbed 1-page capture: queued -> consent wait -> progress -> completed -> finalize
+    // 4) The paired computer starts the owner's requested scan without a second prompt.
+    const panel = page.getByTestId('scanner-capture-panel');
+    await expect(panel).toContainText('دون تأكيد إضافي');
     await page.getByTestId('scanner-source-select').selectOption('FLATBED');
     await page.getByTestId('scanner-start-capture-button').click();
     await expect(page.getByTestId('scanner-capturing-status')).toContainText(
@@ -522,17 +512,18 @@ test.describe('T20 E2E: Remote Windows helper bridge (two-step pairing, consent,
     );
 
     const fbBatch = await helperClaimBatch(origin, helper.deviceToken);
-    expect(fbBatch).not.toBeNull();
+    expect(fbBatch).toMatchObject({ source: 'FLATBED', maxPages: 1, startMode: 'OWNER_REQUEST' });
     await expect(page.getByTestId('scanner-capturing-status')).toContainText(
-      'بانتظار موافقتك على شاشة كمبيوتر المكتب'
+      'جارٍ تجهيز الماسح على كمبيوتر المكتب'
     );
+    await expect(panel).not.toContainText(/بانتظار موافقتك|السماح بالمسح/);
 
-    const consentRes = await helperReportProgress(origin, helper.deviceToken, fbBatch!.jobId, {
+    const startingRes = await helperReportProgress(origin, helper.deviceToken, fbBatch!.jobId, {
       batchId: fbBatch!.batchId,
       leaseId: fbBatch!.leaseId,
-      event: 'CONSENT_GRANTED',
+      event: 'CAPTURE_STARTING',
     });
-    expect(consentRes.status).toBe(200);
+    expect(startingRes.status).toBe(200);
 
     const fbSheet = renderSyntheticSheetPng({
       pageNumber: 1,
@@ -591,89 +582,107 @@ test.describe('T20 E2E: Remote Windows helper bridge (two-step pairing, consent,
     expect(sha256Hex(fbBuf)).toBe(fbDoc?.currentVersion?.sha256);
     expect(inspectAssembledPdfStructure(fbBuf)).toMatchObject({ pageCount: 1, pageMarkers: [1] });
 
-    // 5) Multi-page ADF (3 pages) with consent deny first, then retry -> approve -> rotate/finalize
+    // 5) The feeder can run out before its 35-sheet limit. Only a manual count implies a shortfall.
     await page.getByTestId('scanner-new-scan-button').click();
     await page.getByTestId('scanner-source-select').selectOption('ADF');
-    await page.getByTestId('scanner-batch-count-input').fill('3');
+    await expect(page.getByRole('radio', { name: 'مسح كل الأوراق المتاحة' })).toBeChecked();
     await page.getByTestId('scanner-start-capture-button').click();
     await expect(page.getByTestId('scanner-capturing-status')).toContainText(
       'بانتظار استلام كمبيوتر المكتب'
     );
 
-    const denyBatch = await helperClaimBatch(origin, helper.deviceToken);
-    expect(denyBatch).not.toBeNull();
-    const denyRes = await helperReportProgress(origin, helper.deviceToken, denyBatch!.jobId, {
-      batchId: denyBatch!.batchId,
-      leaseId: denyBatch!.leaseId,
-      event: 'CONSENT_DENIED',
+    const interrupted = await helperClaimBatch(origin, helper.deviceToken);
+    expect(interrupted).toMatchObject({ source: 'ADF', maxPages: 35, startMode: 'OWNER_REQUEST' });
+    const failure = await helperReportProgress(origin, helper.deviceToken, interrupted!.jobId, {
+      batchId: interrupted!.batchId,
+      leaseId: interrupted!.leaseId,
+      event: 'FAILED',
+      faultCode: 'CANCELLED',
+      messageAr: 'تم إلغاء المسح',
     });
-    expect(denyRes.status).toBe(200);
+    expect(failure.status).toBe(200);
     await expect(page.getByTestId('scanner-error-banner')).toContainText('تم إلغاء المسح');
     await expect(page.getByTestId('scanner-retry-button')).toBeVisible();
 
-    // Retry succeeds with 3 pages
+    async function transferBatch(batch: ClaimedBatch, pageNumbers: number[], progressText: string) {
+      const report = async (event: RemoteHelperProgressEvent, capturedCount?: number) => {
+        const result = await helperReportProgress(origin, helper.deviceToken, batch.jobId, {
+          batchId: batch.batchId,
+          leaseId: batch.leaseId,
+          event,
+          capturedCount,
+          expectedCount: batch.maxPages,
+        });
+        expect(result.status, event).toBe(200);
+      };
+      await report('CAPTURE_STARTING');
+      for (const [index, pageNumber] of pageNumbers.entries()) {
+        const seq = index + 1;
+        const sheet = renderSyntheticSheetPng({
+          pageNumber,
+          totalPages: 5,
+          source: 'ADF',
+          paperSize: 'A4',
+          dpi: 300,
+          colorMode: 'GRAYSCALE',
+          batchLabel: `ADF-${runId}`,
+        });
+        const upload = await helperUploadPage(
+          origin, helper.deviceToken, batch, seq, sheet, `e2e-adf-${runId}-p${pageNumber}`
+        );
+        expect(upload.status).toBe(200);
+        await report('PROGRESS', seq);
+      }
+      await expect(page.getByTestId('scanner-capturing-status')).toContainText(progressText);
+      await report('COMPLETED');
+    }
+
     await page.getByTestId('scanner-retry-button').click();
     await expect(page.getByTestId('scanner-capturing-status')).toContainText(
       'بانتظار استلام كمبيوتر المكتب'
     );
     const adfBatch = await helperClaimBatch(origin, helper.deviceToken);
-    expect(adfBatch).not.toBeNull();
-    expect(
-      (
-        await helperReportProgress(origin, helper.deviceToken, adfBatch!.jobId, {
-          batchId: adfBatch!.batchId,
-          leaseId: adfBatch!.leaseId,
-          event: 'CONSENT_GRANTED',
-        })
-      ).status
-    ).toBe(200);
+    expect(adfBatch).toMatchObject({ source: 'ADF', maxPages: 35 });
+    await transferBatch(adfBatch!, [1, 2, 3], 'تم استلام ٣');
+    const cards = page.getByTestId(/^scanner-page-card-/);
+    const shortfall = page.getByTestId('scanner-shortfall-alert');
+    await expect(cards).toHaveCount(3);
+    await expect(shortfall).toHaveCount(0);
+    const review = page.getByTestId('scanner-confirm-checkbox');
+    const save = page.getByTestId('scanner-finalize-button');
+    const adfTitle = `حافظة بعيدة remote-adf-${runId}`;
+    await page.getByTestId('scanner-doc-title-input').fill(adfTitle);
+    await review.check();
+    await expect(save).toBeEnabled();
 
-    for (let seq = 1; seq <= 3; seq++) {
-      const sheet = renderSyntheticSheetPng({
-        pageNumber: seq,
-        totalPages: 3,
-        source: 'ADF',
-        paperSize: 'A4',
-        dpi: 300,
-        colorMode: 'GRAYSCALE',
-        batchLabel: `ADF-${runId}`,
-      });
-      const up = await helperUploadPage(
-        origin,
-        helper.deviceToken,
-        adfBatch!,
-        seq,
-        sheet,
-        `e2e-adf-${runId}-p${seq}`
-      );
-      expect(up.status).toBe(200);
-      await helperReportProgress(origin, helper.deviceToken, adfBatch!.jobId, {
-        batchId: adfBatch!.batchId,
-        leaseId: adfBatch!.leaseId,
-        event: 'PROGRESS',
-        capturedCount: seq,
-        expectedCount: 3,
-      });
-    }
-    expect(
-      (
-        await helperReportProgress(origin, helper.deviceToken, adfBatch!.jobId, {
-          batchId: adfBatch!.batchId,
-          leaseId: adfBatch!.leaseId,
-          event: 'COMPLETED',
-        })
-      ).status
-    ).toBe(200);
+    // Two more sheets arrive for a request of five. The total is five, but this batch is short.
+    expect((await helperHeartbeat(origin, helper.deviceToken, true, true)).status).toBe(200);
+    await page.getByRole('radio', { name: 'تحديد عدد الأوراق' }).check();
+    await page.getByRole('textbox', { name: 'عدد الأوراق في الدفعة' }).fill('٥');
+    await page.getByRole('button', { name: 'إضافة صفحات أخرى' }).click();
+    await expect(page.getByTestId('scanner-capturing-status')).toContainText(
+      'بانتظار استلام كمبيوتر المكتب'
+    );
+    const appended = await helperClaimBatch(origin, helper.deviceToken);
+    expect(appended).toMatchObject({ jobId: adfBatch!.jobId, source: 'ADF', maxPages: 5 });
+    await transferBatch(appended!, [4, 5], '٢ من ٥');
+    await expect(cards).toHaveCount(5);
+    await expect(shortfall).toBeVisible();
+    await expect(shortfall).toContainText('استلمنا ٢ من ٥');
+    await expect(review).toHaveAccessibleDescription(/استلمنا ٢ من ٥/);
+    await expect(review).not.toBeChecked();
+    await expect(save).toBeDisabled();
 
-    await expect(page.locator('[data-testid^="scanner-page-card-"]')).toHaveCount(3);
-    const firstCard = page.locator('[data-testid^="scanner-page-card-"]').first();
+    const firstCard = cards.first();
     const firstPageId = (await firstCard.getAttribute('data-testid'))!.replace('scanner-page-card-', '');
     await page.getByTestId(`scanner-page-rotate-${firstPageId}`).click();
     await expect(firstCard).toContainText('90°');
 
-    await page.getByTestId('scanner-doc-title-input').fill(`حافظة 3 صفحات بعيدة remote-adf-${runId}`);
-    await page.getByTestId('scanner-confirm-checkbox').check();
-    await page.getByTestId('scanner-finalize-button').click();
+    await page.getByRole('button', { name: 'نقل الورقة رقم 4 للأمام' }).click();
+    await expect(cards.nth(2)).toHaveAttribute('data-page-number', '4');
+    await expect(shortfall).toBeVisible();
+    await review.check();
+    await save.click();
     await expect(page.getByTestId('scanner-success-panel')).toBeVisible();
 
     const adfHref = await page.getByTestId('scanner-open-saved-document').getAttribute('href');
@@ -682,17 +691,20 @@ test.describe('T20 E2E: Remote Windows helper bridge (two-step pairing, consent,
       where: { id: adfDocId },
       include: { currentVersion: true },
     });
+    expect(adfDoc?.matterId).toBe(matterA.id);
+    expect(await prisma.document.count({ where: { matterId: matterA.id, title: adfTitle } })).toBe(1);
     const adfDl = await page.request.get(`/api/documents/${adfDocId}/content?disposition=attachment`);
     expect(adfDl.status()).toBe(200);
     const adfBuf = Buffer.from(await adfDl.body());
     expect(sha256Hex(adfBuf)).toBe(adfDoc?.currentVersion?.sha256);
     const adfStruct = inspectAssembledPdfStructure(adfBuf);
-    expect(adfStruct.pageCount).toBe(3);
-    expect(adfStruct.pageMarkers).toEqual([1, 2, 3]);
+    expect(adfStruct.pageCount).toBe(5);
+    expect(adfStruct.pageMarkers).toEqual([1, 2, 4, 3, 5]);
     expect(adfStruct.rotations[0]).toBe(90);
 
     // 6) Cancel mid-flight stops subsequent upload from helper cleanly
     await page.getByTestId('scanner-new-scan-button').click();
+    await expect(shortfall).toHaveCount(0);
     await page.getByTestId('scanner-source-select').selectOption('FLATBED');
     await page.getByTestId('scanner-start-capture-button').click();
     await expect(page.getByTestId('scanner-capturing-status')).toContainText(
@@ -700,11 +712,12 @@ test.describe('T20 E2E: Remote Windows helper bridge (two-step pairing, consent,
     );
     const cancelBatch = await helperClaimBatch(origin, helper.deviceToken);
     expect(cancelBatch).not.toBeNull();
-    await helperReportProgress(origin, helper.deviceToken, cancelBatch!.jobId, {
+    const cancelStart = await helperReportProgress(origin, helper.deviceToken, cancelBatch!.jobId, {
       batchId: cancelBatch!.batchId,
       leaseId: cancelBatch!.leaseId,
-      event: 'CONSENT_GRANTED',
+      event: 'CAPTURE_STARTING',
     });
+    expect(cancelStart.status).toBe(200);
     await page.getByTestId('scanner-cancel-job-button').click();
     await expect(page.getByTestId('scanner-capturing-status')).toContainText('تم إلغاء جلسة المسح');
     const lateUpload = await helperUploadPage(

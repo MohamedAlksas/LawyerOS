@@ -310,6 +310,40 @@ test.describe('T20 E2E: Ricoh SP 3500SF synthetic scanner capture, review, recov
     expect(await prisma.document.count({ where: { matterId: matterB.id } })).toBe(0);
   });
 
+  test('ADF scans all by default and limits the next batch to the remaining job capacity @t20 @scanner', async ({
+    page,
+  }) => {
+    await signInWithTotp(page, owner);
+    await openMatterScanner(page, matterA.id);
+    await ensurePaired(page);
+
+    await expect(page.getByTestId('scanner-source-select')).toHaveValue('ADF');
+    const scanAll = page.getByRole('radio', { name: 'مسح كل الأوراق المتاحة' });
+    await expect(scanAll).toBeChecked();
+    const cards = page.getByTestId(/^scanner-page-card-/);
+    const captureUrl = '**/api/documents/scanner/jobs/*/capture';
+    const firstBatch = page.waitForRequest(captureUrl);
+    await page.getByRole('button', { name: 'ابدأ المسح الضوئي' }).click();
+    expect((await firstBatch).postDataJSON()).toMatchObject({ source: 'ADF', pageCount: 35 });
+    await expect(cards).toHaveCount(35);
+    await expect(page.getByTestId('scanner-remaining-pages')).toContainText('١٥');
+
+    const append = page.getByRole('button', { name: 'إضافة صفحات أخرى' });
+    await page.getByRole('radio', { name: 'تحديد عدد الأوراق' }).check();
+    await page.getByRole('textbox', { name: 'عدد الأوراق في الدفعة' }).fill('١٦');
+    await expect(append).toBeDisabled();
+    await scanAll.check();
+    const lastBatch = page.waitForRequest(captureUrl);
+    await append.click();
+    expect((await lastBatch).postDataJSON()).toMatchObject({ source: 'ADF', pageCount: 15 });
+    await expect(cards).toHaveCount(50);
+    await expect(append).toBeDisabled();
+    await expect(page.getByTestId('scanner-shortfall-alert')).toHaveCount(0);
+
+    await page.getByTestId('scanner-cancel-job-button').click();
+    await expect(page.getByTestId('scanner-pages-workspace')).toHaveCount(0);
+  });
+
   test('20-page ADF multi-batch (10+10) supports preview, rotate, reorder, rescan, and delete with exact PDF order @t20 @scanner', async ({
     page,
   }) => {
@@ -319,11 +353,13 @@ test.describe('T20 E2E: Ricoh SP 3500SF synthetic scanner capture, review, recov
     await ensurePaired(page);
 
     await page.getByTestId('scanner-source-select').selectOption('ADF');
-    await page.getByTestId('scanner-batch-count-input').fill('10');
+    await page.getByRole('radio', { name: 'تحديد عدد الأوراق' }).check();
+    const count = page.getByRole('textbox', { name: 'عدد الأوراق في الدفعة' });
+    await count.fill('١٠');
     await page.getByTestId('scanner-start-capture-button').click();
     await expect(page.locator('[data-testid^="scanner-page-card-"]')).toHaveCount(10);
 
-    await page.getByTestId('scanner-batch-count-input').fill('10');
+    await count.fill('10');
     await page.getByTestId('scanner-add-pages-button').click();
     await expect(page.locator('[data-testid^="scanner-page-card-"]')).toHaveCount(20);
     await expect(page.getByTestId('scanner-page-count-counter')).toContainText('٢٠');
@@ -583,7 +619,8 @@ test.describe('T20 E2E: Ricoh SP 3500SF synthetic scanner capture, review, recov
 
     // Capture 2 pages so workspace, previews, actions, and finalize controls are all rendered
     await page.getByTestId('scanner-source-select').selectOption('ADF');
-    await page.getByTestId('scanner-batch-count-input').fill('2');
+    await page.getByRole('radio', { name: 'تحديد عدد الأوراق' }).press('Space');
+    await page.getByRole('textbox', { name: 'عدد الأوراق في الدفعة' }).fill('2');
     await page.getByTestId('scanner-start-capture-button').click();
     await expect(page.locator('[data-testid^="scanner-page-card-"]')).toHaveCount(2);
 

@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -13,14 +12,13 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Windows.Forms;
 
 namespace DiwanScannerHelper
 {
     static class Program
     {
-        const string HelperVersion = "1.1.0";
-        const int ProtocolVersion = 1;
+        const string HelperVersion = "1.2.0";
+        const int ProtocolVersion = 2;
         const string ProtocolHeader = "X-Diwan-Helper-Protocol";
         const int DefaultPollIdleMs = 5000;
         const int DefaultPollActiveMs = 1500;
@@ -63,7 +61,6 @@ namespace DiwanScannerHelper
             public int MaxIdlePolls = 0;
             public int PollIntervalMs = 0;
             public string TestSyntheticDir = "";
-            public string TestConsent = "";
             public int CaptureTimeoutSec = 0; // unset: allow extra time for a multi-sheet feeder
         }
 
@@ -95,7 +92,6 @@ namespace DiwanScannerHelper
             public string PaperSize;
             public bool Duplex;
             public int MaxPages;
-            public string ConsentSummaryAr;
             public long? RemainingByteBudget;
         }
 
@@ -1049,72 +1045,6 @@ namespace DiwanScannerHelper
             }
         }
 
-        static bool ShowLocalConsentDialog(ClaimedJob job)
-        {
-            using (Form dialog = new Form())
-            {
-                dialog.Text = "ديوان — طلب مسح ضوئي";
-                dialog.RightToLeft = RightToLeft.Yes;
-                dialog.RightToLeftLayout = true;
-                dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
-                dialog.MaximizeBox = false;
-                dialog.MinimizeBox = false;
-                dialog.StartPosition = FormStartPosition.CenterScreen;
-                dialog.TopMost = true;
-                dialog.ClientSize = new Size(440, 220);
-
-                string summary = string.IsNullOrEmpty(job.ConsentSummaryAr)
-                    ? "يوجد طلب مسح ضوئي وارد من ديوان."
-                    : job.ConsentSummaryAr;
-                string detail = string.Format(
-                    CultureInfo.InvariantCulture,
-                    "{0}\r\n\r\nالمصدر: {1}\r\nعدد الصفحات الأقصى: {2}\r\nالدقة: {3} DPI\r\nالنمط: {4}\r\nالمقاس: {5}",
-                    summary,
-                    job.Source == "ADF" ? "المُغذّي التلقائي (ADF)" : "الزجاج المسطح (Flatbed)",
-                    job.MaxPages,
-                    job.Dpi,
-                    job.ColorMode,
-                    job.PaperSize);
-
-                Label lbl = new Label();
-                lbl.Text = detail;
-                lbl.Location = new Point(20, 16);
-                lbl.Size = new Size(400, 130);
-                lbl.Font = new Font("Segoe UI", 9.5f);
-                dialog.Controls.Add(lbl);
-
-                Button btnAllow = new Button();
-                btnAllow.Text = "السماح بالمسح";
-                btnAllow.DialogResult = DialogResult.OK;
-                btnAllow.Location = new Point(230, 164);
-                btnAllow.Size = new Size(190, 36);
-                dialog.Controls.Add(btnAllow);
-
-                Button btnCancel = new Button();
-                btnCancel.Text = "إلغاء";
-                btnCancel.DialogResult = DialogResult.Cancel;
-                btnCancel.Location = new Point(20, 164);
-                btnCancel.Size = new Size(190, 36);
-                dialog.Controls.Add(btnCancel);
-
-                dialog.CancelButton = btnCancel;
-                dialog.ActiveControl = btnCancel;
-                dialog.Shown += delegate
-                {
-                    dialog.Activate();
-                    dialog.BringToFront();
-                };
-                using (var timer = new System.Windows.Forms.Timer { Interval = 500 })
-                {
-                    timer.Tick += delegate
-                    {
-                        if (StopRequested || !LeaseIsLive(job)) dialog.DialogResult = DialogResult.Cancel;
-                    };
-                    timer.Start();
-                    return dialog.ShowDialog() == DialogResult.OK;
-                }
-            }
-        }
         static void DeleteDirWithRetries(string dirPath)
         {
             if (string.IsNullOrEmpty(dirPath) || !Directory.Exists(dirPath)) return;
@@ -1524,11 +1454,11 @@ namespace DiwanScannerHelper
 
         static int RunDaemonMode(HelperConfig cfg)
         {
-            return RunDaemonModeCore(cfg, null, HardwareProbeIntervalSec);
+            return RunDaemonModeCore(cfg, HardwareProbeIntervalSec);
         }
 
         // Test-only seam mirroring RunWorkerWithWatchdog; shipped Main always passes null and HardwareProbeIntervalSec.
-        internal static int RunDaemonModeCore(HelperConfig cfg, Func<ClaimedJob, bool> consentPrompt, int hardwareProbeIntervalSec)
+        internal static int RunDaemonModeCore(HelperConfig cfg, int hardwareProbeIntervalSec)
         {
             StoredCredential cred = LoadCredentialDpapi(cfg.StateDir);
             if (cred == null)
@@ -1690,7 +1620,6 @@ namespace DiwanScannerHelper
                     PaperSize = (GetStr(jobObj, "paperSize") ?? "A4").ToUpperInvariant(),
                     Duplex = GetBool(jobObj, "duplex", false),
                     MaxPages = GetInt(jobObj, "maxPages", 1),
-                    ConsentSummaryAr = GetStr(jobObj, "consentSummaryAr"),
                     RemainingByteBudget = (jobObj != null && jobObj.ContainsKey("remainingByteBudget") && jobObj["remainingByteBudget"] is double)
                         ? (long?)GetLong(jobObj, "remainingByteBudget", 0L)
                         : null
@@ -1719,33 +1648,23 @@ namespace DiwanScannerHelper
                     Thread.Sleep(baseActiveMs);
                     continue;
                 }
-                bool consented = !string.IsNullOrEmpty(cfg.TestSyntheticDir)
-                    ? string.Equals(cfg.TestConsent, "approve", StringComparison.OrdinalIgnoreCase)
-                    : (consentPrompt != null ? consentPrompt(job) : ShowLocalConsentDialog(job));
-
-                if (StopRequested || !LeaseIsLive(job))
+                // Never start a legacy job or touch TWAIN until the owner request is revalidated.
+                if (StopRequested || GetStr(jobObj, "startMode") != "OWNER_REQUEST")
                 {
                     EmitEvent("{\"event\":\"CAPTURE_ABORTED\"}");
                     if (cfg.Once) return 2;
-                    continue;
-                }
-                if (!consented)
-                {
-                    ReportProgress(validOrigin, cred.Token, job, "CONSENT_DENIED", 0, job.MaxPages, "CANCELLED", "تم رفض المسح من جهاز المكتب.");
-                    EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"CONSENT_DENIED\",\"jobId\":{0}}}", JsonStr(job.JobId)));
-                    if (cfg.Once) return 0;
                     Thread.Sleep(baseActiveMs);
                     continue;
                 }
 
-                int confirmation = ConfirmProgress(validOrigin, cred.Token, job, "CONSENT_GRANTED", 0, job.MaxPages);
+                int confirmation = ConfirmProgress(validOrigin, cred.Token, job, "CAPTURE_STARTING", 0, job.MaxPages);
                 if (confirmation != 0 || StopRequested)
                 {
                     if (confirmation == 4 || cfg.Once) return confirmation == 4 ? 4 : 2;
                     Thread.Sleep(baseActiveMs);
                     continue;
                 }
-                EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"CONSENT_GRANTED\",\"jobId\":{0}}}", JsonStr(job.JobId)));
+                EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"CAPTURE_STARTING\",\"jobId\":{0}}}", JsonStr(job.JobId)));
 
                 string workerTempDir = null;
                 bool uploadFailed = false;
@@ -1986,7 +1905,6 @@ namespace DiwanScannerHelper
                 else if (a == "--code") cfg.PairingCode = v.Trim();
                 else if (a == "--ca-cert-sha256") cfg.CaCertSha256 = v.Trim();
                 else if (a == "--test-synthetic-dir") cfg.TestSyntheticDir = v.Trim();
-                else if (a == "--test-consent") cfg.TestConsent = v.Trim().ToLowerInvariant();
                 else if (a == "--max-idle-polls")
                 {
                     if (!int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out cfg.MaxIdlePolls) || cfg.MaxIdlePolls < 1)

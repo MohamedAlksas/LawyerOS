@@ -11,7 +11,7 @@ User-level, **outbound-only**, 32-bit (`x86`) Windows companion CLI (`DiwanScann
 - **TLS 1.2 + `AllowAutoRedirect = false` + `CookieContainer = null`:** Prevents token forwarding on redirects and enforces HTTPS (loopback `http://127.0.0.1` / `localhost` permitted only with explicit `--allow-loopback-http`).
 - **Worker integrity pinning:** Validates `--worker-path` is a rooted local drive-letter `.exe`, non-reparse-point, and matches `--worker-sha256` in constant time before every probe/capture.
 - **Minimal env + temp CWD + PID watchdog:** Spawns `DiwanTwainWorker.exe` with 14 allowlisted OS-only env vars (`SYSTEMROOT`, `WINDIR`, `TEMP`, `TMP`, `LOCALAPPDATA`, `APPDATA`, `USERPROFILE`, `PATH`, `COMPUTERNAME`, `SYSTEMDRIVE`, `PROGRAMDATA`, `ALLUSERSPROFILE`, `OS`, `COMSPEC`; zero device tokens or parent secrets), sets `WorkingDirectory` to `Path.GetTempPath()` so Windows/COM/TWAIN drivers cannot create literal `%SystemDrive%` cache folders in the repo/app directory, and kills only the exact child PID tree on timeout (`HW-10` empty-ADF mitigation).
-- **Local Arabic RTL consent prompt:** Every hardware scan shows a WinForms `السماح بالمسح` / `إلغاء` modal (`--test-consent` applies strictly to `--test-synthetic-dir`).
+- **Direct scanning (helper 1.2.0, protocol 2):** Pair the Windows helper with the owner first. Clicking Scan, Append or Rescan from an authorized owner browser, including a phone, can now feed paper immediately. Keep unrelated originals off the glass and feeder. Unpair or exit the helper when it should not accept requests.
 - **Zero case metadata on wire:** Server never sends `matterId`, `proceedingId`, `title`, or client names to the helper.
 
 ## Build
@@ -45,12 +45,11 @@ Match the printed `confirmationCode` visually in Diwan before clicking confirm.
 
 ## Streaming memory & adaptive compression (1.1.0)
 
-Version `1.1.0` keeps `X-Diwan-Helper-Protocol: 1` and removes full-page `byte[]` RAM buffering on the 32-bit (`x86`) helper:
+The streaming path introduced in `1.1.0` removes full-page `byte[]` RAM buffering on the 32-bit (`x86`) helper:
 
 - **Streaming SHA-256 and HTTP upload:** `CapturedPage` stores only metadata (`FilePath`, `MimeType`, `ByteLength`, `Sha256`). SHA-256 hashing (`ComputeFileSha256Hex`) and binary page uploads (`SendFileRequest`, 60 s timeout) stream from disk in 64 KiB chunks with exact `ContentLength`, `AllowAutoRedirect = false`, and `CookieContainer = null`.
 - **Safe temp lifecycle:** `CaptureWithWorker` hands `workerTempDir` to `RunDaemonMode`, which deletes the directory with retries in a `try`/`finally` block covering capture and sequential uploads (including `401`, cancel, lease loss, and exception paths).
 - **Remaining batch budget:** Parses optional `remainingByteBudget` from claimed jobs and passes `--max-total-bytes` (clamped to `1048576..26214400`, defaulting to `25600000` capped against `26214400 - (2048 + maxPages * 1024)`) to `DiwanTwainWorker.exe` (`DocumentImageEncoder.cs` adaptive grayscale/color JPEG + lossless 1-bpp PNG compression).
-- **Consent focus:** Brings the local Arabic RTL consent dialog to the foreground when shown (`Activate()` / `BringToFront()`), removes `AcceptButton`, and defaults focus to `إلغاء` (`ActiveControl = btnCancel`).
 
 ### Hardware probe caching & heartbeat continuity
 
@@ -60,7 +59,7 @@ Version `1.1.0` keeps `X-Diwan-Helper-Protocol: 1` and removes full-page `byte[]
 
 ## Capture and completion acknowledgements (1.0.1)
 
-Rebuild the helper before testing this revision. The consent window closes when the claim expires.
+Upgrade both ends together. Protocol 1 helpers cannot claim protocol 2 jobs. A direct request can start only within 90 seconds of the owner action. The server checks the initiating session and credential version again before authorizing the start. The helper rejects a job without `startMode: OWNER_REQUEST`. Never retry an uncertain start automatically.
 Capture requires a matching server acknowledgement for the job and batch in `CAPTURING`
 with a live lease. The helper sends `PROGRESS` about every 20 seconds during a long
 capture. It reports zero pages until the worker returns. A rejected renewal stops that

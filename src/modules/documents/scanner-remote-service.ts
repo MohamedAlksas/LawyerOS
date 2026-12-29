@@ -12,7 +12,6 @@ import {
 } from '@/modules/operations/backup-gate';
 import {
   REMOTE_BATCH_LEASE_TTL_MS,
-  REMOTE_BATCH_MAX_TOTAL_MS,
   REMOTE_HELPER_HEARTBEAT_TTL_MS,
   REMOTE_HELPER_PROTOCOL_VERSION,
   REMOTE_PAIRING_CHALLENGE_TTL_MS,
@@ -84,8 +83,7 @@ const SPLIT_BATCH_GUIDANCE_AR =
   'حجم الصفحات يتجاوز الحد الأقصى المسموح به للمستند (25 ميجابايت). يرجى تقسيم الملف الكبير (مثل 20 صفحة) إلى دفعات أصغر (من 5 إلى 10 صفحات لكل مستند PDF).';
 
 const ALLOWED_PROGRESS_EVENTS = new Set<RemoteHelperProgressEvent>([
-  'CONSENT_GRANTED',
-  'CONSENT_DENIED',
+  'CAPTURE_STARTING',
   'PROGRESS',
   'FAILED',
   'COMPLETED',
@@ -1160,7 +1158,7 @@ export async function recordRemoteHelperHeartbeat(
       job &&
       job.deviceId === device.deviceId &&
       job.remoteBatch &&
-      (job.state === 'AWAITING_LOCAL_CONSENT' || job.state === 'CAPTURING')
+      (job.state === 'AWAITING_CAPTURE_START' || job.state === 'CAPTURING')
     ) {
       activeBatchId = job.remoteBatch.batchId;
       break;
@@ -1257,7 +1255,7 @@ async function interruptRemoteJob(
       if (!job) return false;
       if (
         job.state !== 'QUEUED_FOR_HELPER' &&
-        job.state !== 'AWAITING_LOCAL_CONSENT' &&
+        job.state !== 'AWAITING_CAPTURE_START' &&
         job.state !== 'CAPTURING'
       ) {
         return false;
@@ -1347,7 +1345,7 @@ export async function revokeRemoteDevice(
       job &&
       job.deviceId === validDeviceId &&
       (job.state === 'QUEUED_FOR_HELPER' ||
-        job.state === 'AWAITING_LOCAL_CONSENT' ||
+        job.state === 'AWAITING_CAPTURE_START' ||
         job.state === 'CAPTURING')
     ) {
       await interruptRemoteJob(
@@ -1399,7 +1397,7 @@ function getBatchExpiryReason(
     const queuedMs = Date.parse(rb.queuedAt);
     if (
       !Number.isFinite(queuedMs) ||
-      nowMs - queuedMs > REMOTE_BATCH_MAX_TOTAL_MS + REMOTE_BATCH_LEASE_TTL_MS
+      nowMs - queuedMs > REMOTE_BATCH_LEASE_TTL_MS
     ) {
       return {
         code: 'DEVICE_OFFLINE',
@@ -1465,7 +1463,7 @@ export async function reconcileRemoteHelperJobs(options?: {
     if (options?.onlyDeviceId && job.deviceId !== options.onlyDeviceId) continue;
     if (
       job.state !== 'QUEUED_FOR_HELPER' &&
-      job.state !== 'AWAITING_LOCAL_CONSENT' &&
+      job.state !== 'AWAITING_CAPTURE_START' &&
       job.state !== 'CAPTURING'
     ) {
       continue;
@@ -1480,6 +1478,24 @@ export async function reconcileRemoteHelperJobs(options?: {
   }
 
   return { interruptedCount };
+}
+
+// A direct start requires the actual session that requested this batch. Never
+// inherit permission from a previous batch, a refreshed session or a v1 queue.
+async function hasLiveCaptureRequest(db: PrismaClient, job: StoredScannerJobRecord, now: Date) {
+  const batch = job.remoteBatch;
+  if (!batch?.requestedBySessionId) return false;
+  const age = now.getTime() - Date.parse(batch.queuedAt);
+  if (!Number.isFinite(age) || age < 0 || age > REMOTE_BATCH_LEASE_TTL_MS) return false;
+  const session = await db.session.findUnique({
+    where: { id: batch.requestedBySessionId },
+    select: {
+      userId: true, expiresAt: true, credentialVersion: true,
+      user: { select: { role: true, credentialVersion: true } },
+    },
+  });
+  return session?.userId === job.actorId && session.user.role === 'OWNER' &&
+    session.expiresAt > now && session.credentialVersion === session.user.credentialVersion;
 }
 
 export async function claimRemoteScanBatch(
@@ -1518,7 +1534,7 @@ export async function claimRemoteScanBatch(
         if (!job || job.transport !== 'REMOTE_WINDOWS_HELPER' || job.deviceId !== device.deviceId) {
           continue;
         }
-        if (job.state === 'AWAITING_LOCAL_CONSENT' || job.state === 'CAPTURING') {
+        if (job.state === 'AWAITING_CAPTURE_START' || job.state === 'CAPTURING') {
           // Single-device active lease: never claim a second batch concurrently.
           return null;
         }
@@ -1547,11 +1563,7 @@ export async function claimRemoteScanBatch(
               return null;
             }
 
-            const owner = await db.user.findUnique({
-              where: { id: fresh.actorId },
-              select: { id: true, role: true },
-            });
-            if (!owner || owner.role !== 'OWNER') {
+            if (!(await hasLiveCaptureRequest(db, fresh, getNow(options)))) {
               await writeScannerJobRecord(
                 {
                   ...fresh,
@@ -1577,7 +1589,7 @@ export async function claimRemoteScanBatch(
             const rb = fresh.remoteBatch;
             const updated: StoredScannerJobRecord = {
               ...fresh,
-              state: 'AWAITING_LOCAL_CONSENT',
+              state: 'AWAITING_CAPTURE_START',
               version: fresh.version + 1,
               remoteBatch: {
                 ...rb,
@@ -1595,7 +1607,6 @@ export async function claimRemoteScanBatch(
                 fresh.totalPageBytes -
                 estimatePdfAssemblyOverheadBytes(fresh.pages.length + rb.maxPages)
             );
-            const sourceAr = rb.source === 'ADF' ? 'المُغذّي التلقائي (ADF)' : 'الزجاج المسطح';
             return {
               jobId: updated.jobId,
               batchId: rb.batchId,
@@ -1608,7 +1619,7 @@ export async function claimRemoteScanBatch(
               duplex: false,
               maxPages: rb.maxPages,
               remainingByteBudget,
-              consentSummaryAr: `طلب مسح وارد من ديوان (${sourceAr} — حتى ${rb.maxPages} صفحة). يرجى الموافقة من جهاز المكتب للمتابعة.`,
+              startMode: 'OWNER_REQUEST',
             };
           },
           storageOpts
@@ -1689,7 +1700,9 @@ export async function reportRemoteBatchProgress(
       const capMs =
         Date.parse(rb.claimedAt ?? rb.queuedAt) +
         computeRemoteBatchMaxTotalMs(rb.source, rb.maxPages);
-      if (!Number.isFinite(leaseMs) || leaseMs <= nowMs || nowMs > capMs) {
+      const invalidStart = event === 'CAPTURE_STARTING' && job.state === 'AWAITING_CAPTURE_START' &&
+        !(await hasLiveCaptureRequest(db, job, getNow(options)));
+      if (invalidStart || !Number.isFinite(leaseMs) || leaseMs <= nowMs || nowMs > capMs) {
         await cleanupSubmittedBatchFiles(validJobId, rb.submittedPages, storageOpts);
         await writeScannerJobRecord(
           {
@@ -1711,8 +1724,8 @@ export async function reportRemoteBatchProgress(
 
       const renewedLeaseAt = new Date(Math.min(nowMs + REMOTE_BATCH_LEASE_TTL_MS, capMs)).toISOString();
 
-      if (event === 'CONSENT_GRANTED') {
-        if (job.state !== 'AWAITING_LOCAL_CONSENT') {
+      if (event === 'CAPTURE_STARTING') {
+        if (job.state !== 'AWAITING_CAPTURE_START') {
           throw new ScannerRemoteHttpError(409, 'INVALID_STATE', 'الحالة الحالية لا تسمح ببدء المسح.');
         }
         await writeScannerJobRecord(
@@ -1722,7 +1735,7 @@ export async function reportRemoteBatchProgress(
             version: job.version + 1,
             remoteBatch: {
               ...rb,
-              consentGrantedAt: now.toISOString(),
+              captureStartedAt: now.toISOString(),
               leaseExpiresAt: renewedLeaseAt,
             },
             updatedAt: now.toISOString(),
@@ -1730,30 +1743,6 @@ export async function reportRemoteBatchProgress(
           storageOpts
         );
         return { jobId: validJobId, batchId, state: 'CAPTURING', leaseExpiresAt: renewedLeaseAt };
-      }
-
-      if (event === 'CONSENT_DENIED') {
-        if (job.state !== 'AWAITING_LOCAL_CONSENT') {
-          throw new ScannerRemoteHttpError(409, 'INVALID_STATE', 'الحالة الحالية لا تسمح برفض الموافقة.');
-        }
-        await cleanupSubmittedBatchFiles(validJobId, rb.submittedPages, storageOpts);
-        await writeScannerJobRecord(
-          {
-            ...job,
-            state: 'INTERRUPTED',
-            version: job.version + 1,
-            remoteBatch: null,
-            lastError: {
-              code: 'CANCELLED',
-              messageAr:
-                'تم إلغاء المسح من شاشة كمبيوتر المكتب. يمكنك إعادة المحاولة عند الجاهزية.',
-              retryable: true,
-            },
-            updatedAt: now.toISOString(),
-          },
-          storageOpts
-        );
-        return { jobId: validJobId, batchId, state: 'INTERRUPTED', leaseExpiresAt: null };
       }
 
       if (event === 'PROGRESS') {
@@ -1777,7 +1766,7 @@ export async function reportRemoteBatchProgress(
       }
 
       if (event === 'FAILED') {
-        if (job.state !== 'AWAITING_LOCAL_CONSENT' && job.state !== 'CAPTURING') {
+        if (job.state !== 'AWAITING_CAPTURE_START' && job.state !== 'CAPTURING') {
           throw new ScannerRemoteHttpError(409, 'INVALID_STATE', 'لا يمكن إنهاء الدفعة في الحالة الحالية.');
         }
         await cleanupSubmittedBatchFiles(validJobId, rb.submittedPages, storageOpts);

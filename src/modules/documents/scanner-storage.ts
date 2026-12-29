@@ -276,7 +276,8 @@ export interface StoredRemoteScanBatch {
   leaseExpiresAt: string | null;
   queuedAt: string;
   claimedAt: string | null;
-  consentGrantedAt: string | null;
+  requestedBySessionId: string;
+  captureStartedAt: string | null;
   maxPages: number;
   source: ScannerSource;
   colorMode: ScannerColorMode;

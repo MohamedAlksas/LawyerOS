@@ -42,7 +42,7 @@ export const SCANNER_DEFAULT_STALE_MS = 60 * 1000; // 60 seconds
 export type ScannerJobState =
   | 'OPEN'
   | 'QUEUED_FOR_HELPER'
-  | 'AWAITING_LOCAL_CONSENT'
+  | 'AWAITING_CAPTURE_START'
   | 'CAPTURING'
   | 'READY_FOR_REVIEW'
   | 'INTERRUPTED'
