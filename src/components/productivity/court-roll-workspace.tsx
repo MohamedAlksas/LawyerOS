@@ -90,23 +90,31 @@ function buildCourtRollBrowserUrl(params: {
   return qs ? `/agenda/court-roll?${qs}` : '/agenda/court-roll';
 }
 
-function validateCustomRange(dateFrom: string, dateTo: string): string | null {
+interface CustomDateError {
+  field: 'from' | 'to' | 'both';
+  message: string;
+}
+
+function validateCustomRange(dateFrom: string, dateTo: string): CustomDateError | null {
   const from = dateFrom.trim();
   const to = dateTo.trim();
   if (!from) {
-    return 'يرجى تحديد تاريخ البداية للفترة المخصصة.';
+    return { field: 'from', message: 'يرجى تحديد تاريخ البداية للفترة المخصصة.' };
   }
   if (!validateStrictCalendarDate(from)) {
-    return 'صيغة تاريخ البداية غير صالحة.';
+    return { field: 'from', message: 'صيغة تاريخ البداية غير صالحة.' };
   }
   if (!to) {
-    return 'يرجى تحديد تاريخ النهاية للفترة المخصصة.';
+    return { field: 'to', message: 'يرجى تحديد تاريخ النهاية للفترة المخصصة.' };
   }
   if (!validateStrictCalendarDate(to)) {
-    return 'صيغة تاريخ النهاية غير صالحة.';
+    return { field: 'to', message: 'صيغة تاريخ النهاية غير صالحة.' };
   }
   if (from > to) {
-    return 'تاريخ النهاية يجب أن يكون مساوياً أو لاحقاً لتاريخ البداية.';
+    return {
+      field: 'both',
+      message: 'تاريخ النهاية يجب أن يكون مساوياً أو لاحقاً لتاريخ البداية.',
+    };
   }
   return null;
 }
@@ -184,6 +192,9 @@ export function CourtRollWorkspace({
   );
   const [courtId, setCourtId] = useState<string>(initialFilters.courtId);
   const [customDateError, setCustomDateError] = useState<string | null>(null);
+  const [customDateErrorField, setCustomDateErrorField] = useState<
+    CustomDateError['field'] | null
+  >(null);
 
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isValidatingPrint, setIsValidatingPrint] = useState<boolean>(false);
@@ -202,6 +213,23 @@ export function CourtRollWorkspace({
   const requestSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const actionAbortRef = useRef<AbortController | null>(null);
+  const dateFromRef = useRef<HTMLInputElement | null>(null);
+  const dateToRef = useRef<HTMLInputElement | null>(null);
+
+  const isBusy = isLoading || isValidatingPrint || isDownloadingPdf;
+
+  const setValidationError = useCallback((err: CustomDateError | null) => {
+    setCustomDateError(err?.message ?? null);
+    setCustomDateErrorField(err?.field ?? null);
+  }, []);
+
+  const focusInvalidDateField = useCallback((field: CustomDateError['field']) => {
+    if (field === 'to') {
+      dateToRef.current?.focus();
+    } else {
+      dateFromRef.current?.focus();
+    }
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -270,7 +298,7 @@ export function CourtRollWorkspace({
       if (next.preset === 'CUSTOM') {
         const rangeErr = validateCustomRange(next.dateFrom, next.dateTo);
         if (rangeErr) {
-          setCustomDateError(rangeErr);
+          setValidationError(rangeErr);
           return;
         }
       }
@@ -281,7 +309,7 @@ export function CourtRollWorkspace({
       abortRef.current = controller;
       const seq = ++requestSeqRef.current;
 
-      setCustomDateError(null);
+      setValidationError(null);
       setActionError(null);
       setLoadError(null);
       setSnapshotStale(false);
@@ -331,10 +359,11 @@ export function CourtRollWorkspace({
         }
       }
     },
-    [handleFailureResponse, syncUrl]
+    [handleFailureResponse, setValidationError, syncUrl]
   );
 
   const selectPreset = (nextPreset: CourtRollDatePreset) => {
+    if (isBusy) return;
     setPreset(nextPreset);
     setActionError(null);
     if (nextPreset === 'CUSTOM') {
@@ -342,20 +371,21 @@ export function CourtRollWorkspace({
       const nextTo = roll?.filters.dateTo || dateTo || cairoToday;
       setDateFrom(nextFrom);
       setDateTo(nextTo);
-      setCustomDateError(null);
+      setValidationError(null);
       syncUrl({ preset: 'CUSTOM', dateFrom: nextFrom, dateTo: nextTo, courtId });
       return;
     }
-    setCustomDateError(null);
+    setValidationError(null);
     void fetchRoll({ preset: nextPreset, dateFrom, dateTo, courtId });
   };
 
   const handleCourtChange = (nextCourtId: string) => {
+    if (isValidatingPrint || isDownloadingPdf) return;
     setCourtId(nextCourtId);
     if (preset === 'CUSTOM') {
       const rangeErr = validateCustomRange(dateFrom, dateTo);
       if (rangeErr) {
-        setCustomDateError(rangeErr);
+        setValidationError(rangeErr);
         return;
       }
     }
@@ -364,15 +394,18 @@ export function CourtRollWorkspace({
 
   const handleCustomSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (isBusy) return;
     const rangeErr = validateCustomRange(dateFrom, dateTo);
     if (rangeErr) {
-      setCustomDateError(rangeErr);
+      setValidationError(rangeErr);
+      focusInvalidDateField(rangeErr.field);
       return;
     }
     void fetchRoll({ preset: 'CUSTOM', dateFrom, dateTo, courtId });
   };
 
   const handleRefresh = () => {
+    if (isBusy) return;
     void fetchRoll({ preset, dateFrom, dateTo, courtId });
   };
 
@@ -405,6 +438,7 @@ export function CourtRollWorkspace({
   };
 
   const handlePrint = async () => {
+    if (isBusy || actionsUnavailable) return;
     const bodyPayload = buildActiveActionRequest();
     if (!roll || !bodyPayload) return;
 
@@ -467,6 +501,7 @@ export function CourtRollWorkspace({
   };
 
   const handleDownloadPdf = async () => {
+    if (isBusy || actionsUnavailable) return;
     const bodyPayload = buildActiveActionRequest();
     if (!roll || !bodyPayload) return;
 
@@ -552,10 +587,7 @@ export function CourtRollWorkspace({
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
   }, [initialCourts, roll]);
 
-  const actionsDisabled =
-    isLoading ||
-    isValidatingPrint ||
-    isDownloadingPdf ||
+  const actionsUnavailable =
     Boolean(loadError) ||
     authExpired ||
     accessDenied ||
@@ -564,6 +596,22 @@ export function CourtRollWorkspace({
     roll.exceedsLimit ||
     roll.totalRowCount === 0 ||
     Boolean(customDateError);
+
+  const actionsDescribedBy = authExpired
+    ? 'court-roll-auth-expired'
+    : accessDenied
+      ? 'court-roll-access-denied'
+      : snapshotStale
+        ? 'court-roll-snapshot-stale'
+        : customDateError
+          ? 'court-roll-date-error'
+          : loadError
+            ? 'court-roll-load-error'
+            : roll?.exceedsLimit
+              ? 'court-roll-limit-resolution'
+              : roll?.totalRowCount === 0
+                ? 'court-roll-empty-state'
+                : undefined;
 
   return (
     <div className={styles.workspace} data-testid="court-roll-workspace">
@@ -579,7 +627,7 @@ export function CourtRollWorkspace({
               طباعة رول الجلسات
             </h1>
             <p className="text-sm text-[#435E56]">
-              معاينة طباعة A4 بالطول — بالأبيض والأسود مع خانات كتابة فارغة لعمودي «رول» و«القرار».
+              معاينة طباعة <bdi dir="ltr">A4</bdi> بالطول — بالأبيض والأسود مع خانات كتابة فارغة لعمودي «رول» و«القرار».
             </p>
           </div>
           <Link
@@ -606,9 +654,10 @@ export function CourtRollWorkspace({
                   type="button"
                   data-testid={opt.testId}
                   aria-pressed={selected}
-                  disabled={isLoading || isValidatingPrint || isDownloadingPdf}
+                  aria-disabled={isBusy}
+                  aria-busy={isBusy}
                   onClick={() => selectPreset(opt.id)}
-                  className={`min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-[10px] text-sm font-bold border transition-colors disabled:opacity-60 ${FOCUS_RING} ${
+                  className={`min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-[10px] text-sm font-bold border transition-colors aria-disabled:opacity-60 aria-disabled:cursor-not-allowed ${FOCUS_RING} ${
                     selected
                       ? 'bg-[#15594B] text-white border-[#15594B]'
                       : 'bg-white text-[#162E2A] border-[#B6C7BF] hover:bg-[#F5F9F6]'
@@ -632,9 +681,10 @@ export function CourtRollWorkspace({
                 id="court-roll-court-select"
                 data-testid="court-roll-court-select"
                 value={courtId}
-                disabled={isLoading || isValidatingPrint || isDownloadingPdf}
+                aria-disabled={isValidatingPrint || isDownloadingPdf}
+                aria-busy={isBusy}
                 onChange={(e) => handleCourtChange(e.target.value)}
-                className={`w-full min-w-0 max-w-full min-h-[44px] px-3 py-2 text-base bg-white text-[#162E2A] border border-[#74877E] rounded-[10px] ${FOCUS_RING}`}
+                className={`w-full min-w-0 max-w-full min-h-[44px] px-3 py-2 text-base bg-white text-[#162E2A] border border-[#74877E] rounded-[10px] aria-disabled:opacity-60 aria-disabled:cursor-not-allowed ${FOCUS_RING}`}
               >
                 <option value="">كل المحاكم</option>
                 {courtOptions.map((court) => (
@@ -648,9 +698,10 @@ export function CourtRollWorkspace({
             <button
               type="button"
               data-testid="court-roll-refresh-button"
-              disabled={isLoading || isValidatingPrint || isDownloadingPdf}
+              aria-disabled={isBusy}
+              aria-busy={isLoading}
               onClick={handleRefresh}
-              className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-[10px] border border-[#B6C7BF] bg-white hover:bg-[#F5F9F6] text-sm font-semibold text-[#162E2A] disabled:opacity-60 ${FOCUS_RING}`}
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-[10px] border border-[#B6C7BF] bg-white hover:bg-[#F5F9F6] text-sm font-semibold text-[#162E2A] aria-disabled:opacity-60 aria-disabled:cursor-not-allowed ${FOCUS_RING}`}
             >
               <IconRefresh className="w-4 h-4 text-[#15594B] shrink-0" />
               <span>تحديث المعاينة</span>
@@ -672,17 +723,21 @@ export function CourtRollWorkspace({
                 من تاريخ
               </label>
               <input
+                ref={dateFromRef}
                 id="court-roll-date-from"
                 data-testid="court-roll-date-from"
                 type="date"
                 dir="ltr"
                 value={dateFrom}
-                aria-invalid={Boolean(customDateError)}
+                aria-invalid={Boolean(
+                  customDateError &&
+                    (customDateErrorField === 'from' || customDateErrorField === 'both')
+                )}
                 aria-describedby={customDateError ? 'court-roll-date-error' : undefined}
                 onChange={(e) => {
                   const val = e.target.value;
                   setDateFrom(val);
-                  if (customDateError) setCustomDateError(validateCustomRange(val, dateTo));
+                  if (customDateError) setValidationError(validateCustomRange(val, dateTo));
                 }}
                 className={`w-full min-w-0 min-h-[44px] px-3 py-2 text-base bg-white text-[#162E2A] border border-[#74877E] rounded-[10px] ${FOCUS_RING}`}
               />
@@ -696,17 +751,21 @@ export function CourtRollWorkspace({
                 إلى تاريخ
               </label>
               <input
+                ref={dateToRef}
                 id="court-roll-date-to"
                 data-testid="court-roll-date-to"
                 type="date"
                 dir="ltr"
                 value={dateTo}
-                aria-invalid={Boolean(customDateError)}
+                aria-invalid={Boolean(
+                  customDateError &&
+                    (customDateErrorField === 'to' || customDateErrorField === 'both')
+                )}
                 aria-describedby={customDateError ? 'court-roll-date-error' : undefined}
                 onChange={(e) => {
                   const val = e.target.value;
                   setDateTo(val);
-                  if (customDateError) setCustomDateError(validateCustomRange(dateFrom, val));
+                  if (customDateError) setValidationError(validateCustomRange(dateFrom, val));
                 }}
                 className={`w-full min-w-0 min-h-[44px] px-3 py-2 text-base bg-white text-[#162E2A] border border-[#74877E] rounded-[10px] ${FOCUS_RING}`}
               />
@@ -715,8 +774,9 @@ export function CourtRollWorkspace({
             <button
               type="submit"
               data-testid="court-roll-apply-custom-button"
-              disabled={isLoading || isValidatingPrint || isDownloadingPdf}
-              className={`min-h-[44px] min-w-[44px] px-4 py-2 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-sm font-bold disabled:opacity-60 ${FOCUS_RING}`}
+              aria-disabled={isBusy}
+              aria-busy={isBusy}
+              className={`min-h-[44px] min-w-[44px] px-4 py-2 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-sm font-bold aria-disabled:opacity-60 aria-disabled:cursor-not-allowed ${FOCUS_RING}`}
             >
               عرض الفترة
             </button>
@@ -735,11 +795,19 @@ export function CourtRollWorkspace({
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E8F2ED]">
-          <div className="text-sm font-semibold text-[#162E2A]" data-testid="court-roll-count-summary">
-            {roll ? (
+          <div
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className="text-sm font-semibold text-[#162E2A]"
+            data-testid="court-roll-count-summary"
+          >
+            {isLoading ? (
+              <span>جارٍ تحديث معاينة رول الجلسات...</span>
+            ) : roll ? (
               <>
                 إجمالي الجلسات: <span>{roll.totalRowCountArabic}</span>
-                {' · '}
+                <span aria-hidden="true"> — </span>
                 <span>{roll.periodTitleAr}</span>
               </>
             ) : (
@@ -751,9 +819,12 @@ export function CourtRollWorkspace({
             <button
               type="button"
               data-testid="court-roll-print-button"
-              disabled={actionsDisabled}
+              disabled={actionsUnavailable}
+              aria-disabled={actionsUnavailable || isBusy}
+              aria-busy={isValidatingPrint}
+              aria-describedby={actionsDescribedBy}
               onClick={() => void handlePrint()}
-              className={`inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] disabled:opacity-50 text-white text-sm font-bold ${FOCUS_RING}`}
+              className={`inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] disabled:opacity-50 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed text-white text-sm font-bold ${FOCUS_RING}`}
             >
               <IconPrint className="w-4 h-4 shrink-0" />
               <span>{isValidatingPrint ? 'جارٍ التحقق...' : 'طباعة'}</span>
@@ -761,9 +832,12 @@ export function CourtRollWorkspace({
             <button
               type="button"
               data-testid="court-roll-pdf-button"
-              disabled={actionsDisabled}
+              disabled={actionsUnavailable}
+              aria-disabled={actionsUnavailable || isBusy}
+              aria-busy={isDownloadingPdf}
+              aria-describedby={actionsDescribedBy}
               onClick={() => void handleDownloadPdf()}
-              className={`inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-[10px] border border-[#15594B] bg-white hover:bg-[#E9F3ED] disabled:opacity-50 text-[#15594B] text-sm font-bold ${FOCUS_RING}`}
+              className={`inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-[10px] border border-[#15594B] bg-white hover:bg-[#E9F3ED] disabled:opacity-50 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed text-[#15594B] text-sm font-bold ${FOCUS_RING}`}
             >
               <IconDownload className="w-4 h-4 shrink-0" />
               <span>{isDownloadingPdf ? 'جارٍ التجهيز...' : 'حفظ كملف PDF'}</span>
@@ -780,13 +854,14 @@ export function CourtRollWorkspace({
               <bdi dir="ltr">Headers &amp; footers</bdi>» في المتصفح حتى لا يُطبع رابط الصفحة أو
               تاريخها. كما ينشئ زر «حفظ كملف <bdi dir="ltr">PDF</bdi>» نسخة مطابقة تماماً للصفوف المعروضة.
             </p>
-            {roll?.privacyNotice && <p className="text-xs text-[#435E56]">{roll.privacyNotice}</p>}
+            {roll?.privacyNotice && <p className="text-sm text-[#435E56]">{roll.privacyNotice}</p>}
           </div>
         </div>
       </section>
 
       {authExpired && (
         <div
+          id="court-roll-auth-expired"
           role="alert"
           data-testid="court-roll-auth-expired"
           className={`${styles.noPrint} rounded-[12px] border border-[#A83828] bg-[#FCECE8] p-4 text-[#6B1910] flex flex-wrap items-center justify-between gap-3`}
@@ -808,6 +883,7 @@ export function CourtRollWorkspace({
 
       {accessDenied && !authExpired && (
         <div
+          id="court-roll-access-denied"
           role="alert"
           data-testid="court-roll-access-denied"
           className={`${styles.noPrint} rounded-[12px] border border-[#A83828] bg-[#FCECE8] p-4 text-[#6B1910] flex items-start gap-2`}
@@ -821,6 +897,7 @@ export function CourtRollWorkspace({
 
       {snapshotStale && !authExpired && (
         <div
+          id="court-roll-snapshot-stale"
           role="alert"
           data-testid="court-roll-snapshot-stale"
           className={`${styles.noPrint} rounded-[12px] border border-[#B67A21] bg-[#FFF4DC] p-4 text-[#5C3A06] flex flex-wrap items-center justify-between gap-3`}
@@ -835,8 +912,9 @@ export function CourtRollWorkspace({
           <button
             type="button"
             onClick={handleRefresh}
-            disabled={isLoading}
-            className={`min-h-[44px] px-4 py-2 rounded-[10px] bg-[#895613] text-white text-sm font-bold ${FOCUS_RING}`}
+            aria-disabled={isBusy}
+            aria-busy={isLoading}
+            className={`min-h-[44px] px-4 py-2 rounded-[10px] bg-[#895613] text-white text-sm font-bold aria-disabled:opacity-60 aria-disabled:cursor-not-allowed ${FOCUS_RING}`}
           >
             تحديث المعاينة
           </button>
@@ -885,6 +963,7 @@ export function CourtRollWorkspace({
         </div>
       ) : loadError ? (
         <div
+          id="court-roll-load-error"
           role="alert"
           data-testid="court-roll-load-error"
           className={`${styles.noPrint} bg-white rounded-[16px] border border-[#A83828]/50 p-6 text-center space-y-3`}
@@ -909,6 +988,7 @@ export function CourtRollWorkspace({
         </div>
       ) : roll.exceedsLimit && roll.limitResolution ? (
         <section
+          id="court-roll-limit-resolution"
           aria-label="تجاوز الحد الأقصى للطباعة المباشرة"
           data-testid="court-roll-limit-resolution"
           className={`${styles.noPrint} rounded-[16px] border border-[#B67A21] bg-[#FFF4DC] p-5 text-[#5C3A06] space-y-4`}
@@ -959,7 +1039,7 @@ export function CourtRollWorkspace({
           )}
         </section>
       ) : roll.totalRowCount === 0 ? (
-        <div data-testid="court-roll-empty-state" className={styles.noPrint}>
+        <div id="court-roll-empty-state" data-testid="court-roll-empty-state" className={styles.noPrint}>
           <EmptyStateContainer
             title="لا توجد جلسات في هذه الفترة"
             description="لا توجد جلسات مجدولة أو مكتملة مطابقة للفترة أو المحكمة المحددة."
@@ -969,7 +1049,6 @@ export function CourtRollWorkspace({
         <>
           {(historyNotices.length > 0 || oversizedNotices.length > 0) && (
             <section
-              role="status"
               aria-label="ملاحظات مراجعة قبل الطباعة"
               data-testid="court-roll-review-notices"
               className={`${styles.noPrint} rounded-[12px] border border-[#B67A21] bg-[#FFF4DC] p-4 text-[#5C3A06] space-y-3`}
@@ -978,7 +1057,7 @@ export function CourtRollWorkspace({
                 <div className="space-y-2">
                   <h2 className="text-sm font-bold flex items-center gap-2">
                     <IconWarning className="w-4 h-4 shrink-0" />
-                    <span>
+                    <span role="status" aria-live="polite">
                       جلسات تحتاج مراجعة الجلسة السابقة قبل الطباعة ({historyNotices.length})
                     </span>
                   </h2>
@@ -999,7 +1078,7 @@ export function CourtRollWorkspace({
                 <div className="space-y-2">
                   <h2 className="text-sm font-bold flex items-center gap-2">
                     <IconWarning className="w-4 h-4 shrink-0" />
-                    <span>
+                    <span role="status" aria-live="polite">
                       صفوف تتجاوز {COURT_ROLL_ROW_TEXT_WARN_CHARS} حرفاً في المعاينة (
                       {oversizedNotices.length})
                     </span>
@@ -1017,6 +1096,10 @@ export function CourtRollWorkspace({
               )}
             </section>
           )}
+
+          <p className={`${styles.noPrint} lg:hidden text-sm text-[#435E56] px-1`}>
+            مرّر أفقياً لمشاهدة كامل الأعمدة، بما فيها عمودا «رول» و«القرار».
+          </p>
 
           <div
             role="region"
