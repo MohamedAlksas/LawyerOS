@@ -19,6 +19,7 @@ import {
   subscribeLaunchReducedMotion,
   type DiwanLaunchDecision,
 } from '@/lib/diwan-launch-lifecycle';
+import { FLIGHT_START, startHomeHandoff } from './diwan-home-handoff';
 import { DiwanCompactLockup } from './diwan-artwork';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
@@ -1555,14 +1556,19 @@ export function DiwanAuthStage(props: DiwanAuthStageProps) {
 }
 
 interface DiwanAppLaunchOverlayProps {
+  homeReady: boolean;
+  shellRef: React.RefObject<HTMLDivElement | null>;
   onComplete: () => void;
 }
 
-function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) {
+function DiwanAppLaunchOverlayInner({ homeReady, shellRef, onComplete }: DiwanAppLaunchOverlayProps) {
   const rawId = useId();
   const idPrefix = `dwo-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   const overlayRef = useRef<HTMLDivElement>(null);
+  const curtainRef = useRef<HTMLDivElement>(null);
+  const artworkRef = useRef<HTMLDivElement>(null);
+  const flightRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hallRef = useRef<HTMLDivElement>(null);
   const logoRef = useRef<SVGSVGElement>(null);
@@ -1573,7 +1579,28 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
   }, [onComplete]);
 
   useIsomorphicLayoutEffect(() => {
+    const curtain = curtainRef.current;
+    const artwork = artworkRef.current;
+    const flight = flightRef.current;
+    const shell = shellRef.current;
+    if (!homeReady || !curtain || !artwork || !flight || !shell) return;
+
+    let cancel = startHomeHandoff(curtain, artwork, flight, shell);
+    const reposition = () => {
+      if (getLaunchElapsedMs() >= FLIGHT_START) return;
+      cancel?.();
+      cancel = startHomeHandoff(curtain, artwork, flight, shell);
+    };
+    window.addEventListener('resize', reposition);
+    return () => {
+      window.removeEventListener('resize', reposition);
+      cancel?.();
+    };
+  }, [homeReady, shellRef]);
+
+  useIsomorphicLayoutEffect(() => {
     const overlayEl = overlayRef.current;
+    const curtain = curtainRef.current;
     const hallEl = hallRef.current;
     const logoEl = logoRef.current;
     const mottoEl = mottoRef.current;
@@ -1612,7 +1639,8 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
     const paintOverlayFrame = (t: number) => {
       const clampedT = Math.max(0, Math.min(DIWAN_LAUNCH_DURATION_MS, t));
       const shift = smooth(clampedT, 920, 740);
-      const dissolve = smooth(clampedT, 2750, 850);
+      const handingOff = Boolean(curtain?.dataset.sweep);
+      const dissolve = handingOff ? 0 : smooth(clampedT, 2750, 850);
       const scale = (1.22 - 0.22 * shift) * (1 + 0.03 * dissolve);
       const dy = -21 * shift;
 
@@ -1643,7 +1671,7 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
 
       paintSealAt(sealRefs, sealState, idPrefix, clampedT);
 
-      // Overlay motto fades in at 1800ms and dissolves with the overlay from 2750ms..3600ms
+      // Clear the inscription before the logo leaves the center.
       if (mottoEl) {
         if (clampedT < 1790) {
           if (mottoPhase !== 1) {
@@ -1660,7 +1688,7 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
             mottoPhase = 2;
           }
           const u = easeOutCubic(clampedT, 1800, 410);
-          const mottoOpacity = u * (1 - dissolve);
+          const mottoOpacity = u * (1 - (handingOff ? smooth(clampedT, 2315, 275) : dissolve));
           const opQ = Math.round(mottoOpacity * 1000);
           const y = 12 * (1 - u);
           const yQ = Math.round(y * 100);
@@ -1770,17 +1798,21 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
       lang="ar-EG"
       data-testid="diwan-launch-overlay"
       data-diwan-launch-state="playing"
-      style={STAGE_BG_STYLE}
+      aria-hidden="true"
       className="fixed inset-0 z-[70] overflow-hidden flex flex-col items-center justify-center px-4 text-[#FCF7EA] print:hidden select-none"
     >
-      <DiwanArchitecturalArches idPrefix={idPrefix} hallRef={hallRef} settled={false} />
-      <canvas
-        ref={canvasRef}
-        aria-hidden="true"
-        className="block absolute inset-0 w-full h-full pointer-events-none"
-      />
+      <div ref={curtainRef} className="diwan-curtain absolute inset-0">
+        <div ref={artworkRef} className="absolute inset-0 overflow-hidden" style={STAGE_BG_STYLE}>
+          <DiwanArchitecturalArches idPrefix={idPrefix} hallRef={hallRef} settled={false} />
+          <canvas
+            ref={canvasRef}
+            aria-hidden="true"
+            className="block absolute inset-0 w-full h-full pointer-events-none"
+          />
+        </div>
+      </div>
       <div className="relative z-10 flex flex-col items-center justify-center w-full">
-        <div className="w-[min(76vw,454px)]">
+        <div ref={flightRef} className="w-[min(76vw,454px)]">
           <DiwanAnimatedSeal
             idPrefix={idPrefix}
             svgRef={logoRef}
@@ -1800,10 +1832,10 @@ function DiwanAppLaunchOverlayInner({ onComplete }: DiwanAppLaunchOverlayProps) 
   );
 }
 
-export function DiwanAppLaunchOverlay({ onComplete }: DiwanAppLaunchOverlayProps) {
+export function DiwanAppLaunchOverlay(props: DiwanAppLaunchOverlayProps) {
   return (
     <DiwanLaunchErrorBoundary fallback={null}>
-      <DiwanAppLaunchOverlayInner onComplete={onComplete} />
+      <DiwanAppLaunchOverlayInner {...props} />
     </DiwanLaunchErrorBoundary>
   );
 }
