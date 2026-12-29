@@ -53,7 +53,6 @@ import {
 import { runRetentionPolicy as runRetentionPolicyRaw } from '../../ops/scripts/run-retention.mjs';
 import {
   buildGenuineMultipagePdf,
-  computeTotpCode,
   obtainSessionCookieViaHttp,
   startIsolatedAppServer as startIsolatedAppServerRaw,
   verifyRestoredAppHttp as verifyRestoredAppHttpRaw,
@@ -2081,7 +2080,7 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
         });
         expect(revokedCurVs.status).toBe(401);
 
-        // 8. Passkey sign-in -> mandatory MFA gate (twoFactorRedirect: true & 0 new sessions before MFA)
+        // 8. UV-verified passkey sign-in -> direct session (no second TOTP prompt under T20 policy)
         const authOptRes = await localHostHttpRequest(
           curPort,
           'GET',
@@ -2101,29 +2100,17 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
         expect(authVerifyRes.status).toBe(200);
         const authVerifyBody = authVerifyRes.json<{
           twoFactorRedirect?: boolean;
-          twoFactorMethods?: string[];
+          authMethod?: string;
         }>();
-        expect(authVerifyBody.twoFactorRedirect).toBe(true);
-        expect(authVerifyBody.twoFactorMethods).toContain('totp');
-        expect(await dstPrisma53.session.count()).toBe(sessionsAfterSignOut);
-        const prematurePkCookie = authVerifyRes.setCookies.find(
+        expect(authVerifyBody.twoFactorRedirect).not.toBe(true);
+        expect(await dstPrisma53.session.count()).toBe(sessionsAfterSignOut + 1);
+        const directPkCookie = authVerifyRes.setCookies.find(
           (c) => c.startsWith('better-auth.session_token=') && !/max-age=0/i.test(c)
         );
-        expect(prematurePkCookie).toBeUndefined();
+        expect(directPkCookie).toBeTruthy();
 
-        // 9. Complete TOTP -> authorized /api/auth/view-session (200)
-        const mfaCookie = mergeSetCookies('', authVerifyRes.setCookies);
-        const totpAfterPk = await localHostHttpRequest(
-          curPort,
-          'POST',
-          '/api/auth/two-factor/verify-totp',
-          {
-            cookie: mfaCookie,
-            body: { code: computeTotpCode(ownerTotpSecret) },
-          }
-        );
-        expect(totpAfterPk.status).toBe(200);
-        const pkFullCookie = mergeSetCookies(mfaCookie, totpAfterPk.setCookies);
+        // 9. Authorized /api/auth/view-session (200) directly with the UV-verified passkey session
+        const pkFullCookie = mergeSetCookies('', authVerifyRes.setCookies);
         const vsPk = await localHostHttpRequest(curPort, 'GET', '/api/auth/view-session', {
           cookie: pkFullCookie,
         });

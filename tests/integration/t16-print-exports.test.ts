@@ -720,44 +720,70 @@ describe('T16 Integration: Arabic Printing & Authorized Private Exports', () => 
     const freshAfter = await prisma.exportJob.findUniqueOrThrow({ where: { id: freshJob.id } });
     expect(freshAfter.status).toBe('READY');
 
-    // 2. Inactive session (>30m since updatedAt) is rejected at worker execution
+    // 2. Inactive session (>60m since updatedAt) is rejected at worker execution
     const inactiveSessionId = crypto.randomUUID();
-    await prisma.session.create({
-      data: {
-        id: inactiveSessionId,
-        token: `tok-${crypto.randomUUID()}`,
-        userId: ownerId,
-        expiresAt: new Date(Date.now() + 3600_000),
-        createdAt: new Date(Date.now() - 45 * 60_000),
-        updatedAt: new Date(Date.now() - 45 * 60_000),
-        credentialVersion: 1,
-      },
+    const priorOwnerAccount = await prisma.account.findFirst({
+      where: { userId: ownerId, providerId: 'credential' },
+      orderBy: { id: 'asc' },
+      select: { id: true, updatedAt: true },
     });
-    const inactiveActor = createSyntheticActor({
-      id: ownerId,
-      name: ownerActor.name,
-      email: ownerActor.email,
-      role: 'OWNER',
-      sessionId: inactiveSessionId,
+    const priorOwnerUser = await prisma.user.findUnique({
+      where: { id: ownerId },
+      select: { credentialVersion: true },
     });
-    const inactiveJob = await requestExport(
-      inactiveActor,
-      {
-        reportType: 'HEARING_LIST',
-        format: 'CSV',
-        dateFrom: '2026-12-01',
-        dateTo: '2026-12-07',
-        includeFinancialDetails: true,
-        includeDocuments: true,
-        idempotencyKey: `inactive-${crypto.randomUUID()}`,
-      },
-      { prisma, deferExecution: true }
-    );
-    const inactiveTick = await runExportWorkerTick({ prisma, storageRoot, maxJobs: 1 });
-    expect(inactiveTick.failedCount).toBe(1);
-    const inactiveJobRow = await prisma.exportJob.findUniqueOrThrow({ where: { id: inactiveJob.id } });
-    expect(inactiveJobRow.status).toBe('FAILED');
-    await prisma.session.delete({ where: { id: inactiveSessionId } }).catch(() => {});
+    const inactiveCreatedAt = new Date(Date.now() - 75 * 60_000);
+    const inactiveUpdatedAt = new Date(Date.now() - 65 * 60_000);
+    if (priorOwnerAccount && priorOwnerAccount.updatedAt.getTime() > inactiveCreatedAt.getTime()) {
+      await prisma.account.update({
+        where: { id: priorOwnerAccount.id },
+        data: { updatedAt: new Date(Date.now() - 2 * 60 * 60_000) },
+      });
+    }
+    try {
+      await prisma.session.create({
+        data: {
+          id: inactiveSessionId,
+          token: `tok-${crypto.randomUUID()}`,
+          userId: ownerId,
+          expiresAt: new Date(Date.now() + 3600_000),
+          createdAt: inactiveCreatedAt,
+          updatedAt: inactiveUpdatedAt,
+          credentialVersion: priorOwnerUser?.credentialVersion ?? 1,
+        },
+      });
+      const inactiveActor = createSyntheticActor({
+        id: ownerId,
+        name: ownerActor.name,
+        email: ownerActor.email,
+        role: 'OWNER',
+        sessionId: inactiveSessionId,
+      });
+      const inactiveJob = await requestExport(
+        inactiveActor,
+        {
+          reportType: 'HEARING_LIST',
+          format: 'CSV',
+          dateFrom: '2026-12-01',
+          dateTo: '2026-12-07',
+          includeFinancialDetails: true,
+          includeDocuments: true,
+          idempotencyKey: `inactive-${crypto.randomUUID()}`,
+        },
+        { prisma, deferExecution: true }
+      );
+      const inactiveTick = await runExportWorkerTick({ prisma, storageRoot, maxJobs: 1 });
+      expect(inactiveTick.failedCount).toBe(1);
+      const inactiveJobRow = await prisma.exportJob.findUniqueOrThrow({ where: { id: inactiveJob.id } });
+      expect(inactiveJobRow.status).toBe('FAILED');
+    } finally {
+      await prisma.session.delete({ where: { id: inactiveSessionId } }).catch(() => {});
+      if (priorOwnerAccount && priorOwnerAccount.updatedAt.getTime() > inactiveCreatedAt.getTime()) {
+        await prisma.account.update({
+          where: { id: priorOwnerAccount.id },
+          data: { updatedAt: priorOwnerAccount.updatedAt },
+        });
+      }
+    }
 
     // 3. Retrying an expired READY job before cleanup deletes old artifact from disk
     const oldStorageKey = freshAfter.storageKey!;
