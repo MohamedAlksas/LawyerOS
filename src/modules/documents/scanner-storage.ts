@@ -12,21 +12,138 @@ import {
   DocumentValidationError,
   MAX_DOCUMENT_BYTES,
 } from './document-types';
-import type {
-  ScannerColorMode,
-  ScannerDeviceCapabilities,
-  ScannerJobErrorDTO,
-  ScannerJobSettingsDTO,
-  ScannerJobState,
-  ScannerJobWarningDTO,
-  ScannerPaperSize,
-  ScannerRotation,
-  ScannerSource,
+import {
+  ScannerTransientStorageError,
+  type ScannerColorMode,
+  type ScannerDeviceCapabilities,
+  type ScannerJobErrorDTO,
+  type ScannerJobSettingsDTO,
+  type ScannerJobState,
+  type ScannerJobWarningDTO,
+  type ScannerPaperSize,
+  type ScannerRotation,
+  type ScannerSource,
 } from './scanner-types';
 
 const SCANNER_STAGING_DIR_NAME = 'scanner-staging';
 const MAX_JSON_RECORD_BYTES = 2 * 1024 * 1024; // 2 MiB
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const READ_RETRY_MAX_ATTEMPTS = 6;
+const READ_RETRY_BACKOFF_MS = [10, 20, 35, 50, 75] as const;
+const RENAME_RETRY_MAX_ATTEMPTS = 5;
+const RENAME_RETRY_BACKOFF_MS = [15, 30, 50, 80] as const;
+const TRANSIENT_FS_ERROR_CODES = new Set(['ESTALE', 'EBUSY', 'EPERM', 'EACCES', 'EAGAIN']);
+const TRANSIENT_RENAME_ERROR_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'ESTALE']);
+
+type SafeReadHandleResult =
+  | { kind: 'ok'; handle: fs.promises.FileHandle }
+  | { kind: 'missing' }
+  | { kind: 'symlink_or_nonfile' }
+  | { kind: 'replaced' }
+  | { kind: 'transient_fs'; code: string };
+
+function getErrnoCode(err: unknown): string | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const code = (err as NodeJS.ErrnoException).code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+function isTransientFsCode(code: string | undefined): code is string {
+  return code !== undefined && TRANSIENT_FS_ERROR_CODES.has(code);
+}
+
+async function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) return;
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+interface Win32PathGate {
+  activeReaders: number;
+  activeWriter: boolean;
+  waitingWriters: Array<() => void>;
+  waitingReaders: Array<() => void>;
+}
+
+// On Windows NTFS, MoveFileExW (fs.promises.rename) fails with EPERM while any handle
+// to the target file is open. Coordinate same-process readers and the atomic rename step
+// on win32 only; Linux/POSIX rename(2) remains fully lock-free.
+const win32PathGates = new Map<string, Win32PathGate>();
+
+function getWin32PathGate(key: string): Win32PathGate {
+  let gate = win32PathGates.get(key);
+  if (!gate) {
+    gate = { activeReaders: 0, activeWriter: false, waitingWriters: [], waitingReaders: [] };
+    win32PathGates.set(key, gate);
+  }
+  return gate;
+}
+
+function maybeCleanupWin32Gate(key: string, gate: Win32PathGate): void {
+  if (
+    gate.activeReaders === 0 &&
+    !gate.activeWriter &&
+    gate.waitingWriters.length === 0 &&
+    gate.waitingReaders.length === 0
+  ) {
+    win32PathGates.delete(key);
+  }
+}
+
+async function withWin32PathReadSlot<T>(targetPath: string, fn: () => Promise<T>): Promise<T> {
+  if (process.platform !== 'win32') {
+    return await fn();
+  }
+  const key = normalizeForComparison(targetPath);
+  const gate = getWin32PathGate(key);
+  if (gate.activeWriter || gate.waitingWriters.length > 0) {
+    await new Promise<void>((resolve) => gate.waitingReaders.push(resolve));
+  } else {
+    gate.activeReaders += 1;
+  }
+  try {
+    return await fn();
+  } finally {
+    gate.activeReaders -= 1;
+    if (gate.activeReaders === 0 && gate.waitingWriters.length > 0) {
+      gate.activeWriter = true;
+      const nextWriter = gate.waitingWriters.shift()!;
+      nextWriter();
+    } else {
+      maybeCleanupWin32Gate(key, gate);
+    }
+  }
+}
+
+async function withWin32PathWriteSlot<T>(targetPath: string, fn: () => Promise<T>): Promise<T> {
+  if (process.platform !== 'win32') {
+    return await fn();
+  }
+  const key = normalizeForComparison(targetPath);
+  const gate = getWin32PathGate(key);
+  if (gate.activeWriter || gate.activeReaders > 0) {
+    await new Promise<void>((resolve) => gate.waitingWriters.push(resolve));
+  } else {
+    gate.activeWriter = true;
+  }
+  try {
+    return await fn();
+  } finally {
+    gate.activeWriter = false;
+    if (gate.waitingWriters.length > 0) {
+      gate.activeWriter = true;
+      const nextWriter = gate.waitingWriters.shift()!;
+      nextWriter();
+    } else if (gate.waitingReaders.length > 0) {
+      const readers = gate.waitingReaders.splice(0, gate.waitingReaders.length);
+      gate.activeReaders += readers.length;
+      for (const wakeReader of readers) {
+        wakeReader();
+      }
+    } else {
+      maybeCleanupWin32Gate(key, gate);
+    }
+  }
+}
 
 const READ_OPEN_FLAGS =
   process.platform !== 'win32' && typeof fs.constants.O_NOFOLLOW === 'number'
@@ -451,7 +568,25 @@ async function writeAtomicFile(
     await handle.sync();
     await handle.close();
     handle = null;
-    await fs.promises.rename(tempPath, targetPath);
+    await withWin32PathWriteSlot(targetPath, async () => {
+      for (let attempt = 0; attempt < RENAME_RETRY_MAX_ATTEMPTS; attempt++) {
+        try {
+          await fs.promises.rename(tempPath, targetPath);
+          return;
+        } catch (err) {
+          const code = getErrnoCode(err);
+          const isTransientRename =
+            code !== undefined && TRANSIENT_RENAME_ERROR_CODES.has(code);
+          if (!isTransientRename || attempt + 1 >= RENAME_RETRY_MAX_ATTEMPTS) {
+            throw err;
+          }
+          const delayMs =
+            RENAME_RETRY_BACKOFF_MS[attempt] ??
+            RENAME_RETRY_BACKOFF_MS[RENAME_RETRY_BACKOFF_MS.length - 1];
+          await sleepMs(delayMs);
+        }
+      }
+    });
   } catch (err) {
     if (handle) {
       await handle.close().catch(() => {});
@@ -461,43 +596,96 @@ async function writeAtomicFile(
   }
 }
 
-async function openSafeReadHandle(targetPath: string): Promise<fs.promises.FileHandle | null> {
-  let preStat: fs.Stats;
+async function openSafeReadHandle(targetPath: string): Promise<SafeReadHandleResult> {
+  let preStat: fs.BigIntStats;
   try {
-    preStat = await fs.promises.lstat(targetPath);
+    preStat = await fs.promises.lstat(targetPath, { bigint: true });
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP') {
-      return null;
+    const code = getErrnoCode(err);
+    if (code === 'ENOENT') {
+      return { kind: 'missing' };
+    }
+    if (code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP') {
+      return { kind: 'symlink_or_nonfile' };
+    }
+    if (isTransientFsCode(code)) {
+      return { kind: 'transient_fs', code };
     }
     throw err;
   }
   if (preStat.isSymbolicLink() || !preStat.isFile()) {
-    return null;
+    return { kind: 'symlink_or_nonfile' };
   }
 
   let handle: fs.promises.FileHandle;
   try {
     handle = await fs.promises.open(targetPath, READ_OPEN_FLAGS);
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP') {
-      return null;
+    const code = getErrnoCode(err);
+    if (code === 'ENOENT') {
+      // lstat just saw a regular file; ENOENT during open indicates mid-rename replacement.
+      return { kind: 'replaced' };
+    }
+    if (code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP') {
+      return { kind: 'symlink_or_nonfile' };
+    }
+    if (isTransientFsCode(code)) {
+      return { kind: 'transient_fs', code };
     }
     throw err;
   }
 
   try {
-    const postStat = await handle.stat();
-    if (!postStat.isFile() || postStat.dev !== preStat.dev || postStat.ino !== preStat.ino) {
+    const postStat = await handle.stat({ bigint: true });
+    if (!postStat.isFile()) {
       await handle.close().catch(() => {});
-      return null;
+      return { kind: 'symlink_or_nonfile' };
     }
-    return handle;
+    if (postStat.dev !== preStat.dev || postStat.ino !== preStat.ino) {
+      await handle.close().catch(() => {});
+      return { kind: 'replaced' };
+    }
+    return { kind: 'ok', handle };
   } catch (err) {
     await handle.close().catch(() => {});
+    const code = getErrnoCode(err);
+    if (code === 'ENOENT') {
+      return { kind: 'replaced' };
+    }
+    if (code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP') {
+      return { kind: 'symlink_or_nonfile' };
+    }
+    if (isTransientFsCode(code)) {
+      return { kind: 'transient_fs', code };
+    }
     throw err;
   }
+}
+
+async function classifyMissingWithParentCheck(
+  filePath: string
+): Promise<'missing' | 'symlink_or_nonfile' | 'replaced' | 'transient_fs'> {
+  const parentDir = path.dirname(filePath);
+  let parentStat: fs.Stats;
+  try {
+    parentStat = await fs.promises.lstat(parentDir);
+  } catch (err) {
+    const code = getErrnoCode(err);
+    if (code === 'ENOENT') {
+      return 'missing';
+    }
+    if (code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP') {
+      return 'symlink_or_nonfile';
+    }
+    if (isTransientFsCode(code)) {
+      return 'transient_fs';
+    }
+    throw err;
+  }
+  if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+    return 'symlink_or_nonfile';
+  }
+  return 'replaced';
 }
 
 async function readHandleBounded(handle: fs.promises.FileHandle, maxBytes: number): Promise<Buffer> {
@@ -518,22 +706,100 @@ async function readHandleBounded(handle: fs.promises.FileHandle, maxBytes: numbe
   return offset === st.size ? buf : buf.subarray(0, offset);
 }
 
-async function readJsonFileSafe<T>(filePath: string): Promise<T | null> {
-  const handle = await openSafeReadHandle(filePath);
-  if (!handle) return null;
-  try {
-    const raw = await readHandleBounded(handle, MAX_JSON_RECORD_BYTES);
-    if (raw.byteLength === 0) return null;
-    const parsed: unknown = JSON.parse(raw.toString('utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+async function readJsonFileSafe<T>(
+  filePath: string,
+  options?: { retryIfParentDirExists?: boolean }
+): Promise<T | null> {
+  const retryIfParentDirExists = options?.retryIfParentDirExists === true;
+  let parseFailureCount = 0;
+
+  for (let attempt = 0; attempt < READ_RETRY_MAX_ATTEMPTS; attempt++) {
+    const backoffMs =
+      READ_RETRY_BACKOFF_MS[attempt] ??
+      READ_RETRY_BACKOFF_MS[READ_RETRY_BACKOFF_MS.length - 1];
+
+    const stepResult = await withWin32PathReadSlot<
+      | { outcome: 'return'; value: T | null }
+      | { outcome: 'retry_transient' }
+      | { outcome: 'retry_parse' }
+    >(filePath, async () => {
+      const opened = await openSafeReadHandle(filePath);
+
+      if (opened.kind === 'symlink_or_nonfile') {
+        return { outcome: 'return', value: null };
+      }
+
+      if (opened.kind === 'missing') {
+        if (!retryIfParentDirExists) {
+          return { outcome: 'return', value: null };
+        }
+        const missingClass = await classifyMissingWithParentCheck(filePath);
+        if (missingClass === 'missing' || missingClass === 'symlink_or_nonfile') {
+          return { outcome: 'return', value: null };
+        }
+        return { outcome: 'retry_transient' };
+      }
+
+      if (opened.kind === 'replaced' || opened.kind === 'transient_fs') {
+        return { outcome: 'retry_transient' };
+      }
+
+      const { handle } = opened;
+      let raw: Buffer;
+      let readFailedTransiently = false;
+      try {
+        raw = await readHandleBounded(handle, MAX_JSON_RECORD_BYTES);
+      } catch (err) {
+        const code = getErrnoCode(err);
+        if (isTransientFsCode(code)) {
+          readFailedTransiently = true;
+          raw = Buffer.alloc(0);
+        } else {
+          return { outcome: 'return', value: null };
+        }
+      } finally {
+        await handle.close().catch(() => {});
+      }
+
+      if (readFailedTransiently) {
+        return { outcome: 'retry_transient' };
+      }
+
+      if (raw.byteLength === 0) {
+        return { outcome: 'retry_parse' };
+      }
+
+      try {
+        const parsed: unknown = JSON.parse(raw.toString('utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return { outcome: 'retry_parse' };
+        }
+        return { outcome: 'return', value: parsed as T };
+      } catch {
+        return { outcome: 'retry_parse' };
+      }
+    });
+
+    if (stepResult.outcome === 'return') {
+      return stepResult.value;
+    }
+
+    if (stepResult.outcome === 'retry_parse') {
+      parseFailureCount += 1;
+      if (parseFailureCount <= 1 && attempt + 1 < READ_RETRY_MAX_ATTEMPTS) {
+        await sleepMs(backoffMs);
+        continue;
+      }
       return null;
     }
-    return parsed as T;
-  } catch {
-    return null;
-  } finally {
-    await handle.close().catch(() => {});
+
+    if (attempt + 1 >= READ_RETRY_MAX_ATTEMPTS) {
+      throw new ScannerTransientStorageError();
+    }
+    await sleepMs(backoffMs);
   }
+
+  throw new ScannerTransientStorageError();
 }
 
 export async function writeScannerPairingRecord(
@@ -606,7 +872,9 @@ export async function readScannerJobRecord(
   options?: ScannerStorageOptions
 ): Promise<StoredScannerJobRecord | null> {
   const { filePath } = resolveJobJsonPath(jobId, options);
-  return await readJsonFileSafe<StoredScannerJobRecord>(filePath);
+  return await readJsonFileSafe<StoredScannerJobRecord>(filePath, {
+    retryIfParentDirExists: true,
+  });
 }
 
 export async function listScannerJobIds(options?: ScannerStorageOptions): Promise<string[]> {
@@ -679,32 +947,67 @@ export async function openScannerPagePreview(
   options?: ScannerStorageOptions
 ): Promise<OpenedScannerPagePreview> {
   const filePath = resolveScannerPageFilePath(jobId, pageId, extension, options);
-  const handle = await openSafeReadHandle(filePath);
-  if (!handle) {
-    throw new DocumentNotFoundError('ملف معاينة الصفحة الممسوحة غير متاح.');
+
+  let handle: fs.promises.FileHandle | null = null;
+  let st: fs.Stats | null = null;
+  for (let attempt = 0; attempt < READ_RETRY_MAX_ATTEMPTS; attempt++) {
+    const backoffMs =
+      READ_RETRY_BACKOFF_MS[attempt] ??
+      READ_RETRY_BACKOFF_MS[READ_RETRY_BACKOFF_MS.length - 1];
+    const opened = await openSafeReadHandle(filePath);
+    if (opened.kind === 'symlink_or_nonfile' || opened.kind === 'missing') {
+      throw new DocumentNotFoundError('ملف معاينة الصفحة الممسوحة غير متاح.');
+    }
+    if (opened.kind === 'replaced' || opened.kind === 'transient_fs') {
+      if (attempt + 1 >= READ_RETRY_MAX_ATTEMPTS) {
+        throw new ScannerTransientStorageError();
+      }
+      await sleepMs(backoffMs);
+      continue;
+    }
+
+    try {
+      const stat = await opened.handle.stat();
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_DOCUMENT_BYTES) {
+        await opened.handle.close().catch(() => {});
+        throw new DocumentNotFoundError('ملف معاينة الصفحة الممسوحة غير صالح.');
+      }
+      handle = opened.handle;
+      st = stat;
+      break;
+    } catch (err) {
+      await opened.handle.close().catch(() => {});
+      if (err instanceof DocumentNotFoundError) {
+        throw err;
+      }
+      const code = getErrnoCode(err);
+      if (code === 'ENOENT' || isTransientFsCode(code)) {
+        if (attempt + 1 >= READ_RETRY_MAX_ATTEMPTS) {
+          throw new ScannerTransientStorageError();
+        }
+        await sleepMs(backoffMs);
+        continue;
+      }
+      throw err;
+    }
   }
 
-  let st: fs.Stats;
-  try {
-    st = await handle.stat();
-    if (!st.isFile() || st.size <= 0 || st.size > MAX_DOCUMENT_BYTES) {
-      throw new DocumentNotFoundError('ملف معاينة الصفحة الممسوحة غير صالح.');
-    }
-  } catch (err) {
-    await handle.close().catch(() => {});
-    throw err;
+  if (!handle || !st) {
+    throw new ScannerTransientStorageError();
   }
+  const openedHandle = handle;
+  const openedStat = st;
 
   let closed = false;
   let consumed = false;
   return {
-    sizeBytes: st.size,
+    sizeBytes: openedStat.size,
     createStream(): Readable {
       if (closed || consumed) {
         throw new DocumentNotFoundError('ملف معاينة الصفحة الممسوحة غير متاح.');
       }
       consumed = true;
-      const stream = handle.createReadStream({ start: 0, autoClose: true });
+      const stream = openedHandle.createReadStream({ start: 0, autoClose: true });
       stream.once('close', () => {
         closed = true;
       });
@@ -713,7 +1016,7 @@ export async function openScannerPagePreview(
     async close(): Promise<void> {
       if (!closed) {
         closed = true;
-        await handle.close().catch(() => {});
+        await openedHandle.close().catch(() => {});
       }
     },
   };

@@ -23,6 +23,7 @@ import {
   ScannerJobNotFoundError,
   ScannerPageMutationError,
   ScannerPairingRequiredError,
+  ScannerTransientStorageError,
 } from './scanner-types';
 import { isMaintenanceWriteBlockedError } from '@/modules/operations/backup-gate';
 
@@ -170,6 +171,24 @@ export function scannerHttpErrorResponse(error: unknown): NextResponse {
         error: error.message,
       },
       { status: 404, headers: DOCUMENT_NO_STORE_HEADERS }
+    );
+  }
+
+  if (error instanceof ScannerTransientStorageError) {
+    return NextResponse.json(
+      {
+        success: false,
+        code: error.code,
+        error: error.message,
+        retryable: error.retryable,
+      },
+      {
+        status: 503,
+        headers: {
+          ...DOCUMENT_NO_STORE_HEADERS,
+          'Retry-After': '1',
+        },
+      }
     );
   }
 

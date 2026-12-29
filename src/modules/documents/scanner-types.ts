@@ -236,6 +236,18 @@ export class ScannerJobNotFoundError extends Error {
   }
 }
 
+export class ScannerTransientStorageError extends Error {
+  public readonly code = 'SCANNER_STORAGE_BUSY' as const;
+  public readonly retryable = true as const;
+
+  constructor(
+    message = 'بيانات جلسة المسح الضوئي قيد التحديث حالياً. يرجى إعادة المحاولة بعد لحظة.'
+  ) {
+    super(message);
+    this.name = 'ScannerTransientStorageError';
+  }
+}
+
 export class ScannerJobBindingMismatchError extends Error {
   public readonly code: 'FORBIDDEN' | 'SCANNER_JOB_BINDING_MISMATCH';
   public readonly statusCode: 403 | 409;
