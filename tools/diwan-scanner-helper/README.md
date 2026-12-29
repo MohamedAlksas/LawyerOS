@@ -10,7 +10,7 @@ User-level, **outbound-only**, 32-bit (`x86`) Windows companion CLI (`DiwanScann
 - **DPAPI + NTFS ACL:** Device token (`dwh1.<deviceId>.<secretB64u>`) is stored in `%LOCALAPPDATA%\DiwanScannerHelper\device-credential.dpapi` encrypted with `DataProtectionScope.CurrentUser` and restricted NTFS ACL (inheritance disabled, `FullControl` only for the current user SID). Secrets are never printed to stdout/stderr/logs.
 - **TLS 1.2 + `AllowAutoRedirect = false` + `CookieContainer = null`:** Prevents token forwarding on redirects and enforces HTTPS (loopback `http://127.0.0.1` / `localhost` permitted only with explicit `--allow-loopback-http`).
 - **Worker integrity pinning:** Validates `--worker-path` is a rooted local drive-letter `.exe`, non-reparse-point, and matches `--worker-sha256` in constant time before every probe/capture.
-- **Minimal env + PID watchdog:** Spawns `DiwanTwainWorker.exe` with 9 OS-only env vars (zero device tokens) and kills only the exact child PID tree on timeout (`HW-10` empty-ADF mitigation).
+- **Minimal env + temp CWD + PID watchdog:** Spawns `DiwanTwainWorker.exe` with 14 allowlisted OS-only env vars (`SYSTEMROOT`, `WINDIR`, `TEMP`, `TMP`, `LOCALAPPDATA`, `APPDATA`, `USERPROFILE`, `PATH`, `COMPUTERNAME`, `SYSTEMDRIVE`, `PROGRAMDATA`, `ALLUSERSPROFILE`, `OS`, `COMSPEC`; zero device tokens or parent secrets), sets `WorkingDirectory` to `Path.GetTempPath()` so Windows/COM/TWAIN drivers cannot create literal `%SystemDrive%` cache folders in the repo/app directory, and kills only the exact child PID tree on timeout (`HW-10` empty-ADF mitigation).
 - **Local Arabic RTL consent prompt:** Every hardware scan shows a WinForms `السماح بالمسح` / `إلغاء` modal (`--test-consent` applies strictly to `--test-synthetic-dir`).
 - **Zero case metadata on wire:** Server never sends `matterId`, `proceedingId`, `title`, or client names to the helper.
 
@@ -50,7 +50,13 @@ Version `1.1.0` keeps `X-Diwan-Helper-Protocol: 1` and removes full-page `byte[]
 - **Streaming SHA-256 and HTTP upload:** `CapturedPage` stores only metadata (`FilePath`, `MimeType`, `ByteLength`, `Sha256`). SHA-256 hashing (`ComputeFileSha256Hex`) and binary page uploads (`SendFileRequest`, 60 s timeout) stream from disk in 64 KiB chunks with exact `ContentLength`, `AllowAutoRedirect = false`, and `CookieContainer = null`.
 - **Safe temp lifecycle:** `CaptureWithWorker` hands `workerTempDir` to `RunDaemonMode`, which deletes the directory with retries in a `try`/`finally` block covering capture and sequential uploads (including `401`, cancel, lease loss, and exception paths).
 - **Remaining batch budget:** Parses optional `remainingByteBudget` from claimed jobs and passes `--max-total-bytes` (clamped to `1048576..26214400`, defaulting to `25600000` capped against `26214400 - (2048 + maxPages * 1024)`) to `DiwanTwainWorker.exe` (`DocumentImageEncoder.cs` adaptive grayscale/color JPEG + lossless 1-bpp PNG compression).
-- **Consent focus:** Brings the local Arabic RTL consent dialog to the foreground when shown (`Activate()` / `BringToFront()`).
+- **Consent focus:** Brings the local Arabic RTL consent dialog to the foreground when shown (`Activate()` / `BringToFront()`), removes `AcceptButton`, and defaults focus to `إلغاء` (`ActiveControl = btnCancel`).
+
+### Hardware probe caching & heartbeat continuity
+
+- **Probe timeout and cache:** `WorkerProbeTimeoutSec = 45` (50 s watchdog bound) accommodates slow Ricoh TWAIN probes (~26–29 s). Successful/completed probes are cached for `HardwareProbeIntervalSec = 120` across regular idle polls while `ValidateWorkerBinary` still runs on every loop iteration (dropping cached `driverAvailable` / `scannerOnline` to `false` if the worker binary disappears or fails SHA-256 verification).
+- **Pre-probe & keepalive heartbeats:** Regular heartbeats run every `HeartbeatIntervalSec = 15`. Before any re-probe when a prior heartbeat has succeeded, the helper sends a pre-probe heartbeat so `lastHeartbeatAt` starts at `0 s` age; during the probe, `RunWorkerWithWatchdog` sends a `20 s` keepalive heartbeat (leaving `15 s` headroom below the server's `35 s` `REMOTE_HELPER_HEARTBEAT_TTL_MS`). A `401` on pre-probe, keepalive, or regular heartbeat stops the helper immediately (terminating any active probe worker) with exit code `4` (`UNAUTHORIZED_STOP`).
+- **Fault invalidation:** Capture failures with `DEVICE_OFFLINE` clear cached `scannerOnline` and force an immediate re-probe; `MISSING_DRIVER` clears both `driverAvailable` and `scannerOnline` and forces an immediate re-probe.
 
 ## Capture and completion acknowledgements (1.0.1)
 
