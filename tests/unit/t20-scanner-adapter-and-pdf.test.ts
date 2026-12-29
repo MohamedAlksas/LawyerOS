@@ -1275,5 +1275,217 @@ describe('T20 Unit: Scanner release guard, SP 3500SF simulator, streaming PDF as
       expect(killedAbortPids).toEqual([abortMock.calls[0]!.ctrl.pid]);
       expect(fs.existsSync(abortOutDir)).toBe(false);
     });
+
+    describe('CP6 hardening: UNC/device paths, SHA-256 pinning, cross-instance lock, matchFilter, dimensions & duplicate paths', () => {
+      it('rejects UNC and Windows device paths in both release guard and adapter constructor', () => {
+        const forbiddenPaths = [
+          '\\\\server\\share\\worker.exe',
+          '\\\\?\\C:\\worker.exe',
+          '\\\\.\\pipe\\worker.exe',
+          '//host/share/worker.exe',
+        ];
+        for (const badPath of forbiddenPaths) {
+          expect(
+            resolveScannerRuntimePolicy({
+              adapterModeOverride: 'ricoh_twain_helper',
+              platformOverride: 'win32',
+              workerPathOverride: badPath,
+              env: { NODE_ENV: 'production', SCANNER_HARDWARE_VERIFIED: 'true' },
+            })
+          ).toMatchObject({
+            enabled: false,
+            mode: 'disabled',
+            reasonCode: 'HARDWARE_UNVERIFIED',
+          });
+          expect(
+            () => new WindowsTwainRicohAdapter({ workerPath: badPath, platform: 'win32' })
+          ).toThrow(ScannerAdapterError);
+        }
+      });
+
+      it('enforces optional SCANNER_TWAIN_WORKER_SHA256 / expectedWorkerSha256 binary pinning', () => {
+        const fx = createTwainFixtures();
+        const validSha = sha256Hex(fs.readFileSync(fx.validExe));
+        const mismatchSha = validSha.startsWith('a') ? 'b'.repeat(64) : 'a'.repeat(64);
+
+        expect(
+          resolveScannerRuntimePolicy({
+            adapterModeOverride: 'ricoh_twain_helper',
+            platformOverride: 'win32',
+            workerPathOverride: fx.validExe,
+            env: {
+              NODE_ENV: 'production',
+              SCANNER_HARDWARE_VERIFIED: 'true',
+              SCANNER_TWAIN_WORKER_SHA256: validSha,
+            },
+          })
+        ).toMatchObject({
+          enabled: true,
+          mode: 'ricoh_twain_helper',
+          reasonCode: 'RICOH_TWAIN_HELPER_ACTIVE',
+        });
+        expect(
+          () =>
+            new WindowsTwainRicohAdapter({
+              workerPath: fx.validExe,
+              platform: 'win32',
+              expectedWorkerSha256: validSha,
+            })
+        ).not.toThrow();
+
+        for (const badSha of [mismatchSha, 'not-a-hash']) {
+          expect(
+            resolveScannerRuntimePolicy({
+              adapterModeOverride: 'ricoh_twain_helper',
+              platformOverride: 'win32',
+              workerPathOverride: fx.validExe,
+              env: {
+                NODE_ENV: 'production',
+                SCANNER_HARDWARE_VERIFIED: 'true',
+                SCANNER_TWAIN_WORKER_SHA256: badSha,
+              },
+            })
+          ).toMatchObject({
+            enabled: false,
+            mode: 'disabled',
+            reasonCode: 'HARDWARE_UNVERIFIED',
+          });
+          expect(
+            () =>
+              new WindowsTwainRicohAdapter({
+                workerPath: fx.validExe,
+                platform: 'win32',
+                expectedWorkerSha256: badSha,
+              })
+          ).toThrow(ScannerAdapterError);
+        }
+      });
+
+      it('enforces cross-instance single-flight locking across distinct adapter instances for the same workerPath', async () => {
+        const fx = createTwainFixtures();
+        const pngBytes = renderSyntheticSheetPng({
+          pageNumber: 1, totalPages: 1, colorMode: 'GRAYSCALE', source: 'FLATBED', dpi: 300, paperSize: 'A4',
+        });
+        let releaseFirst!: () => void;
+        let firstOutDir = '';
+        const mock = createMockSpawner((_cmd, args, _opts, ctrl) => {
+          firstOutDir = argValue(args, '--out-dir')!;
+          releaseFirst = () => {
+            const filePath = path.join(firstOutDir, 'page-001.png');
+            fs.writeFileSync(filePath, pngBytes);
+            ctrl.emitStdout(
+              JSON.stringify({
+                ok: true,
+                mode: 'capture',
+                capturedPages: 1,
+                pages: [{ pageIndex: 1, path: filePath, mimeType: 'image/png', width: 248, height: 350, bytes: pngBytes.byteLength, sha256: sha256Hex(pngBytes) }],
+              }) + '\n'
+            );
+            ctrl.emitClose(0);
+          };
+        });
+
+        const adapterA = new WindowsTwainRicohAdapter({
+          workerPath: fx.validExe,
+          platform: 'win32',
+          tempBaseDir: tmpDir,
+          spawner: mock.spawner,
+        });
+        const adapterB = new WindowsTwainRicohAdapter({
+          workerPath: fx.validExe,
+          platform: 'win32',
+          tempBaseDir: tmpDir,
+          spawner: mock.spawner,
+        });
+
+        const firstCapture = adapterA.capture({ source: 'FLATBED', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', pageCount: 1 });
+        await expect(
+          adapterB.capture({ source: 'FLATBED', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', pageCount: 1 })
+        ).rejects.toMatchObject({ code: 'DEVICE_OFFLINE', retryable: true });
+        expect(mock.calls).toHaveLength(1);
+        releaseFirst();
+        await expect(firstCapture).resolves.toMatchObject({ pages: [{ pageNumber: 1 }] });
+        expect(fs.existsSync(firstOutDir)).toBe(false);
+      });
+
+      it('rejects invalid matchFilter, oversized image dimensions (> 16384), and duplicate page paths with temp cleanup', async () => {
+        const fx = createTwainFixtures();
+        expect(
+          () => new WindowsTwainRicohAdapter({ workerPath: fx.validExe, platform: 'win32', matchFilter: 'A'.repeat(65) })
+        ).toThrow(ScannerAdapterError);
+        expect(
+          () => new WindowsTwainRicohAdapter({ workerPath: fx.validExe, platform: 'win32', matchFilter: 'SP 3500SF\nBAD' })
+        ).toThrow(ScannerAdapterError);
+
+        const pngBytes = renderSyntheticSheetPng({
+          pageNumber: 1, totalPages: 2, colorMode: 'GRAYSCALE', source: 'ADF', dpi: 300, paperSize: 'A4',
+        });
+        const pngSha = sha256Hex(pngBytes);
+
+        // Dimension ceiling check (width: 20_000)
+        let dimOutDir = '';
+        const dimMock = createMockSpawner((_cmd, args, _opts, ctrl) => {
+          dimOutDir = argValue(args, '--out-dir')!;
+          queueMicrotask(() => {
+            const p = path.join(dimOutDir, 'page-001.png');
+            fs.writeFileSync(p, pngBytes);
+            ctrl.emitStdout(
+              JSON.stringify({
+                ok: true,
+                mode: 'capture',
+                capturedPages: 1,
+                pages: [{ pageIndex: 1, path: p, mimeType: 'image/png', width: 20_000, height: 350, bytes: pngBytes.byteLength, sha256: pngSha }],
+              }) + '\n'
+            );
+            ctrl.emitClose(0);
+          });
+        });
+        const dimAdapter = new WindowsTwainRicohAdapter({
+          workerPath: fx.validExe,
+          platform: 'win32',
+          tempBaseDir: tmpDir,
+          spawner: dimMock.spawner,
+        });
+        await expect(
+          dimAdapter.capture({ source: 'FLATBED', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', pageCount: 1 })
+        ).rejects.toMatchObject({ code: 'CORRUPT_PAGE_BYTES' });
+        expect(dimOutDir).toBeTruthy();
+        expect(fs.existsSync(dimOutDir)).toBe(false);
+
+        // Duplicate entry.path rejection
+        let dupOutDir = '';
+        const dupMock = createMockSpawner((_cmd, args, _opts, ctrl) => {
+          dupOutDir = argValue(args, '--out-dir')!;
+          queueMicrotask(() => {
+            const p = path.join(dupOutDir, 'page-001.png');
+            fs.writeFileSync(p, pngBytes);
+            const entry = { path: p, mimeType: 'image/png', width: 248, height: 350, bytes: pngBytes.byteLength, sha256: pngSha };
+            ctrl.emitStdout(
+              JSON.stringify({
+                ok: true,
+                mode: 'capture',
+                capturedPages: 2,
+                pages: [
+                  { pageIndex: 1, ...entry },
+                  { pageIndex: 2, ...entry },
+                ],
+              }) + '\n'
+            );
+            ctrl.emitClose(0);
+          });
+        });
+        const dupAdapter = new WindowsTwainRicohAdapter({
+          workerPath: fx.validExe,
+          platform: 'win32',
+          tempBaseDir: tmpDir,
+          spawner: dupMock.spawner,
+        });
+        await expect(
+          dupAdapter.capture({ source: 'ADF', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', pageCount: 2 })
+        ).rejects.toMatchObject({ code: 'CORRUPT_PAGE_BYTES' });
+        expect(dupOutDir).toBeTruthy();
+        expect(fs.existsSync(dupOutDir)).toBe(false);
+      });
+    });
   });
 });

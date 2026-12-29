@@ -18,6 +18,8 @@ namespace DiwanTwainWorker
         const string DeviceMutexName = @"Local\DiwanRicohTwainDeviceLock";
         const int MaxAdfSheets = 35;
         const long ColorJpegQuality = 85L;
+        const long MaxDibDimension = 16384L;
+        const long MaxDibBytes = 256L * 1024L * 1024L;
 
         const uint DG_CONTROL = 0x0001;
         const uint DG_IMAGE = 0x0002;
@@ -559,8 +561,8 @@ namespace DiwanTwainWorker
             try
             {
                 ulong globalBytes = GlobalSize(hDib).ToUInt64();
-                if (globalBytes < 40UL)
-                    throw new InvalidOperationException("DIB buffer is smaller than BITMAPINFOHEADER (40 bytes).");
+                if (globalBytes < 40UL || globalBytes > (ulong)MaxDibBytes || globalBytes > (ulong)(int.MaxValue - 14))
+                    throw new InvalidOperationException("DIB buffer size is outside safe limits (40 bytes to 256 MiB).");
 
                 int biSize = Marshal.ReadInt32(pDib, 0);
                 int biWidth = Marshal.ReadInt32(pDib, 4);
@@ -571,26 +573,46 @@ namespace DiwanTwainWorker
                 int biYPelsPerMeter = Marshal.ReadInt32(pDib, 28);
                 int biClrUsed = Marshal.ReadInt32(pDib, 32);
 
-                if (biSize < 40 || biWidth <= 0 || biHeight == 0 || biBitCount <= 0)
-                    throw new InvalidOperationException("DIB header dimensions or bit depth are invalid.");
+                if (biSize < 40 || biClrUsed < 0 || biClrUsed > 256)
+                    throw new InvalidOperationException("DIB header size or palette count is invalid.");
+                if (biBitCount != 1 && biBitCount != 4 && biBitCount != 8 && biBitCount != 24 && biBitCount != 32)
+                    throw new InvalidOperationException("DIB bit depth is unsupported.");
+                if (biWidth <= 0 || (long)biWidth > MaxDibDimension || biHeight == 0 || Math.Abs((long)biHeight) > MaxDibDimension)
+                    throw new InvalidOperationException("DIB dimensions are outside safe limits (1..16384).");
 
-                int colorTableBytes = 0;
-                if (biClrUsed > 0)
-                    colorTableBytes = biClrUsed * 4;
-                else if (biBitCount <= 8)
-                    colorTableBytes = (1 << biBitCount) * 4;
-                else if (biCompression == 3 && biSize == 40)
-                    colorTableBytes = 12;
+                long colorTableBytes;
+                long stride;
+                long computedSize;
+                long headerSizeLong;
+                long dibBytes;
+                checked
+                {
+                    if (biClrUsed > 0)
+                        colorTableBytes = (long)biClrUsed * 4L;
+                    else if (biBitCount <= 8)
+                        colorTableBytes = (1L << biBitCount) * 4L;
+                    else if (biCompression == 3 && biSize == 40)
+                        colorTableBytes = 12L;
+                    else
+                        colorTableBytes = 0L;
 
-                long stride = (((long)biWidth * biBitCount + 31L) / 32L) * 4L;
-                long absHeight = Math.Abs((long)biHeight);
-                long computedSize = (long)biSize + colorTableBytes + stride * absHeight;
-                long dibBytes = Math.Max(computedSize, (long)globalBytes);
-                if (dibBytes <= 0 || dibBytes > int.MaxValue - 14)
+                    stride = ((((long)biWidth * (long)biBitCount) + 31L) / 32L) * 4L;
+                    long absHeight = Math.Abs((long)biHeight);
+                    computedSize = (long)biSize + colorTableBytes + (stride * absHeight);
+                    headerSizeLong = 14L + (long)biSize + colorTableBytes;
+                    dibBytes = computedSize;
+                }
+                if (computedSize <= 0L || computedSize > MaxDibBytes || computedSize > (long)globalBytes)
+                    throw new InvalidOperationException("DIB computed size exceeds safe memory cap or allocated buffer.");
+                if (headerSizeLong <= 14L || headerSizeLong > MaxDibBytes || headerSizeLong > checked(14L + dibBytes))
+                    throw new InvalidOperationException("DIB header size exceeds safe buffer bounds.");
+
+                long totalBmpSizeLong = checked(14L + dibBytes);
+                if (totalBmpSizeLong <= 14L || totalBmpSizeLong > (long)int.MaxValue)
                     throw new InvalidOperationException("DIB exceeds safe memory buffer size.");
 
-                int headerSize = 14 + biSize + colorTableBytes;
-                int totalBmpSize = 14 + (int)dibBytes;
+                int headerSize = (int)headerSizeLong;
+                int totalBmpSize = (int)totalBmpSizeLong;
                 byte[] bmpBytes = new byte[totalBmpSize];
 
                 bmpBytes[0] = (byte)'B';
@@ -598,13 +620,14 @@ namespace DiwanTwainWorker
                 Array.Copy(BitConverter.GetBytes(totalBmpSize), 0, bmpBytes, 2, 4);
                 Array.Copy(BitConverter.GetBytes(headerSize), 0, bmpBytes, 10, 4);
 
-                long copyBytes = Math.Min((long)globalBytes, dibBytes);
-                Marshal.Copy(pDib, bmpBytes, 14, (int)copyBytes);
+                Marshal.Copy(pDib, bmpBytes, 14, (int)dibBytes);
 
                 bool useJpeg = effectiveFormat == "jpeg";
                 string ext = useJpeg ? ".jpg" : ".png";
                 string mimeType = useJpeg ? "image/jpeg" : "image/png";
                 string filePath = Path.Combine(outDir, string.Format(CultureInfo.InvariantCulture, "page-{0:D3}{1}", pageIndex, ext));
+                if (File.Exists(filePath))
+                    throw new IOException("Refusing to overwrite existing output file.");
 
                 using (MemoryStream ms = new MemoryStream(bmpBytes))
                 using (Bitmap rawBmp = new Bitmap(ms))
@@ -628,11 +651,13 @@ namespace DiwanTwainWorker
                                 target = converted;
                             }
                             ImageCodecInfo jpegEncoder = GetJpegEncoder();
+                            using (FileStream fs = new FileStream(filePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                             using (EncoderParameters encParams = new EncoderParameters(1))
                             using (EncoderParameter qParam = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, ColorJpegQuality))
                             {
                                 encParams.Param[0] = qParam;
-                                target.Save(filePath, jpegEncoder, encParams);
+                                target.Save(fs, jpegEncoder, encParams);
+                                fs.Flush();
                             }
                         }
                         else
@@ -643,7 +668,11 @@ namespace DiwanTwainWorker
                                 converted = ConvertSub8bppTo8bppGrayscale(rawBmp);
                                 target = converted;
                             }
-                            target.Save(filePath, ImageFormat.Png);
+                            using (FileStream fs = new FileStream(filePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                            {
+                                target.Save(fs, ImageFormat.Png);
+                                fs.Flush();
+                            }
                         }
 
                         byte[] savedBytes = File.ReadAllBytes(filePath);
@@ -989,6 +1018,11 @@ namespace DiwanTwainWorker
             string outDir)
         {
             Stopwatch sw = Stopwatch.StartNew();
+            if (string.IsNullOrEmpty(outDir) || !Path.IsPathRooted(outDir))
+            {
+                EmitErrorJson("capture", "INVALID_ARGS", "--out-dir must be an absolute rooted path.");
+                return 64;
+            }
             Directory.CreateDirectory(outDir);
 
             Form form = new Form();
@@ -1374,6 +1408,11 @@ namespace DiwanTwainWorker
                 if (string.IsNullOrEmpty(outDir))
                 {
                     EmitErrorJson(mode, "INVALID_ARGS", "--out-dir is required for --mode capture.");
+                    return 64;
+                }
+                if (!Path.IsPathRooted(outDir))
+                {
+                    EmitErrorJson(mode, "INVALID_ARGS", "--out-dir must be an absolute rooted path.");
                     return 64;
                 }
             }

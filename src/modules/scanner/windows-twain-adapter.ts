@@ -25,10 +25,25 @@ const SUPPORTED_COLOR_MODES: readonly ScannerColorMode[] = ['GRAYSCALE', 'COLOR'
 const SUPPORTED_DPIS: readonly number[] = [150, 200, 300];
 const SUPPORTED_PAPER_SIZES: readonly ScannerPaperSize[] = ['A4'];
 const MAX_STDIO_BYTES = 1024 * 1024;
+const MAX_PAGE_DIMENSION = 16_384;
 const DEFAULT_MATCH_FILTER = 'SP 3500SF';
 const DEFAULT_CAPTURE_TIMEOUT_SEC = 90;
 const DEFAULT_PROBE_TIMEOUT_SEC = 15;
 const DEFAULT_WATCHDOG_EXTRA_MS = 5_000;
+const MATCH_FILTER_RE = /^[\x20-\x7e]{1,64}$/;
+const WORKER_SHA256_RE = /^[0-9a-f]{64}$/i;
+const WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:\\/;
+const WORKER_LOCKS_KEY = '__diwan_twain_worker_locks';
+
+function getGlobalWorkerLocks(): Set<string> {
+  const g = globalThis as typeof globalThis & {
+    [WORKER_LOCKS_KEY]?: Set<string>;
+  };
+  if (!(g[WORKER_LOCKS_KEY] instanceof Set)) {
+    g[WORKER_LOCKS_KEY] = new Set<string>();
+  }
+  return g[WORKER_LOCKS_KEY];
+}
 
 const ALLOWED_CHILD_ENV_KEYS = new Set([
   'SYSTEMROOT',
@@ -65,6 +80,7 @@ export type TwainWorkerKiller = (pid: number) => void | Promise<void>;
 
 export interface WindowsTwainRicohAdapterOptions {
   workerPath: string;
+  expectedWorkerSha256?: string;
   matchFilter?: string;
   captureTimeoutSec?: number;
   probeTimeoutSec?: number;
@@ -161,9 +177,23 @@ function defaultKillTree(pid: number): void {
   }
 }
 
+function computeFileSha256Descriptor(fd: number): Buffer {
+  const hash = crypto.createHash('sha256');
+  const buf = Buffer.allocUnsafe(64 * 1024);
+  let position = 0;
+  while (true) {
+    const bytesRead = fs.readSync(fd, buf, 0, buf.byteLength, position);
+    if (bytesRead <= 0) break;
+    hash.update(buf.subarray(0, bytesRead));
+    position += bytesRead;
+  }
+  return hash.digest();
+}
+
 function assertValidWorkerExecutable(
   workerPath: string,
-  platform: NodeJS.Platform
+  platform: NodeJS.Platform,
+  expectedWorkerSha256?: string
 ): string {
   if (platform !== 'win32') {
     throw new ScannerAdapterError(
@@ -176,8 +206,11 @@ function assertValidWorkerExecutable(
   const trimmed = typeof workerPath === 'string' ? workerPath.trim() : '';
   if (
     !trimmed ||
+    trimmed.startsWith('\\\\') ||
+    trimmed.startsWith('//') ||
     !(path.win32.isAbsolute(trimmed) || path.isAbsolute(trimmed)) ||
-    !trimmed.toLowerCase().endsWith('.exe')
+    !trimmed.toLowerCase().endsWith('.exe') ||
+    (process.platform === 'win32' && !WINDOWS_DRIVE_ABS_RE.test(trimmed))
   ) {
     throw new ScannerAdapterError(
       'MISSING_DRIVER',
@@ -203,6 +236,71 @@ function assertValidWorkerExecutable(
       false
     );
   }
+
+  const trimmedPin = (expectedWorkerSha256 ?? '').trim();
+  if (trimmedPin) {
+    if (!WORKER_SHA256_RE.test(trimmedPin)) {
+      throw new ScannerAdapterError(
+        'MISSING_DRIVER',
+        'بصمة التحقق (SHA-256) المحددة لأداة المسح الضوئي غير صالحة.',
+        false
+      );
+    }
+    const openFlags =
+      fs.constants.O_RDONLY |
+      (process.platform !== 'win32' && typeof fs.constants.O_NOFOLLOW === 'number'
+        ? fs.constants.O_NOFOLLOW
+        : 0);
+    let fd: number | null = null;
+    try {
+      fd = fs.openSync(trimmed, openFlags);
+      const fdStat = fs.fstatSync(fd);
+      if (!fdStat.isFile()) {
+        throw new ScannerAdapterError(
+          'MISSING_DRIVER',
+          'مسار أداة المسح الضوئي يجب أن يشير إلى ملف تنفيذي عادي.',
+          false
+        );
+      }
+      if (stat.ino !== 0 && (fdStat.dev !== stat.dev || fdStat.ino !== stat.ino)) {
+        throw new ScannerAdapterError(
+          'MISSING_DRIVER',
+          'تغيّر ملف أداة المسح الضوئي أثناء التحقق الأمني.',
+          false
+        );
+      }
+      const computed = computeFileSha256Descriptor(fd);
+      const expected = Buffer.from(trimmedPin, 'hex');
+      if (
+        computed.byteLength !== expected.byteLength ||
+        !crypto.timingSafeEqual(computed, expected)
+      ) {
+        throw new ScannerAdapterError(
+          'MISSING_DRIVER',
+          'بصمة أداة المسح الضوئي (SHA-256) لا تطابق القيمة المعتمدة.',
+          false
+        );
+      }
+    } catch (err) {
+      if (err instanceof ScannerAdapterError) {
+        throw err;
+      }
+      throw new ScannerAdapterError(
+        'MISSING_DRIVER',
+        'تعذر التحقق من بصمة أداة المسح الضوئي (SHA-256).',
+        false
+      );
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Ignore close error on read descriptor
+        }
+      }
+    }
+  }
+
   return trimmed;
 }
 
@@ -284,6 +382,13 @@ function readRegularFileNoFollow(filePath: string, platform: NodeJS.Platform): B
         false
       );
     }
+    if (stat.ino !== 0 && (fdStat.dev !== stat.dev || fdStat.ino !== stat.ino)) {
+      throw new ScannerAdapterError(
+        'CORRUPT_PAGE_BYTES',
+        'تغيّر ملف الصفحة أثناء القراءة الأمنية.',
+        false
+      );
+    }
     if (fdStat.size > MAX_DOCUMENT_BYTES) {
       throw new ScannerAdapterError(
         'OVERSIZED_PAGE',
@@ -341,6 +446,7 @@ function buildBaseCapabilities(online: boolean, driverAvailable: boolean): Scann
  */
 export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
   private readonly workerPath: string;
+  private readonly workerLockKey: string;
   private readonly matchFilter: string;
   private readonly captureTimeoutSec: number;
   private readonly probeTimeoutSec: number;
@@ -350,12 +456,28 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
   private readonly sourceEnv: Record<string, string | undefined>;
   private readonly spawner: TwainWorkerSpawner;
   private readonly killTree: TwainWorkerKiller;
-  private inFlight = false;
 
   constructor(options: WindowsTwainRicohAdapterOptions) {
     this.platform = options.platform ?? process.platform;
-    this.workerPath = assertValidWorkerExecutable(options.workerPath, this.platform);
-    this.matchFilter = (options.matchFilter ?? DEFAULT_MATCH_FILTER).trim() || DEFAULT_MATCH_FILTER;
+    this.sourceEnv = options.env ?? (process.env as Record<string, string | undefined>);
+    const expectedWorkerSha256 =
+      options.expectedWorkerSha256 ?? this.sourceEnv.SCANNER_TWAIN_WORKER_SHA256;
+    this.workerPath = assertValidWorkerExecutable(
+      options.workerPath,
+      this.platform,
+      expectedWorkerSha256
+    );
+    this.workerLockKey = path.resolve(this.workerPath).toLowerCase();
+    const rawMatchFilter = options.matchFilter ?? DEFAULT_MATCH_FILTER;
+    const trimmedMatchFilter = typeof rawMatchFilter === 'string' ? rawMatchFilter.trim() : '';
+    if (!MATCH_FILTER_RE.test(trimmedMatchFilter)) {
+      throw new ScannerAdapterError(
+        'UNSUPPORTED_CAPABILITY',
+        'معرّف مطابقة الماسح الضوئي (matchFilter) غير صالح.',
+        false
+      );
+    }
+    this.matchFilter = trimmedMatchFilter;
     this.captureTimeoutSec = clampTimeoutSec(
       options.captureTimeoutSec,
       DEFAULT_CAPTURE_TIMEOUT_SEC
@@ -363,7 +485,6 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
     this.probeTimeoutSec = clampTimeoutSec(options.probeTimeoutSec, DEFAULT_PROBE_TIMEOUT_SEC);
     this.watchdogTimeoutMsOverride = options.watchdogTimeoutMs;
     this.tempBaseDir = options.tempBaseDir ?? os.tmpdir();
-    this.sourceEnv = options.env ?? (process.env as Record<string, string | undefined>);
     this.spawner = options.spawner ?? ((cmd, args, opts) => spawn(cmd, args, opts));
     this.killTree = options.killTree ?? defaultKillTree;
   }
@@ -508,11 +629,12 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
   }
 
   async getCapabilities(): Promise<ScannerDeviceCapabilities> {
-    if (this.inFlight) {
+    const locks = getGlobalWorkerLocks();
+    if (locks.has(this.workerLockKey)) {
       return buildBaseCapabilities(false, true);
     }
 
-    this.inFlight = true;
+    locks.add(this.workerLockKey);
     try {
       const result = await this.runWorker(
         [
@@ -541,7 +663,7 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
     } catch {
       return buildBaseCapabilities(false, false);
     } finally {
-      this.inFlight = false;
+      locks.delete(this.workerLockKey);
     }
   }
 
@@ -610,7 +732,8 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
       throw new ScannerAdapterError('UNSUPPORTED_CAPABILITY', 'أرقام الصفحات غير صالحة.', false);
     }
 
-    if (this.inFlight) {
+    const locks = getGlobalWorkerLocks();
+    if (locks.has(this.workerLockKey)) {
       throw new ScannerAdapterError(
         'DEVICE_OFFLINE',
         'الماسح الضوئي مشغول حالياً بعملية مسح أخرى. انتظر انتهاء العملية ثم أعد المحاولة.',
@@ -618,7 +741,7 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
       );
     }
 
-    this.inFlight = true;
+    locks.add(this.workerLockKey);
     const tempDir = fs.mkdtempSync(path.join(this.tempBaseDir, 'diwan-twain-'));
     try {
       if (this.platform !== 'win32') {
@@ -628,6 +751,7 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
           // Best-effort POSIX hardening
         }
       }
+      const realTempDir = fs.realpathSync(tempDir);
 
       const args = [
         '--mode',
@@ -739,6 +863,7 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
       }
 
       const pages: CapturedPageArtifact[] = [];
+      const seenPagePaths = new Set<string>();
       for (let i = 0; i < rawPages.length; i++) {
         const entry = rawPages[i]!;
         if (typeof entry.path !== 'string' || !entry.path.trim()) {
@@ -756,7 +881,55 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
           );
         }
 
-        const bytes = readRegularFileNoFollow(entry.path, this.platform);
+        let realPagePath: string;
+        try {
+          const leafStat = fs.lstatSync(entry.path);
+          if (leafStat.isSymbolicLink() || !leafStat.isFile()) {
+            throw new ScannerAdapterError(
+              'CORRUPT_PAGE_BYTES',
+              'تم رفض ملف صفحة غير عادي أو رابط رمزي صادر من أداة المسح.',
+              false
+            );
+          }
+          const realParentDir = fs.realpathSync(path.dirname(entry.path));
+          const realCandidate = path.join(realParentDir, path.basename(entry.path));
+          if (!isContainedInsideDir(realTempDir, realCandidate)) {
+            throw new ScannerAdapterError(
+              'CORRUPT_PAGE_BYTES',
+              'تم رفض مسار صفحة يتجاوز المجلد المؤقت الحقيقي.',
+              false
+            );
+          }
+          realPagePath = fs.realpathSync(entry.path);
+        } catch (err) {
+          if (err instanceof ScannerAdapterError) {
+            throw err;
+          }
+          throw new ScannerAdapterError(
+            'CORRUPT_PAGE_BYTES',
+            'تعذر التحقق من المسار الحقيقي لملف الصفحة.',
+            false
+          );
+        }
+        if (!isContainedInsideDir(realTempDir, realPagePath)) {
+          throw new ScannerAdapterError(
+            'CORRUPT_PAGE_BYTES',
+            'تم رفض مسار صفحة خارج المجلد المؤقت الحقيقي.',
+            false
+          );
+        }
+        const canonicalPageKey =
+          this.platform === 'win32' ? realPagePath.toLowerCase() : realPagePath;
+        if (seenPagePaths.has(canonicalPageKey)) {
+          throw new ScannerAdapterError(
+            'CORRUPT_PAGE_BYTES',
+            'أداة المسح الضوئي أعادت مسار صفحة مكرراً.',
+            false
+          );
+        }
+        seenPagePaths.add(canonicalPageKey);
+
+        const bytes = readRegularFileNoFollow(realPagePath, this.platform);
         const detectedMime = detectDocumentMimeFromBytes(bytes);
         if (detectedMime !== 'image/png' && detectedMime !== 'image/jpeg') {
           throw new ScannerAdapterError(
@@ -786,11 +959,17 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
         }
 
         const widthPx =
-          typeof entry.width === 'number' && Number.isInteger(entry.width) && entry.width > 0
+          typeof entry.width === 'number' &&
+          Number.isInteger(entry.width) &&
+          entry.width > 0 &&
+          entry.width <= MAX_PAGE_DIMENSION
             ? entry.width
             : 0;
         const heightPx =
-          typeof entry.height === 'number' && Number.isInteger(entry.height) && entry.height > 0
+          typeof entry.height === 'number' &&
+          Number.isInteger(entry.height) &&
+          entry.height > 0 &&
+          entry.height <= MAX_PAGE_DIMENSION
             ? entry.height
             : 0;
         if (widthPx === 0 || heightPx === 0) {
@@ -827,11 +1006,11 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
         device: buildBaseCapabilities(true, true),
       };
     } finally {
-      this.inFlight = false;
+      locks.delete(this.workerLockKey);
       try {
-        fs.rmSync(tempDir, { recursive: true, force: true });
+        fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       } catch {
-        // Best-effort temp cleanup
+        console.warn('[scanner] Failed to clean up temporary TWAIN capture directory after retries.');
       }
     }
   }

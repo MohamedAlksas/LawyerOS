@@ -16,11 +16,14 @@ $resolvedOut = [System.IO.Path]::GetFullPath($OutPath)
 
 $forbiddenPrefixes = @(
     ([System.IO.Path]::GetFullPath((Join-Path $repoRoot 'src')).TrimEnd('\') + '\'),
-    ([System.IO.Path]::GetFullPath((Join-Path $repoRoot 'tools')).TrimEnd('\') + '\')
+    ([System.IO.Path]::GetFullPath((Join-Path $repoRoot 'tools')).TrimEnd('\') + '\'),
+    ([System.IO.Path]::GetFullPath((Join-Path $repoRoot 'public')).TrimEnd('\') + '\'),
+    ([System.IO.Path]::GetFullPath((Join-Path $repoRoot '.next')).TrimEnd('\') + '\'),
+    ([System.IO.Path]::GetFullPath((Join-Path $repoRoot '.git')).TrimEnd('\') + '\')
 )
 foreach ($prefix in $forbiddenPrefixes) {
     if ($resolvedOut.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "Refusing to write compiled executable inside repository source/tools directory: $resolvedOut"
+        throw "Refusing to write compiled executable inside restricted repository directory: $resolvedOut"
     }
 }
 

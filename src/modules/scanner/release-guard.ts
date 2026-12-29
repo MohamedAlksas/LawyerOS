@@ -1,6 +1,10 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ScannerAdapterError, type ScannerRuntimePolicy } from './types';
+
+const WORKER_SHA256_RE = /^[0-9a-f]{64}$/i;
+const WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:\\/;
 
 const HARDWARE_UNVERIFIED_MODES = new Set([
   'hardware_unverified',
@@ -38,20 +42,83 @@ export interface ScannerRuntimePolicyOptions {
   workerPathOverride?: string;
 }
 
-function isValidWorkerExecutablePath(rawPath: string): boolean {
+function computeFileSha256Descriptor(fd: number): Buffer {
+  const hash = crypto.createHash('sha256');
+  const buf = Buffer.allocUnsafe(64 * 1024);
+  let position = 0;
+  while (true) {
+    const bytesRead = fs.readSync(fd, buf, 0, buf.byteLength, position);
+    if (bytesRead <= 0) break;
+    hash.update(buf.subarray(0, bytesRead));
+    position += bytesRead;
+  }
+  return hash.digest();
+}
+
+function isValidWorkerExecutablePath(
+  rawPath: string,
+  expectedSha256?: string
+): boolean {
   const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.startsWith('\\\\') || trimmed.startsWith('//')) {
+    return false;
+  }
   if (
-    !trimmed ||
     !(path.win32.isAbsolute(trimmed) || path.isAbsolute(trimmed)) ||
     !trimmed.toLowerCase().endsWith('.exe')
   ) {
     return false;
   }
+  if (process.platform === 'win32' && !WINDOWS_DRIVE_ABS_RE.test(trimmed)) {
+    return false;
+  }
+
+  let stat: fs.Stats;
   try {
-    const stat = fs.lstatSync(trimmed);
-    return !stat.isSymbolicLink() && stat.isFile();
+    stat = fs.lstatSync(trimmed);
   } catch {
     return false;
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    return false;
+  }
+
+  const trimmedPin = (expectedSha256 ?? '').trim();
+  if (!trimmedPin) {
+    return true;
+  }
+  if (!WORKER_SHA256_RE.test(trimmedPin)) {
+    return false;
+  }
+
+  const openFlags =
+    fs.constants.O_RDONLY |
+    (process.platform !== 'win32' && typeof fs.constants.O_NOFOLLOW === 'number'
+      ? fs.constants.O_NOFOLLOW
+      : 0);
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(trimmed, openFlags);
+    const fdStat = fs.fstatSync(fd);
+    if (!fdStat.isFile()) {
+      return false;
+    }
+    if (stat.ino !== 0 && (fdStat.dev !== stat.dev || fdStat.ino !== stat.ino)) {
+      return false;
+    }
+    const computed = computeFileSha256Descriptor(fd);
+    const expected = Buffer.from(trimmedPin, 'hex');
+    return computed.byteLength === expected.byteLength && crypto.timingSafeEqual(computed, expected);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error on read descriptor
+      }
+    }
   }
 }
 
@@ -86,11 +153,16 @@ export function resolveScannerRuntimePolicy(
         : readRuntimeEnv('SCANNER_TWAIN_WORKER_PATH')) ??
       ''
     ).trim();
+    const expectedWorkerSha256 = (
+      (options?.env
+        ? options.env.SCANNER_TWAIN_WORKER_SHA256
+        : readRuntimeEnv('SCANNER_TWAIN_WORKER_SHA256')) ?? ''
+    ).trim();
 
     if (
       effectivePlatform === 'win32' &&
       hardwareVerified === 'true' &&
-      isValidWorkerExecutablePath(workerPath)
+      isValidWorkerExecutablePath(workerPath, expectedWorkerSha256)
     ) {
       return {
         enabled: true,

@@ -53,7 +53,14 @@ function signSessionTokenCookieValue(token: string, secret: string): string {
 async function openMatterScanner(page: Page, matterId: string): Promise<void> {
   await page.goto(`/matters/${matterId}`);
   await expectShellReady(page);
-  await page.getByTestId('tab-authorizations').click();
+  const desktopTab = page.getByTestId('tab-authorizations');
+  const mobileTabSelect = page.getByTestId('matter-tab-select');
+  await expect(desktopTab.or(mobileTabSelect)).toBeVisible();
+  if (await mobileTabSelect.isVisible()) {
+    await mobileTabSelect.selectOption('authorizations');
+  } else {
+    await desktopTab.click();
+  }
   await expect(page.getByTestId('matter-scan-document-button')).toBeVisible();
   await page.getByTestId('matter-scan-document-button').click();
   await expect(page.getByTestId('scanner-capture-panel')).toBeVisible();
@@ -444,7 +451,7 @@ test.describe('T20 E2E: Ricoh SP 3500SF synthetic scanner capture, review, recov
     await page.getByTestId('scanner-start-capture-button').click();
     await expect(page.locator('[data-testid^="scanner-page-card-"]')).toHaveCount(1);
 
-    const uncertainTitle = `إعادة محاولة اعتماد غير مؤكد ${runId}`;
+    const uncertainTitle = `إعادة محاولة اعتماد غير مؤكد uncertain-${runId}`;
     await page.getByTestId('scanner-doc-title-input').fill(uncertainTitle);
     await page.getByTestId('scanner-confirm-checkbox').check();
 
