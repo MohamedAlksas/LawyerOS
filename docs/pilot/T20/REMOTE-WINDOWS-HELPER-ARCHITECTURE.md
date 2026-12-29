@@ -37,15 +37,15 @@ sequenceDiagram
         H->>H: Verify local drive .exe + non-symlink + pinned SHA-256
         H->>W: Spawn x86 worker (minimal OS env, PID watchdog)
         W->>R: TWAIN 1.9 native transfer (headless ShowUI=0)
-        R-->>W: DIB pages (PNG gray/bw 8-bit, JPEG q=85 color)
+        R-->>W: DIB pages (1-bpp PNG bw, 1-ch Gray8 JPEG/PNG gray, 4:2:0 JPEG color)
         W-->>H: Single-line JSON summary + temp page files
-        loop Each captured page (bounded)
-            H->>S: POST /jobs/:jobId/pages (binary + lease + seq + idempotency + SHA-256)
+        loop Each captured page (bounded, streaming 64 KiB chunks)
+            H->>S: POST /jobs/:jobId/pages (streamed binary + lease + seq + idempotency + SHA-256)
             S->>S: Verify token, lease, MIME, dimensions, <=64 MiB pixels, SHA-256
             S-->>H: 200 pageId (duplicate-safe)
         end
         H->>S: POST /jobs/:jobId/progress (COMPLETED)
-        H->>H: Delete private temp dir with retries
+        H->>H: Delete private temp dir in finally with retries
         S-->>B: Batch state = READY_FOR_REVIEW
         B->>S: Preview, rotate, reorder, delete, explicit T11 finalize
         S-->>B: Private immutable PDF attachment (ADR 0003 notice)
@@ -92,7 +92,8 @@ No automatic re-queue occurs after timeout or disconnect to prevent unexpected d
 | Tampered or UNC worker binary | Helper validates `--worker-path` is a rooted local drive-letter `.exe` (`^[A-Za-z]:\\`), non-reparse-point/non-symlink, and constant-time SHA-256 matches `--worker-sha256` before every probe/capture. |
 | Inbound attack surface / CSP erosion | Zero inbound Windows listener, zero firewall rule, zero CORS relaxation, zero CSP change (`connect-src 'self'` untouched). |
 | Metadata leakage to office helper | `RemoteHelperClaimedBatchDTO` intentionally excludes `matterId`, `proceedingId`, `title`, party/client names, and server filesystem paths. Only technical capture parameters and minimal Arabic consent summary cross the wire. |
-| Malicious / huge page uploads | Server validates raw magic bytes (`detectDocumentMimeFromBytes`), declared `Content-Type`, SHA-256, header dimensions (`<= 16,384 px`), 8-bit non-interlaced PNG / 8-bit Gray-or-RGB JPEG, and decoded RGBA pixel budget (`<= 64 MiB`). Idempotent per `(batchId, seq, idempotencyKey)`. |
+| Malicious / huge page uploads | Server validates raw magic bytes (`detectDocumentMimeFromBytes`), declared `Content-Type`, SHA-256, header dimensions (`<= 16,384 px`), 1-bit or 8-bit non-interlaced PNG / 8-bit Gray-or-RGB JPEG, and decoded RGBA pixel budget (`<= 64 MiB`). Idempotent per `(batchId, seq, idempotencyKey)`. |
+| 32-bit helper RAM pressure & oversized scans | Helper `1.1.0` streams page SHA-256 and uploads in 64 KiB chunks from private temp files deleted in `finally`, passes `remainingByteBudget` (`--max-total-bytes`) to `DiwanTwainWorker.exe`, and relies on `DocumentImageEncoder.cs` (direct `BI_RGB` decode, lossless `1-bpp` grayscale PNG for PDF `CCITTFaxDecode`/compact embedding, true 1-channel `Gray8` JPEG with Annex K.2 optimal Huffman + WPF `q=75 -> 76` guard, and bounded adaptive quality ladders). `MAX_DOCUMENT_BYTES` remains `26,214,400` (25 MiB). |
 | Hung `GKETPTL.ds` empty-ADF driver (`HW-10`) | External PID-scoped watchdog kill (`taskkill.exe /PID <pid> /T /F`) terminates only the exact spawned child PID. `DiwanTwainWorker.exe` handles `AbandonedMutexException`. |
 | Clean restore / stale pairing replay | Under `RESTORE_MODE`, claiming/uploading/finalizing pause. Clean restore bumps `dbRestoreEpoch`, invalidating previously issued device credentials and pending challenges until re-paired. |
 
@@ -108,7 +109,7 @@ All helper routes require header `X-Diwan-Helper-Protocol: 1` (except owner sess
 | `POST /api/documents/scanner/helper/pair/complete` | `challengeId` + `claimSecret` | Returns `202` while pending owner confirmation, `200 { deviceId, deviceToken, origin, deviceLabel }` once confirmed, or `403`/`409`/`410` on reject/conflict/expiry. |
 | `POST /api/documents/scanner/helper/heartbeat` | `Authorization: Bearer dwh1...` | `{ helperVersion, protocolVersion: 1, scannerOnline, driverAvailable, supportsDuplex: false, maxAdfSheets: 35, workerSha256 }` → `{ serverTime, activeBatchId, rotateRecommended }`. |
 | `POST /api/documents/scanner/helper/rotate` | `Authorization: Bearer dwh1...` | `{}` → `{ deviceId, deviceToken }` (atomic DPAPI replacement on helper). |
-| `POST /api/documents/scanner/helper/jobs/claim` | `Authorization: Bearer dwh1...` | `{ helperVersion, protocolVersion: 1, scannerOnline, driverAvailable }` → `204` idle or `200` `RemoteHelperClaimedBatchDTO`. |
+| `POST /api/documents/scanner/helper/jobs/claim` | `Authorization: Bearer dwh1...` | `{ helperVersion, protocolVersion: 1, scannerOnline, driverAvailable }` → `204` idle or `200` `RemoteHelperClaimedBatchDTO` (including optional `remainingByteBudget`). |
 | `POST /api/documents/scanner/helper/jobs/{jobId}/progress` | `Authorization: Bearer dwh1...` | `{ batchId, leaseId, event, capturedCount, expectedCount, faultCode?, messageAr? }`. |
 | `POST /api/documents/scanner/helper/jobs/{jobId}/pages` | `Authorization: Bearer dwh1...` | Binary `image/png` or `image/jpeg` + headers `X-Diwan-Lease-Id`, `X-Diwan-Batch-Id`, `X-Diwan-Page-Seq`, `X-Diwan-Idempotency-Key`, `X-Diwan-Page-Sha256` → `{ pageId, duplicate }`. |
 

@@ -43,6 +43,15 @@ Match the printed `confirmationCode` visually in Diwan before clicking confirm.
 .\work\t20-scanner\bin\DiwanScannerHelper.exe --mode unpair
 ```
 
+## Streaming memory & adaptive compression (1.1.0)
+
+Version `1.1.0` keeps `X-Diwan-Helper-Protocol: 1` and removes full-page `byte[]` RAM buffering on the 32-bit (`x86`) helper:
+
+- **Streaming SHA-256 and HTTP upload:** `CapturedPage` stores only metadata (`FilePath`, `MimeType`, `ByteLength`, `Sha256`). SHA-256 hashing (`ComputeFileSha256Hex`) and binary page uploads (`SendFileRequest`, 60 s timeout) stream from disk in 64 KiB chunks with exact `ContentLength`, `AllowAutoRedirect = false`, and `CookieContainer = null`.
+- **Safe temp lifecycle:** `CaptureWithWorker` hands `workerTempDir` to `RunDaemonMode`, which deletes the directory with retries in a `try`/`finally` block covering capture and sequential uploads (including `401`, cancel, lease loss, and exception paths).
+- **Remaining batch budget:** Parses optional `remainingByteBudget` from claimed jobs and passes `--max-total-bytes` (clamped to `1048576..26214400`, defaulting to `25600000` capped against `26214400 - (2048 + maxPages * 1024)`) to `DiwanTwainWorker.exe` (`DocumentImageEncoder.cs` adaptive grayscale/color JPEG + lossless 1-bpp PNG compression).
+- **Consent focus:** Brings the local Arabic RTL consent dialog to the foreground when shown (`Activate()` / `BringToFront()`).
+
 ## Capture and completion acknowledgements (1.0.1)
 
 Rebuild the helper before testing this revision. The consent window closes when the claim expires.

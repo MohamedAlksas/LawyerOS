@@ -115,6 +115,11 @@ interface CaptureWorkerPage {
   dpiY?: number;
   bytes?: number;
   sha256?: string;
+  encoding?: string;
+  quality?: number;
+  components?: number;
+  bitsPerComponent?: number;
+  compressionAttempts?: number;
 }
 
 interface CaptureWorkerSummary {
@@ -732,6 +737,23 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
       throw new ScannerAdapterError('UNSUPPORTED_CAPABILITY', 'أرقام الصفحات غير صالحة.', false);
     }
 
+    if (
+      request.maxTotalBytes !== undefined &&
+      (!Number.isFinite(request.maxTotalBytes) || request.maxTotalBytes <= 0)
+    ) {
+      throw new ScannerAdapterError(
+        'OVERSIZED_PAGE',
+        'حجم الصفحات الممسوحة يتجاوز الحد الأقصى المسموح به (25 ميجابايت).',
+        false
+      );
+    }
+
+    const rawBudget =
+      request.maxTotalBytes !== undefined
+        ? Math.floor(request.maxTotalBytes)
+        : Math.max(1_048_576, MAX_DOCUMENT_BYTES - (2048 + request.pageCount * 768));
+    const maxTotalBytes = Math.min(MAX_DOCUMENT_BYTES, Math.max(1_048_576, rawBudget));
+
     const locks = getGlobalWorkerLocks();
     if (locks.has(this.workerLockKey)) {
       throw new ScannerAdapterError(
@@ -769,6 +791,8 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
         'auto',
         '--max-pages',
         String(request.pageCount),
+        '--max-total-bytes',
+        String(maxTotalBytes),
         '--timeout-sec',
         String(this.captureTimeoutSec),
         '--show-ui',

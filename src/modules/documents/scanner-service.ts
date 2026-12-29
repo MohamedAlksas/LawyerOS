@@ -22,6 +22,7 @@ import {
   assertSimulatorAllowed,
   assembleScannedPagesToPdfFile,
   createConfiguredScannerAdapter,
+  estimatePdfAssemblyOverheadBytes,
   generatePairingSecretHash,
   resolveScannerRuntimePolicy,
   type ScannerDeviceAdapter,
@@ -1055,11 +1056,13 @@ function validateAndComputeBatchTotal(
     });
   }
 
+  const nextPageCount = existingCount + pages.length;
+  const reservedOverhead = estimatePdfAssemblyOverheadBytes(nextPageCount);
   const nextTotalBytes = existingTotalBytes - replacedPageSizeBytes + batchBytes;
-  if (nextTotalBytes > SCANNER_MAX_TOTAL_BYTES) {
+  if (nextTotalBytes + reservedOverhead > SCANNER_MAX_TOTAL_BYTES) {
     throw new ScannerDeviceError(
       'OVERSIZED_PAGE',
-      'حجم الصفحات الممسوحة يتجاوز الحد الأقصى المسموح به للمستند (25 ميجابايت).',
+      'حجم الصفحات مع مساحة تجميع ملف PDF يتجاوز الحد الأقصى المسموح به (25 ميجابايت). يرجى تقسيم المستند إلى دفعات أصغر (من 5 إلى 10 صفحات لكل مستند PDF) أو خفض الدقة.',
       false
     );
   }
@@ -1652,6 +1655,13 @@ export async function captureScanBatch(
     };
     await writeScannerJobRecord(capturingJob, storageOpts);
 
+    const remainingByteBudget = Math.max(
+      0,
+      MAX_DOCUMENT_BYTES -
+        job.totalPageBytes -
+        estimatePdfAssemblyOverheadBytes(job.pages.length + parsed.pageCount)
+    );
+
     let captureResult;
     try {
       captureResult = await adapter.capture({
@@ -1663,6 +1673,7 @@ export async function captureScanBatch(
         pageCount: parsed.pageCount,
         startPageNumber: job.pages.length + 1,
         totalExpectedPages: job.pages.length + parsed.pageCount,
+        maxTotalBytes: remainingByteBudget,
         ...(effectiveFault ? { simulatedFault: effectiveFault } : {}),
         ...(options?.signal ? { signal: options.signal } : {}),
       });
@@ -2025,6 +2036,13 @@ export async function mutateScanJobPages(
       validateSettingsAgainstDevice(effectiveSettings, device, 1);
     }
 
+    const remainingByteBudget = Math.max(
+      0,
+      MAX_DOCUMENT_BYTES -
+        (job.totalPageBytes - oldPage.sizeBytes) -
+        estimatePdfAssemblyOverheadBytes(ordered.length)
+    );
+
     let captureResult;
     try {
       captureResult = await adapter.capture({
@@ -2036,6 +2054,7 @@ export async function mutateScanJobPages(
         pageCount: 1,
         startPageNumber: oldPage.pageNumber,
         totalExpectedPages: Math.max(ordered.length, oldPage.pageNumber),
+        maxTotalBytes: remainingByteBudget,
         ...(effectiveFault ? { simulatedFault: effectiveFault } : {}),
         ...(options?.signal ? { signal: options.signal } : {}),
       });
@@ -2687,6 +2706,8 @@ export async function finalizeScanJob(
 
       const isDuplicateWarning = err instanceof DuplicateChecksumWarningError;
       const isPolicyUnavailable = err instanceof DocumentScanPolicyUnavailableError;
+      const isPayloadTooLarge =
+        err instanceof DocumentValidationError && err.reasonCode === 'PAYLOAD_TOO_LARGE';
       const nextLastError = isDuplicateWarning
         ? null
         : isPolicyUnavailable
@@ -2695,14 +2716,21 @@ export async function finalizeScanJob(
               messageAr: redactErrorMessage(err.message, 300),
               retryable: false,
             }
-          : {
-              code: err instanceof DocumentValidationError ? 'VALIDATION_ERROR' : 'FINALIZE_FAILED',
-              messageAr: redactErrorMessage(
-                err instanceof Error ? err.message : 'تعذر اعتماد المستند الممسوح.',
-                300
-              ),
-              retryable: true,
-            };
+          : isPayloadTooLarge
+            ? {
+                code: 'PAYLOAD_TOO_LARGE',
+                messageAr:
+                  'حجم ملف PDF النهائي يتجاوز الحد الأقصى المسموح به (25 ميجابايت). تم الاحتفاظ بالصفحات للمراجعة — احذف بعض الصفحات لتقسيم المستند إلى ملفين أصغر ثم احفظ كل جزء بشكل منفصل دون إعادة المسح.',
+                retryable: false,
+              }
+            : {
+                code: err instanceof DocumentValidationError ? 'VALIDATION_ERROR' : 'FINALIZE_FAILED',
+                messageAr: redactErrorMessage(
+                  err instanceof Error ? err.message : 'تعذر اعتماد المستند الممسوح.',
+                  300
+                ),
+                retryable: true,
+              };
 
       // Keep job.version unchanged on revert so duplicate confirmation or retry with the same expectedJobVersion succeeds cleanly.
       await writeScannerJobRecord(

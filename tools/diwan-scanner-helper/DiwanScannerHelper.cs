@@ -19,7 +19,7 @@ namespace DiwanScannerHelper
 {
     static class Program
     {
-        const string HelperVersion = "1.0.1";
+        const string HelperVersion = "1.1.0";
         const int ProtocolVersion = 1;
         const string ProtocolHeader = "X-Diwan-Helper-Protocol";
         const int DefaultPollIdleMs = 5000;
@@ -88,13 +88,14 @@ namespace DiwanScannerHelper
             public bool Duplex;
             public int MaxPages;
             public string ConsentSummaryAr;
+            public long RemainingByteBudget;
         }
 
         sealed class CapturedPage
         {
             public string FilePath;
             public string MimeType;
-            public byte[] Bytes;
+            public long ByteLength;
             public string Sha256;
         }
 
@@ -312,6 +313,15 @@ namespace DiwanScannerHelper
             return (int)Math.Round((double)val);
         }
 
+        static long GetLong(Dictionary<string, object> map, string key, long fallback)
+        {
+            object val;
+            if (map == null || !map.TryGetValue(key, out val) || !(val is double)) return fallback;
+            double d = (double)val;
+            if (double.IsNaN(d) || double.IsInfinity(d)) return fallback;
+            return (long)Math.Round(d);
+        }
+
         static Dictionary<string, object> GetObj(Dictionary<string, object> map, string key)
         {
             object val;
@@ -364,6 +374,33 @@ namespace DiwanScannerHelper
             using (SHA256 sha = SHA256.Create())
             {
                 byte[] digest = sha.ComputeHash(data);
+                StringBuilder sb = new StringBuilder(digest.Length * 2);
+                for (int i = 0; i < digest.Length; i++)
+                    sb.Append(digest[i].ToString("x2", CultureInfo.InvariantCulture));
+                return sb.ToString();
+            }
+        }
+
+        static string ComputeFileSha256Hex(string filePath)
+        {
+            FileAttributes attrs = File.GetAttributes(filePath);
+            if ((attrs & FileAttributes.ReparsePoint) != 0 || (attrs & FileAttributes.Directory) != 0)
+                throw new InvalidOperationException("Target file must be a regular non-reparse file.");
+            FileInfo fi = new FileInfo(filePath);
+            if (!fi.Exists || fi.Length <= 0L || fi.Length > MaxPageBytes)
+                throw new InvalidOperationException("Page file size is outside valid bounds.");
+
+            byte[] buffer = new byte[65536];
+            using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536))
+            using (SHA256 sha = SHA256.Create())
+            {
+                int read;
+                while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    sha.TransformBlock(buffer, 0, read, null, 0);
+                }
+                sha.TransformFinalBlock(new byte[0], 0, 0);
+                byte[] digest = sha.Hash;
                 StringBuilder sb = new StringBuilder(digest.Length * 2);
                 for (int i = 0; i < digest.Length; i++)
                     sb.Append(digest[i].ToString("x2", CultureInfo.InvariantCulture));
@@ -733,6 +770,106 @@ namespace DiwanScannerHelper
             }
         }
 
+        static HttpResult SendFileRequest(
+            string origin,
+            string pathAndQuery,
+            string bearerToken,
+            string contentType,
+            string filePath,
+            long fileLength,
+            Dictionary<string, string> extraHeaders,
+            int timeoutMs)
+        {
+            string url = origin + pathAndQuery;
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "POST";
+            req.AllowAutoRedirect = false;
+            req.CookieContainer = null;
+            req.KeepAlive = false;
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
+            req.ContentType = contentType;
+            req.Headers.Add(ProtocolHeader, ProtocolVersion.ToString(CultureInfo.InvariantCulture));
+            if (!string.IsNullOrEmpty(bearerToken))
+            {
+                req.Headers.Add("Authorization", "Bearer " + bearerToken);
+            }
+            if (extraHeaders != null)
+            {
+                foreach (KeyValuePair<string, string> kv in extraHeaders)
+                {
+                    req.Headers.Add(kv.Key, kv.Value);
+                }
+            }
+
+            try
+            {
+                req.ContentLength = fileLength;
+                byte[] buffer = new byte[65536];
+                using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536))
+                using (Stream reqStream = req.GetRequestStream())
+                {
+                    long totalSent = 0L;
+                    int read;
+                    while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        totalSent += read;
+                        if (totalSent > fileLength)
+                            throw new IOException("Page file grew during upload.");
+                        reqStream.Write(buffer, 0, read);
+                    }
+                    if (totalSent != fileLength)
+                        throw new IOException("Page file shrank during upload.");
+                }
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                {
+                    byte[] respBytes = ReadResponseBounded(resp.GetResponseStream());
+                    return new HttpResult
+                    {
+                        StatusCode = (int)resp.StatusCode,
+                        Body = Encoding.UTF8.GetString(respBytes)
+                    };
+                }
+            }
+            catch (WebException wex)
+            {
+                HttpWebResponse errResp = wex.Response as HttpWebResponse;
+                if (errResp != null)
+                {
+                    try
+                    {
+                        byte[] errBytes = ReadResponseBounded(errResp.GetResponseStream());
+                        return new HttpResult
+                        {
+                            StatusCode = (int)errResp.StatusCode,
+                            Body = Encoding.UTF8.GetString(errBytes)
+                        };
+                    }
+                    finally
+                    {
+                        errResp.Close();
+                    }
+                }
+                return new HttpResult
+                {
+                    StatusCode = 0,
+                    Body = "",
+                    NetworkError = true,
+                    ErrorMessage = wex.Message
+                };
+            }
+            catch (Exception ex)
+            {
+                return new HttpResult
+                {
+                    StatusCode = 0,
+                    Body = "",
+                    NetworkError = true,
+                    ErrorMessage = ex.Message
+                };
+            }
+        }
+
         static HttpResult PostJson(string origin, string path, string bearerToken, string jsonBody, int timeoutMs)
         {
             return SendRequest(
@@ -951,6 +1088,11 @@ namespace DiwanScannerHelper
 
                 dialog.AcceptButton = btnAllow;
                 dialog.CancelButton = btnCancel;
+                dialog.Shown += delegate
+                {
+                    dialog.Activate();
+                    dialog.BringToFront();
+                };
                 using (var timer = new System.Windows.Forms.Timer { Interval = 500 })
                 {
                     timer.Tick += delegate
@@ -1047,22 +1189,24 @@ namespace DiwanScannerHelper
                 string ext = Path.GetExtension(fp).ToLowerInvariant();
                 string mime = ext == ".png" ? "image/png" : ((ext == ".jpg" || ext == ".jpeg") ? "image/jpeg" : null);
                 if (mime == null) continue;
-                byte[] bytes = File.ReadAllBytes(fp);
-                if (bytes.Length == 0 || bytes.Length > MaxPageBytes)
+                FileInfo fi = new FileInfo(fp);
+                if (!fi.Exists || fi.Length <= 0L || fi.Length > MaxPageBytes)
                     throw new InvalidOperationException("Synthetic test page size invalid.");
+                string sha = ComputeFileSha256Hex(fp);
                 pages.Add(new CapturedPage
                 {
                     FilePath = fp,
                     MimeType = mime,
-                    Bytes = bytes,
-                    Sha256 = ComputeSha256Hex(bytes)
+                    ByteLength = fi.Length,
+                    Sha256 = sha
                 });
             }
             return pages;
         }
 
-        static List<CapturedPage> CaptureWithWorker(HelperConfig cfg, ClaimedJob job, Func<bool> renewLease, out string faultCode, out string messageAr)
+        static List<CapturedPage> CaptureWithWorker(HelperConfig cfg, ClaimedJob job, Func<bool> renewLease, out string workerTempDir, out string faultCode, out string messageAr)
         {
+            workerTempDir = null;
             faultCode = null;
             messageAr = null;
             string reason;
@@ -1076,100 +1220,102 @@ namespace DiwanScannerHelper
             string tempDir = Path.Combine(Path.GetTempPath(), "diwan-helper-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
             ApplyOwnerOnlyAcl(tempDir, true);
-            try
+            workerTempDir = tempDir;
+
+            string workerSource = job.Source == "ADF" ? "adf" : "flatbed";
+            int timeoutSec = cfg.CaptureTimeoutSec > 0 ? cfg.CaptureTimeoutSec
+                : (job.Source == "ADF" && job.MaxPages > 1 ? 135 : DefaultWorkerTimeoutSec);
+            string workerColor = job.ColorMode == "COLOR" ? "color" : (job.ColorMode == "MONOCHROME" ? "bw" : "gray");
+            long workerBudget = job.RemainingByteBudget > 0L
+                ? Math.Min(job.RemainingByteBudget, 25600000L)
+                : Math.Max(1048576L, 26214400L - (2048L + (long)job.MaxPages * 1024L));
+            if (workerBudget < 1048576L) workerBudget = 1048576L;
+            if (workerBudget > 26214400L) workerBudget = 26214400L;
+
+            string args = string.Format(
+                CultureInfo.InvariantCulture,
+                "--mode capture --match \"SP 3500SF\" --source {0} --dpi {1} --color {2} --format auto --max-pages {3} --max-total-bytes {4} --timeout-sec {5} --show-ui false --out-dir \"{6}\"",
+                workerSource,
+                job.Dpi,
+                workerColor,
+                job.MaxPages,
+                workerBudget,
+                timeoutSec,
+                tempDir);
+
+            int exitCode;
+            bool timedOut;
+            string stdout = RunWorkerWithWatchdog(cfg.WorkerPath, cfg.WorkerSha256, args, timeoutSec,
+                out exitCode, out timedOut, renewLease, () => !StopRequested && LeaseIsLive(job));
+            if (timedOut || exitCode == 124)
             {
-                string workerSource = job.Source == "ADF" ? "adf" : "flatbed";
-                int timeoutSec = cfg.CaptureTimeoutSec > 0 ? cfg.CaptureTimeoutSec
-                    : (job.Source == "ADF" && job.MaxPages > 1 ? 135 : DefaultWorkerTimeoutSec);
-                string workerColor = job.ColorMode == "COLOR" ? "color" : (job.ColorMode == "MONOCHROME" ? "bw" : "gray");
-                string args = string.Format(
-                    CultureInfo.InvariantCulture,
-                    "--mode capture --match \"SP 3500SF\" --source {0} --dpi {1} --color {2} --format auto --max-pages {3} --timeout-sec {4} --show-ui false --out-dir \"{5}\"",
-                    workerSource,
-                    job.Dpi,
-                    workerColor,
-                    job.MaxPages,
-                    timeoutSec,
-                    tempDir);
-
-                int exitCode;
-                bool timedOut;
-                string stdout = RunWorkerWithWatchdog(cfg.WorkerPath, cfg.WorkerSha256, args, timeoutSec,
-                    out exitCode, out timedOut, renewLease, () => !StopRequested && LeaseIsLive(job));
-                if (timedOut || exitCode == 124)
-                {
-                    faultCode = "DEVICE_OFFLINE";
-                    messageAr = job.Source == "ADF"
-                        ? "انتهت مهلة المسح من المُغذّي التلقائي (ADF). تأكد من وضع الأوراق ثم أعد المحاولة."
-                        : "انتهت مهلة المسح الضوئي. تأكد من اتصال الجهاز ثم أعد المحاولة.";
-                    return null;
-                }
-
-                Dictionary<string, object> summary = TryParseJsonObject(ParseLastJsonLine(stdout));
-                if (summary == null || !GetBool(summary, "ok", false) || exitCode != 0)
-                {
-                    string wc = GetStr(summary, "errorCode");
-                    if (wc == "MISSING_DRIVER" || exitCode == 3) faultCode = "MISSING_DRIVER";
-                    else if (wc == "CANCELLED" || exitCode == 8) faultCode = "CANCELLED";
-                    else faultCode = "DEVICE_OFFLINE";
-                    messageAr = "تعذر إتمام عملية المسح من جهاز Ricoh Aficio SP 3500SF.";
-                    return null;
-                }
-
-                List<object> rawPages = GetArr(summary, "pages");
-                if (rawPages == null || rawPages.Count == 0)
-                {
-                    faultCode = "DEVICE_OFFLINE";
-                    messageAr = "لم يتم التقاط أي صفحة من الماسح الضوئي.";
-                    return null;
-                }
-
-                string fullTemp = Path.GetFullPath(tempDir).TrimEnd('\\') + "\\";
-                List<CapturedPage> pages = new List<CapturedPage>();
-                for (int i = 0; i < rawPages.Count && i < job.MaxPages; i++)
-                {
-                    Dictionary<string, object> entry = rawPages[i] as Dictionary<string, object>;
-                    if (entry == null) { faultCode = "CORRUPT_PAGE_BYTES"; return null; }
-                    string p = GetStr(entry, "path");
-                    string mime = GetStr(entry, "mimeType");
-                    string expectedSha = GetStr(entry, "sha256");
-                    if (string.IsNullOrEmpty(p) || (mime != "image/png" && mime != "image/jpeg") || string.IsNullOrEmpty(expectedSha))
-                    {
-                        faultCode = "CORRUPT_PAGE_BYTES";
-                        return null;
-                    }
-                    string fullPage = Path.GetFullPath(p);
-                    if (!fullPage.StartsWith(fullTemp, StringComparison.OrdinalIgnoreCase))
-                    {
-                        faultCode = "CORRUPT_PAGE_BYTES";
-                        return null;
-                    }
-                    FileAttributes attrs = File.GetAttributes(fullPage);
-                    if ((attrs & FileAttributes.ReparsePoint) != 0 || (attrs & FileAttributes.Directory) != 0)
-                    {
-                        faultCode = "CORRUPT_PAGE_BYTES";
-                        return null;
-                    }
-                    byte[] bytes = File.ReadAllBytes(fullPage);
-                    if (bytes.Length == 0 || bytes.Length > MaxPageBytes)
-                    {
-                        faultCode = "OVERSIZED_PAGE";
-                        return null;
-                    }
-                    string actualSha = ComputeSha256Hex(bytes);
-                    if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
-                    {
-                        faultCode = "CORRUPT_PAGE_BYTES";
-                        return null;
-                    }
-                    pages.Add(new CapturedPage { FilePath = fullPage, MimeType = mime, Bytes = bytes, Sha256 = actualSha });
-                }
-                return pages;
+                faultCode = "DEVICE_OFFLINE";
+                messageAr = job.Source == "ADF"
+                    ? "انتهت مهلة المسح من المُغذّي التلقائي (ADF). تأكد من وضع الأوراق ثم أعد المحاولة."
+                    : "انتهت مهلة المسح الضوئي. تأكد من اتصال الجهاز ثم أعد المحاولة.";
+                return null;
             }
-            finally
+
+            Dictionary<string, object> summary = TryParseJsonObject(ParseLastJsonLine(stdout));
+            if (summary == null || !GetBool(summary, "ok", false) || exitCode != 0)
             {
-                DeleteDirWithRetries(tempDir);
+                string wc = GetStr(summary, "errorCode");
+                if (wc == "MISSING_DRIVER" || exitCode == 3) faultCode = "MISSING_DRIVER";
+                else if (wc == "CANCELLED" || exitCode == 8) faultCode = "CANCELLED";
+                else faultCode = "DEVICE_OFFLINE";
+                messageAr = "تعذر إتمام عملية المسح من جهاز Ricoh Aficio SP 3500SF.";
+                return null;
             }
+
+            List<object> rawPages = GetArr(summary, "pages");
+            if (rawPages == null || rawPages.Count == 0)
+            {
+                faultCode = "DEVICE_OFFLINE";
+                messageAr = "لم يتم التقاط أي صفحة من الماسح الضوئي.";
+                return null;
+            }
+
+            string fullTemp = Path.GetFullPath(tempDir).TrimEnd('\\') + "\\";
+            List<CapturedPage> pages = new List<CapturedPage>();
+            for (int i = 0; i < rawPages.Count && i < job.MaxPages; i++)
+            {
+                Dictionary<string, object> entry = rawPages[i] as Dictionary<string, object>;
+                if (entry == null) { faultCode = "CORRUPT_PAGE_BYTES"; return null; }
+                string p = GetStr(entry, "path");
+                string mime = GetStr(entry, "mimeType");
+                string expectedSha = GetStr(entry, "sha256");
+                if (string.IsNullOrEmpty(p) || (mime != "image/png" && mime != "image/jpeg") || string.IsNullOrEmpty(expectedSha))
+                {
+                    faultCode = "CORRUPT_PAGE_BYTES";
+                    return null;
+                }
+                string fullPage = Path.GetFullPath(p);
+                if (!fullPage.StartsWith(fullTemp, StringComparison.OrdinalIgnoreCase))
+                {
+                    faultCode = "CORRUPT_PAGE_BYTES";
+                    return null;
+                }
+                FileAttributes attrs = File.GetAttributes(fullPage);
+                if ((attrs & FileAttributes.ReparsePoint) != 0 || (attrs & FileAttributes.Directory) != 0)
+                {
+                    faultCode = "CORRUPT_PAGE_BYTES";
+                    return null;
+                }
+                FileInfo fi = new FileInfo(fullPage);
+                if (!fi.Exists || fi.Length <= 0L || fi.Length > MaxPageBytes)
+                {
+                    faultCode = "OVERSIZED_PAGE";
+                    return null;
+                }
+                string actualSha = ComputeFileSha256Hex(fullPage);
+                if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                {
+                    faultCode = "CORRUPT_PAGE_BYTES";
+                    return null;
+                }
+                pages.Add(new CapturedPage { FilePath = fullPage, MimeType = mime, ByteLength = fi.Length, Sha256 = actualSha });
+            }
+            return pages;
         }
 
         static HttpResult ReportProgress(
@@ -1458,7 +1604,8 @@ namespace DiwanScannerHelper
                     PaperSize = (GetStr(jobObj, "paperSize") ?? "A4").ToUpperInvariant(),
                     Duplex = GetBool(jobObj, "duplex", false),
                     MaxPages = GetInt(jobObj, "maxPages", 1),
-                    ConsentSummaryAr = GetStr(jobObj, "consentSummaryAr")
+                    ConsentSummaryAr = GetStr(jobObj, "consentSummaryAr"),
+                    RemainingByteBudget = GetLong(jobObj, "remainingByteBudget", 0L)
                 };
 
                 if (!IsSafeJobId(job.JobId) || string.IsNullOrEmpty(job.BatchId) || string.IsNullOrEmpty(job.LeaseId))
@@ -1512,100 +1659,112 @@ namespace DiwanScannerHelper
                 }
                 EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"CONSENT_GRANTED\",\"jobId\":{0}}}", JsonStr(job.JobId)));
 
-                List<CapturedPage> pages = null;
-                Func<bool> renewLease = delegate
-                {
-                    // TWAIN returns pages together. Never invent a captured page count.
-                    confirmation = ConfirmProgress(validOrigin, cred.Token, job, "PROGRESS", 0, job.MaxPages);
-                    return confirmation == 0 && !StopRequested;
-                };
-                string faultCode = null;
-                string errorAr = null;
+                string workerTempDir = null;
+                bool uploadFailed = false;
                 try
                 {
-                    pages = !string.IsNullOrEmpty(cfg.TestSyntheticDir)
-                        ? ReadSyntheticPages(cfg.TestSyntheticDir, job.MaxPages)
-                        : CaptureWithWorker(cfg, job, renewLease, out faultCode, out errorAr);
-                }
-                catch (Exception ex)
-                {
-                    faultCode = "DEVICE_OFFLINE";
-                    errorAr = ex.Message;
-                }
-
-                if (confirmation != 0 || StopRequested || !LeaseIsLive(job))
-                {
-                    EmitEvent("{\"event\":\"CAPTURE_ABORTED\"}");
-                    if (confirmation == 4 || cfg.Once) return confirmation == 4 ? 4 : 2;
-                    Thread.Sleep(baseActiveMs);
-                    continue;
-                }
-                if (pages == null || pages.Count == 0)
-                {
-                    ReportProgress(validOrigin, cred.Token, job, "FAILED", 0, job.MaxPages, faultCode ?? "DEVICE_OFFLINE", errorAr ?? "فشل التقاط الصفحات.");
-                    EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"JOB_FAILED\",\"jobId\":{0},\"faultCode\":{1}}}", JsonStr(job.JobId), JsonStr(faultCode ?? "DEVICE_OFFLINE")));
-                    if (cfg.Once) return 2;
-                    Thread.Sleep(baseActiveMs);
-                    continue;
-                }
-
-                bool uploadFailed = false;
-                int uploadedCount = 0;
-                for (int i = 0; i < pages.Count; i++)
-                {
-                    CapturedPage pg = pages[i];
-                    int seq = i + 1;
-                    Dictionary<string, string> headers = new Dictionary<string, string>();
-                    headers["X-Diwan-Lease-Id"] = job.LeaseId;
-                    headers["X-Diwan-Batch-Id"] = job.BatchId;
-                    headers["X-Diwan-Page-Seq"] = seq.ToString(CultureInfo.InvariantCulture);
-                    headers["X-Diwan-Idempotency-Key"] = job.BatchId + ":" + seq.ToString(CultureInfo.InvariantCulture) + ":" + pg.Sha256.Substring(0, 16);
-                    headers["X-Diwan-Page-Sha256"] = pg.Sha256;
-
-                    HttpResult upRes = SendRequest(
-                        validOrigin,
-                        "/api/documents/scanner/helper/jobs/" + Uri.EscapeDataString(job.JobId) + "/pages",
-                        cred.Token,
-                        pg.MimeType,
-                        pg.Bytes,
-                        headers,
-                        30000);
-
-                    if (upRes.StatusCode == 401) { EmitEvent("{\"event\":\"UNAUTHORIZED_STOP\"}"); return 4; }
-                    if (upRes.NetworkError || upRes.StatusCode < 200 || upRes.StatusCode >= 300)
+                    List<CapturedPage> pages = null;
+                    Func<bool> renewLease = delegate
                     {
-                        uploadFailed = true;
-                        string uploadFaultCode = upRes.StatusCode == 413 ? "OVERSIZED_PAGE" : "DISCONNECT_DURING_TRANSFER";
-                        string uploadFaultMsgAr = upRes.StatusCode == 413
-                            ? "حجم الصفحة يتجاوز الحد الأقصى المسموح به (25 ميجابايت). يرجى تقسيم المستند إلى دفعات أصغر ثم إعادة المحاولة."
-                            : "تعذر رفع إحدى الصفحات الممسوحة إلى الخادم.";
-                        ReportProgress(validOrigin, cred.Token, job, "FAILED", uploadedCount, pages.Count, uploadFaultCode, uploadFaultMsgAr);
-                        EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"UPLOAD_FAILED\",\"jobId\":{0},\"seq\":{1},\"status\":{2},\"faultCode\":{3}}}", JsonStr(job.JobId), seq, upRes.StatusCode, JsonStr(uploadFaultCode)));
-                        break;
+                        // TWAIN returns pages together. Never invent a captured page count.
+                        confirmation = ConfirmProgress(validOrigin, cred.Token, job, "PROGRESS", 0, job.MaxPages);
+                        return confirmation == 0 && !StopRequested;
+                    };
+                    string faultCode = null;
+                    string errorAr = null;
+                    try
+                    {
+                        pages = !string.IsNullOrEmpty(cfg.TestSyntheticDir)
+                            ? ReadSyntheticPages(cfg.TestSyntheticDir, job.MaxPages)
+                            : CaptureWithWorker(cfg, job, renewLease, out workerTempDir, out faultCode, out errorAr);
+                    }
+                    catch (Exception ex)
+                    {
+                        faultCode = "DEVICE_OFFLINE";
+                        errorAr = ex.Message;
                     }
 
-                    uploadedCount++;
-                    confirmation = ConfirmProgress(validOrigin, cred.Token, job, "PROGRESS", uploadedCount, pages.Count);
-                    if (confirmation == 4) return 4;
-                    if (confirmation != 0)
+                    if (confirmation != 0 || StopRequested || !LeaseIsLive(job))
                     {
-                        uploadFailed = true;
-                        break;
-                    }
-                }
-
-                if (!uploadFailed)
-                {
-                    // A lost reply is ambiguous. Do not retry the capture or undo a
-                    // potentially committed batch. Reconcile from Diwan's job view.
-                    confirmation = ConfirmProgress(validOrigin, cred.Token, job, "COMPLETED", uploadedCount, pages.Count);
-                    if (confirmation == 4 || (cfg.Once && confirmation != 0)) return confirmation;
-                    if (confirmation != 0)
-                    {
+                        EmitEvent("{\"event\":\"CAPTURE_ABORTED\"}");
+                        if (confirmation == 4 || cfg.Once) return confirmation == 4 ? 4 : 2;
                         Thread.Sleep(baseActiveMs);
                         continue;
                     }
-                    EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"JOB_COMPLETED\",\"jobId\":{0},\"pages\":{1}}}", JsonStr(job.JobId), uploadedCount));
+                    if (pages == null || pages.Count == 0)
+                    {
+                        ReportProgress(validOrigin, cred.Token, job, "FAILED", 0, job.MaxPages, faultCode ?? "DEVICE_OFFLINE", errorAr ?? "فشل التقاط الصفحات.");
+                        EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"JOB_FAILED\",\"jobId\":{0},\"faultCode\":{1}}}", JsonStr(job.JobId), JsonStr(faultCode ?? "DEVICE_OFFLINE")));
+                        if (cfg.Once) return 2;
+                        Thread.Sleep(baseActiveMs);
+                        continue;
+                    }
+
+                    int uploadedCount = 0;
+                    for (int i = 0; i < pages.Count; i++)
+                    {
+                        CapturedPage pg = pages[i];
+                        int seq = i + 1;
+                        Dictionary<string, string> headers = new Dictionary<string, string>();
+                        headers["X-Diwan-Lease-Id"] = job.LeaseId;
+                        headers["X-Diwan-Batch-Id"] = job.BatchId;
+                        headers["X-Diwan-Page-Seq"] = seq.ToString(CultureInfo.InvariantCulture);
+                        headers["X-Diwan-Idempotency-Key"] = job.BatchId + ":" + seq.ToString(CultureInfo.InvariantCulture) + ":" + pg.Sha256.Substring(0, 16);
+                        headers["X-Diwan-Page-Sha256"] = pg.Sha256;
+
+                        HttpResult upRes = SendFileRequest(
+                            validOrigin,
+                            "/api/documents/scanner/helper/jobs/" + Uri.EscapeDataString(job.JobId) + "/pages",
+                            cred.Token,
+                            pg.MimeType,
+                            pg.FilePath,
+                            pg.ByteLength,
+                            headers,
+                            60000);
+
+                        if (upRes.StatusCode == 401) { EmitEvent("{\"event\":\"UNAUTHORIZED_STOP\"}"); return 4; }
+                        if (upRes.NetworkError || upRes.StatusCode < 200 || upRes.StatusCode >= 300)
+                        {
+                            uploadFailed = true;
+                            string uploadFaultCode = upRes.StatusCode == 413 ? "OVERSIZED_PAGE" : "DISCONNECT_DURING_TRANSFER";
+                            string uploadFaultMsgAr = upRes.StatusCode == 413
+                                ? "حجم الصفحة يتجاوز الحد الأقصى المسموح به (25 ميجابايت). يرجى تقسيم المستند إلى دفعات أصغر ثم إعادة المحاولة."
+                                : "تعذر رفع إحدى الصفحات الممسوحة إلى الخادم.";
+                            ReportProgress(validOrigin, cred.Token, job, "FAILED", uploadedCount, pages.Count, uploadFaultCode, uploadFaultMsgAr);
+                            EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"UPLOAD_FAILED\",\"jobId\":{0},\"seq\":{1},\"status\":{2},\"faultCode\":{3}}}", JsonStr(job.JobId), seq, upRes.StatusCode, JsonStr(uploadFaultCode)));
+                            break;
+                        }
+
+                        uploadedCount++;
+                        confirmation = ConfirmProgress(validOrigin, cred.Token, job, "PROGRESS", uploadedCount, pages.Count);
+                        if (confirmation == 4) return 4;
+                        if (confirmation != 0)
+                        {
+                            uploadFailed = true;
+                            break;
+                        }
+                    }
+
+                    if (!uploadFailed)
+                    {
+                        // A lost reply is ambiguous. Do not retry the capture or undo a
+                        // potentially committed batch. Reconcile from Diwan's job view.
+                        confirmation = ConfirmProgress(validOrigin, cred.Token, job, "COMPLETED", uploadedCount, pages.Count);
+                        if (confirmation == 4 || (cfg.Once && confirmation != 0)) return confirmation;
+                        if (confirmation != 0)
+                        {
+                            Thread.Sleep(baseActiveMs);
+                            continue;
+                        }
+                        EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"JOB_COMPLETED\",\"jobId\":{0},\"pages\":{1}}}", JsonStr(job.JobId), uploadedCount));
+                    }
+                }
+                finally
+                {
+                    if (!string.IsNullOrEmpty(workerTempDir))
+                    {
+                        DeleteDirWithRetries(workerTempDir);
+                    }
                 }
 
                 if (cfg.Once) return uploadFailed ? 2 : 0;

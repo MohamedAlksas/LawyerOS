@@ -276,8 +276,8 @@ function assertImageDimensionsAndBudget(widthPx: number, heightPx: number): Insp
 }
 
 /**
- * Validates PNG IHDR or JPEG SOF headers, enforces 8-bit non-interlaced compatibility
- * with pdf-assembler, and bounds decoded RGBA pixel footprint to <= 64 MiB.
+ * Validates PNG IHDR or JPEG SOF headers, enforces 8-bit (or 1-bit grayscale) non-interlaced
+ * compatibility with pdf-assembler, and bounds decoded RGBA pixel footprint to <= 64 MiB.
  */
 export function inspectImageDimensionsAndPixelBudget(
   bytes: Buffer,
@@ -303,16 +303,13 @@ export function inspectImageDimensionsAndPixelBudget(
     const compression = bytes[26]!;
     const filter = bytes[27]!;
     const interlace = bytes[28]!;
-    if (
-      bitDepth !== 8 ||
-      !PNG_ALLOWED_COLOR_TYPES.has(colorType) ||
-      compression !== 0 ||
-      filter !== 0 ||
-      interlace !== 0
-    ) {
+    const isSupportedPngFormat =
+      (bitDepth === 8 && PNG_ALLOWED_COLOR_TYPES.has(colorType)) ||
+      (bitDepth === 1 && colorType === 0);
+    if (!isSupportedPngFormat || compression !== 0 || filter !== 0 || interlace !== 0) {
       throw new ScannerAdapterError(
         'CORRUPT_PAGE_BYTES',
-        'صيغة PNG الداخلية غير مدعومة (المطلوب 8 بت غير متداخل).',
+        'صيغة PNG الداخلية غير مدعومة (المطلوب 8 بت أو 1 بت أحادي اللون غير متداخل).',
         false
       );
     }
@@ -456,6 +453,7 @@ export interface RemoteHelperClaimedBatchDTO {
   paperSize: ScannerPaperSize;
   duplex: false;
   maxPages: number;
+  remainingByteBudget?: number;
   consentSummaryAr: string;
 }
 

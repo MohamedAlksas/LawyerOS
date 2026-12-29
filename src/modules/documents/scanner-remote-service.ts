@@ -22,6 +22,7 @@ import {
   RICOH_SP3500SF_MAX_ADF_SHEETS,
   ScannerAdapterError,
   computeRemotePairingLookupTag,
+  estimatePdfAssemblyOverheadBytes,
   generateConfirmationCode,
   generatePairingSecretHash,
   generateRemotePairingCode,
@@ -1576,6 +1577,12 @@ export async function claimRemoteScanBatch(
             };
             await writeScannerJobRecord(updated, storageOpts);
 
+            const remainingByteBudget = Math.max(
+              0,
+              MAX_DOCUMENT_BYTES -
+                fresh.totalPageBytes -
+                estimatePdfAssemblyOverheadBytes(fresh.pages.length + rb.maxPages)
+            );
             const sourceAr = rb.source === 'ADF' ? 'المُغذّي التلقائي (ADF)' : 'الزجاج المسطح';
             return {
               jobId: updated.jobId,
@@ -1588,6 +1595,7 @@ export async function claimRemoteScanBatch(
               paperSize: rb.paperSize,
               duplex: false,
               maxPages: rb.maxPages,
+              remainingByteBudget,
               consentSummaryAr: `طلب مسح وارد من ديوان (${sourceAr} — حتى ${rb.maxPages} صفحة). يرجى الموافقة من جهاز المكتب للمتابعة.`,
             };
           },
@@ -1759,22 +1767,27 @@ export async function reportRemoteBatchProgress(
           throw new ScannerRemoteHttpError(409, 'INVALID_STATE', 'لا يمكن إنهاء الدفعة في الحالة الحالية.');
         }
         await cleanupSubmittedBatchFiles(validJobId, rb.submittedPages, storageOpts);
+        const preserveForReview = faultCode === 'OVERSIZED_PAGE' && job.pages.length > 0;
+        const nextState = preserveForReview ? 'READY_FOR_REVIEW' : 'INTERRUPTED';
         await writeScannerJobRecord(
           {
             ...job,
-            state: 'INTERRUPTED',
+            state: nextState,
             version: job.version + 1,
             remoteBatch: null,
             lastError: {
               code: faultCode,
               messageAr: rawMessage ?? 'تعذر إتمام عملية المسح على كمبيوتر المكتب.',
-              retryable: faultCode !== 'UNSUPPORTED_CAPABILITY' && faultCode !== 'MISSING_DRIVER',
+              retryable:
+                faultCode !== 'UNSUPPORTED_CAPABILITY' &&
+                faultCode !== 'MISSING_DRIVER' &&
+                faultCode !== 'OVERSIZED_PAGE',
             },
             updatedAt: now.toISOString(),
           },
           storageOpts
         );
-        return { jobId: validJobId, batchId, state: 'INTERRUPTED', leaseExpiresAt: null };
+        return { jobId: validJobId, batchId, state: nextState, leaseExpiresAt: null };
       }
 
       // COMPLETED
@@ -2111,7 +2124,14 @@ export async function uploadRemoteScannedPage(
         ? (job.pages.find((p) => p.id === rb.targetPageId)?.sizeBytes ?? 0)
         : 0;
       const pendingBytes = pendingEntries.reduce((sum, p) => sum + p.sizeBytes, 0);
-      if (job.totalPageBytes - replacedBytes + pendingBytes + bytes.byteLength > MAX_DOCUMENT_BYTES) {
+      const nextPageCount = rb.targetPageId
+        ? job.pages.length
+        : job.pages.length + pendingEntries.length + 1;
+      const reservedOverhead = estimatePdfAssemblyOverheadBytes(nextPageCount);
+      if (
+        job.totalPageBytes - replacedBytes + pendingBytes + bytes.byteLength + reservedOverhead >
+        MAX_DOCUMENT_BYTES
+      ) {
         throw new ScannerRemoteHttpError(413, 'PAYLOAD_TOO_LARGE', SPLIT_BATCH_GUIDANCE_AR, {
           faultCode: 'OVERSIZED_PAGE',
         });

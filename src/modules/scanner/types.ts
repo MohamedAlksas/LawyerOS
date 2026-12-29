@@ -92,6 +92,7 @@ export interface ScannerCaptureRequest {
   pageCount: number;
   startPageNumber?: number;
   totalExpectedPages?: number;
+  maxTotalBytes?: number;
   simulatedFault?: ScannerFaultCode;
   signal?: AbortSignal;
   onProgress?: (progress: ScannerCaptureProgress) => void;
