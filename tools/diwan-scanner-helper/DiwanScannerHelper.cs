@@ -88,7 +88,7 @@ namespace DiwanScannerHelper
             public bool Duplex;
             public int MaxPages;
             public string ConsentSummaryAr;
-            public long RemainingByteBudget;
+            public long? RemainingByteBudget;
         }
 
         sealed class CapturedPage
@@ -319,6 +319,8 @@ namespace DiwanScannerHelper
             if (map == null || !map.TryGetValue(key, out val) || !(val is double)) return fallback;
             double d = (double)val;
             if (double.IsNaN(d) || double.IsInfinity(d)) return fallback;
+            if (d <= 0.0) return 0L;
+            if (d >= 26214400.0) return 26214400L;
             return (long)Math.Round(d);
         }
 
@@ -1086,8 +1088,8 @@ namespace DiwanScannerHelper
                 btnCancel.Size = new Size(190, 36);
                 dialog.Controls.Add(btnCancel);
 
-                dialog.AcceptButton = btnAllow;
                 dialog.CancelButton = btnCancel;
+                dialog.ActiveControl = btnCancel;
                 dialog.Shown += delegate
                 {
                     dialog.Activate();
@@ -1217,17 +1219,24 @@ namespace DiwanScannerHelper
                 return null;
             }
 
+            if (job.RemainingByteBudget.HasValue && job.RemainingByteBudget.Value <= 0L)
+            {
+                faultCode = "OVERSIZED_PAGE";
+                messageAr = "لا توجد مساحة متبقية في المستند لإضافة صفحات جديدة ضمن الحد الأقصى (25 ميجابايت).";
+                return null;
+            }
+
             string tempDir = Path.Combine(Path.GetTempPath(), "diwan-helper-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
-            ApplyOwnerOnlyAcl(tempDir, true);
             workerTempDir = tempDir;
+            ApplyOwnerOnlyAcl(tempDir, true);
 
             string workerSource = job.Source == "ADF" ? "adf" : "flatbed";
             int timeoutSec = cfg.CaptureTimeoutSec > 0 ? cfg.CaptureTimeoutSec
                 : (job.Source == "ADF" && job.MaxPages > 1 ? 135 : DefaultWorkerTimeoutSec);
             string workerColor = job.ColorMode == "COLOR" ? "color" : (job.ColorMode == "MONOCHROME" ? "bw" : "gray");
-            long workerBudget = job.RemainingByteBudget > 0L
-                ? Math.Min(job.RemainingByteBudget, 25600000L)
+            long workerBudget = job.RemainingByteBudget.HasValue
+                ? Math.Min(job.RemainingByteBudget.Value, 25600000L)
                 : Math.Max(1048576L, 26214400L - (2048L + (long)job.MaxPages * 1024L));
             if (workerBudget < 1048576L) workerBudget = 1048576L;
             if (workerBudget > 26214400L) workerBudget = 26214400L;
@@ -1605,7 +1614,9 @@ namespace DiwanScannerHelper
                     Duplex = GetBool(jobObj, "duplex", false),
                     MaxPages = GetInt(jobObj, "maxPages", 1),
                     ConsentSummaryAr = GetStr(jobObj, "consentSummaryAr"),
-                    RemainingByteBudget = GetLong(jobObj, "remainingByteBudget", 0L)
+                    RemainingByteBudget = (jobObj != null && jobObj.ContainsKey("remainingByteBudget") && jobObj["remainingByteBudget"] is double)
+                        ? (long?)GetLong(jobObj, "remainingByteBudget", 0L)
+                        : null
                 };
 
                 if (!IsSafeJobId(job.JobId) || string.IsNullOrEmpty(job.BatchId) || string.IsNullOrEmpty(job.LeaseId))

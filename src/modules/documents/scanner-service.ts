@@ -1679,9 +1679,11 @@ export async function captureScanBatch(
       });
     } catch (err) {
       const safeErr = toSafeDeviceError(err);
+      const recoveredState: ScannerJobState =
+        safeErr.code === 'OVERSIZED_PAGE' ? previousState : 'INTERRUPTED';
       const interrupted: StoredScannerJobRecord = {
         ...job,
-        state: 'INTERRUPTED',
+        state: recoveredState,
         version: job.version + 1,
         settings: effectiveSettings,
         lastError: {

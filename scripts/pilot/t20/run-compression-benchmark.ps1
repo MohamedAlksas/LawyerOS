@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$OutDir = "",
-    [string]$Adf3Pdf = "C:\Users\Alksas\.codex\visualizations\2026\12\21\01a29a38-5cfa-7060-a04d-8302dac5487d\Fix49\Ricoh-After-Cleaning-60389246\ADF3.pdf",
+    [string]$Adf3Pdf = "",
     [string]$BinPath = ""
 )
 
