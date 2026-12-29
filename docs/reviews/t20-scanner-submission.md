@@ -1,5 +1,17 @@
 # T20 Workstream C Submission — Ricoh Aficio SP 3500SF Network Scanning & Private Multi-Page Matter Attachments
 
+## PR #49 update — direct owner requests and multi-batch scanning
+
+This owner-requested Codex correction supersedes the per-batch desktop dialog described in the historical evidence below. It does not authorize deployment. Upgrade both the server and Windows helper (1.2.0, protocol 2) together. A signed-in owner on a phone can now initiate physical scanning on a paired PC. Keep unrelated originals off the scanner. Pairing, operator review before saving, device revocation and private document authorization remain in effect.
+
+- The ADF defaults to all available sheets up to the smaller of 35 and the remaining 50-page capacity. Automatic mode cannot identify sheets travelling together. Manual mode reports a short batch. Append the missing sheets, arrange them in the review grid and save once. The 25 MiB document limit still applies.
+- Codex coordinated server, Windows helper and cross-platform checks on top of `0011745`. Codex children `/root/ui` (frontend) and `/root/e2e` (browser automation) owned the scanner components and T11 scanner specs respectively. Independent read-only review by `/root/security` at `d46dfb0` identified job expiry between claim and start. A PostgreSQL regression reproduced that case before adding the expiry check. These are Codex sessions, not Antigravity invocation IDs.
+- Project skills under `.agents/skills/` were `lawoffice-delivery`, `lawoffice-testing`, `lawoffice-arabic-ui`, and `lawoffice-security-operations` (each `SKILL.md`). The specialist definitions in `.agents/agents/` were `agency-frontend-developer.md`, `agency-test-automation-engineer.md` and `agency-application-security-engineer.md`. Respective profile files and SHA-256 values under `.agents/skills/` follow.
+  - `engineering-frontend-developer/SKILL.md` — `69d473c132831e0861bbf3cc50bb933c1dc231d74872b08731c3b453d79925f0`
+  - `testing-test-automation-engineer/SKILL.md` — `af5a9b7ef8ecedf45988ae39ee169050b036037466a4d7fc4bf476fad847cab4`
+  - `security-appsec-engineer/SKILL.md` — `77c29a754e6c25b97f189c06d8459b02fd29f4d8de8602ca53740f4c92a1f259`
+- Local synthetic checks included 22 passing native Windows protocol tests, 7 simulator browser cases and 4 remote browser cases. The 35 + 15 integration scenario verifies the ordered embedded image hashes in the downloaded PDF and rejects maintenance access. No real hardware was operated for this correction. The physical checklist remains open.
+
 - **Task ID:** `T20 — Workstream C` (owner-authorized parallel workstream combining Ricoh capability proof and document integration; separate from `docs/reviews/T20-submission.md`)
 - **Base commit / snapshot:** Approved baseline `6b43c344c9a3eac1b2294eb836378b5abbf9aedd` (immediately after merged PR #44). Current `origin/main` verified at `e9acdfb1aaa6ed8992c7b85d70f30688e2c074df` (after PR #47 GHCR CI image mirrors and PR #45 launch handoff — zero overlapping files).
 - **Branch / upstream / PR:** `feature/t20-scanner-integration` → `origin/feature/t20-scanner-integration` → single Draft PR #49 (`https://github.com/MohamedAlksas/LawyerOS/pull/49`) targeting `main`, titled `feat(documents): Ricoh scanner capture and private multi-page matter attachments` (keep DRAFT until physical acceptance gates and owner review complete)

@@ -1238,6 +1238,32 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     expect(rejectInnocent.status).toBe(200);
   });
 
+  it('rejects a direct start when the staging job expires between claim and worker launch', async () => {
+    await resetRateLimitFiles();
+    const paired = await pairRemoteDeviceViaRoutes(owner, ownerCookie, '203.0.113.84');
+    const opts = { storageRoot, origin: trustedOrigin };
+    const device = { deviceId: paired.deviceId } as Parameters<typeof claimRemoteScanBatch>[0];
+    const job = await createScanJob(owner, {
+      pairingId: paired.deviceId, matterId: matterAId, proceedingId: null,
+      source: 'ADF', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', duplex: false,
+    }, opts);
+    await captureScanBatch(owner, job.jobId, {
+      expectedJobVersion: job.version, expectedMatterId: matterAId, expectedProceedingId: null, pageCount: 35,
+    }, opts);
+    const queued = (await readScannerJobRecord(job.jobId, { storageRoot }))!;
+    const expiry = new Date(Date.now() + 30_000);
+    await writeScannerJobRecord({ ...queued, expiresAt: expiry.toISOString() }, { storageRoot });
+    const batch = (await claimRemoteScanBatch(device, {
+      helperVersion: '1.2.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true,
+    }, opts))!;
+    expect(Date.parse(batch.leaseExpiresAt)).toBeGreaterThan(expiry.getTime());
+    await expect(reportRemoteBatchProgress(device, job.jobId, {
+      batchId: batch.batchId, leaseId: batch.leaseId, event: 'CAPTURE_STARTING',
+    }, { ...opts, now: expiry })).rejects.toMatchObject({ code: 'LEASE_EXPIRED' });
+    expect((await readScannerJobRecord(job.jobId, { storageRoot }))?.state).toBe('INTERRUPTED');
+    await cancelScanJob(owner, job.jobId, { expectedMatterId: matterAId }, opts);
+  });
+
   it('does not start a claimed batch after owner session expiry or a stale request', async () => {
     await resetRateLimitFiles();
     const paired = await pairRemoteDeviceViaRoutes(owner, ownerCookie, '203.0.113.83');

@@ -1485,6 +1485,8 @@ export async function reconcileRemoteHelperJobs(options?: {
 async function hasLiveCaptureRequest(db: PrismaClient, job: StoredScannerJobRecord, now: Date) {
   const batch = job.remoteBatch;
   if (!batch?.requestedBySessionId) return false;
+  const jobExpiry = Date.parse(job.expiresAt);
+  if (!Number.isFinite(jobExpiry) || jobExpiry <= now.getTime()) return false;
   const age = now.getTime() - Date.parse(batch.queuedAt);
   if (!Number.isFinite(age) || age < 0 || age > REMOTE_BATCH_LEASE_TTL_MS) return false;
   const session = await db.session.findUnique({
