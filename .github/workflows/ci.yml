@@ -58,6 +58,11 @@ jobs:
       - name: Clean installation from lockfile
         run: npm ci
 
+      - name: Verify CI image pins and fallback behavior
+        run: |
+          node --test .github/scripts/ci-images.test.mjs
+          bash .github/scripts/test-ci-images.sh
+
       - name: Lint check
         run: npm run lint
 
@@ -101,25 +106,20 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2]
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c
-        env:
-          POSTGRES_USER: lawoffice_user
-          POSTGRES_PASSWORD: lawoffice_dev_secret
-          POSTGRES_DB: lawoffice_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U lawoffice_user -d lawoffice_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 5
+    permissions:
+      contents: read
+      packages: read
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare pinned CI images with registry fallback
+        env:
+          GHCR_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.token || '' }}
+        run: bash .github/scripts/prepare-ci-images.sh integration
 
       - name: Setup Node.js 26 LTS
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -197,23 +197,19 @@ jobs:
             suites: t18
           - shard: passkey
             suites: passkey
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c
-        env:
-          POSTGRES_USER: lawoffice_user
-          POSTGRES_PASSWORD: lawoffice_dev_secret
-          POSTGRES_DB: lawoffice_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U lawoffice_user -d lawoffice_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 5
+    permissions:
+      contents: read
+      packages: read
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare pinned CI images with registry fallback
+        env:
+          GHCR_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.token || '' }}
+        run: bash .github/scripts/prepare-ci-images.sh e2e
 
       - name: Setup Node.js 26 LTS
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -296,11 +292,20 @@ jobs:
     needs: quality-and-build
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: read
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare pinned CI images with registry fallback
+        env:
+          GHCR_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.token || '' }}
+        run: bash .github/scripts/prepare-ci-images.sh release
 
       - name: Setup Node.js 26 LTS
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -323,11 +328,20 @@ jobs:
     needs: quality-and-build
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare pinned CI images with registry fallback
+        env:
+          GHCR_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.token || '' }}
+        run: bash .github/scripts/prepare-ci-images.sh release
 
       - name: Setup Node.js 26 LTS
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

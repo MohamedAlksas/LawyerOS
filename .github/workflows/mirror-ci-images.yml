@@ -1,9 +1,7 @@
 name: Mirror pinned CI images
 
 on:
-  push:
-    branches: [ci/ghcr-image-mirrors]
-    paths: [.github/workflows/mirror-ci-images.yml]
+  workflow_dispatch:
 
 permissions: {}
 
@@ -11,7 +9,7 @@ concurrency: mirror-ci-images
 
 jobs:
   mirror:
-    if: github.repository == 'MohamedAlksas/LawyerOS' && github.actor == github.repository_owner
+    if: github.repository == 'MohamedAlksas/LawyerOS' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
