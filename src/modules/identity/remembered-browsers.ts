@@ -141,8 +141,16 @@ export function createSignOutRetryCookieValue(input: {
   sessionId?: string | null;
   userId?: string | null;
   now?: Date;
+  exp?: number;
 }): string {
   const nowMs = (input.now ?? new Date()).getTime();
+  const maxExp = nowMs + SIGN_OUT_RETRY_TTL_SECONDS * 1000;
+  const exp =
+    typeof input.exp === 'number' &&
+    Number.isFinite(input.exp) &&
+    Number.isSafeInteger(input.exp)
+      ? Math.min(input.exp, maxExp)
+      : maxExp;
   const payload: SignOutRetryPayload = {
     tokenHash:
       typeof input.tokenHash === 'string' && /^[0-9a-f]{64}$/i.test(input.tokenHash)
@@ -161,7 +169,7 @@ export function createSignOutRetryCookieValue(input: {
       input.userId.length <= 256
         ? input.userId
         : null,
-    exp: nowMs + SIGN_OUT_RETRY_TTL_SECONDS * 1000,
+    exp,
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const signature = createHmac('sha256', getEnv().BETTER_AUTH_SECRET)

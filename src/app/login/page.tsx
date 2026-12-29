@@ -96,10 +96,12 @@ function LoginForm() {
   const [signoutRetryState, setSignoutRetryState] = useState<
     'idle' | 'incomplete' | 'retrying' | 'confirmed' | 'failed'
   >(() => (isIncompleteSignOutParam ? 'incomplete' : 'idle'));
+  const [signoutRetryError, setSignoutRetryError] = useState<string | null>(null);
   const [prevSignoutParam, setPrevSignoutParam] = useState(isIncompleteSignOutParam);
   if (prevSignoutParam !== isIncompleteSignOutParam) {
     setPrevSignoutParam(isIncompleteSignOutParam);
     setSignoutRetryState(isIncompleteSignOutParam ? 'incomplete' : 'idle');
+    setSignoutRetryError(null);
   }
   const retryingSignoutRef = useRef(false);
 
@@ -415,25 +417,39 @@ function LoginForm() {
   const handleRetrySignOutRevocation = async () => {
     if (retryingSignoutRef.current || signoutRetryState === 'retrying') return;
     retryingSignoutRef.current = true;
+    setSignoutRetryError(null);
     setSignoutRetryState('retrying');
     try {
       const res = await fetch('/api/auth/sign-out', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
-        body: '{}',
+        body: JSON.stringify({ retryRevocation: true }),
       });
       const rawPayload: unknown = await res.json().catch(() => null);
       const payload =
         rawPayload && typeof rawPayload === 'object'
           ? (rawPayload as Record<string, unknown>)
           : null;
-      if (res.ok && payload?.serverRevocationConfirmed === true) {
+      if (
+        res.ok &&
+        payload?.serverRevocationConfirmed === true &&
+        payload?.revocationTargetFound === true
+      ) {
+        setSignoutRetryError(null);
         setSignoutRetryState('confirmed');
       } else {
+        setSignoutRetryError(
+          payload?.code === 'SIGN_OUT_RETRY_TARGET_MISSING' &&
+            typeof payload.error === 'string' &&
+            payload.error.trim().length > 0
+            ? payload.error
+            : null
+        );
         setSignoutRetryState('failed');
       }
     } catch {
+      setSignoutRetryError(null);
       setSignoutRetryState('failed');
     } finally {
       retryingSignoutRef.current = false;
@@ -467,7 +483,8 @@ function LoginForm() {
                 </p>
                 {signoutRetryState === 'failed' && (
                   <p className="text-xs text-[#66460F]">
-                    تعذرت إعادة المحاولة حالياً. يرجى المحاولة مجدداً أو تسجيل الدخول ثم إلغاء المتصفحات المتذكَّرة من «الإعدادات ← الأمان».
+                    {signoutRetryError ||
+                      'تعذرت إعادة المحاولة حالياً. يرجى المحاولة مجدداً أو تسجيل الدخول ثم إلغاء المتصفحات المتذكَّرة من «الإعدادات ← الأمان».'}
                   </p>
                 )}
                 <button

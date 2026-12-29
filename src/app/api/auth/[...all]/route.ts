@@ -1770,10 +1770,14 @@ export async function POST(request: NextRequest) {
   let signOutSessionId: string | null = null;
   let signOutHasSessionCookie = false;
   let signOutRbTokenHash: string | null = null;
+  let signOutRbConflict = false;
   let signOutRetryPayload: SignOutRetryPayload | null = null;
+  let signOutIsRetryRevocation = false;
   let signOutSessionLookupFailed = false;
   let signOutProviderFailed = false;
   if (normalizedPath === '/api/auth/sign-out') {
+    const signOutBody = parseBoundedJsonObject(bodyBytes);
+    signOutIsRetryRevocation = signOutBody?.retryRevocation === true;
     const rawCookieHeader = boundedRequest.headers.get('cookie') ?? '';
     const rawCookieEntries = rawCookieHeader
       ? rawCookieHeader.split(';').map((c) => c.trim())
@@ -1782,6 +1786,7 @@ export async function POST(request: NextRequest) {
       findNonEmptyCookieEntries(rawCookieEntries, 'better-auth.session_token').length > 0 ||
       findNonEmptyCookieEntries(rawCookieEntries, '__Secure-better-auth.session_token').length > 0;
     const rbExtraction = extractRememberedBrowserTokenFromHeaders(boundedRequest.headers);
+    signOutRbConflict = rbExtraction.status === 'conflict';
     signOutRbTokenHash =
       rbExtraction.status === 'present'
         ? hashRememberedBrowserToken(rbExtraction.rawToken)
@@ -2113,18 +2118,28 @@ export async function POST(request: NextRequest) {
     }
 
     const auditUid = signOutUserId ?? rbResult?.userId ?? signOutRetryPayload?.userId ?? null;
+    const hasAnyTarget = Boolean(
+      signOutHasSessionCookie ||
+        signOutRbTokenHash ||
+        signOutSessionId ||
+        signOutRetryPayload?.tokenHash ||
+        signOutRetryPayload?.sessionId ||
+        rbResult?.grantId
+    );
     const incomplete =
       signOutProviderFailed ||
       rbRevocationFailed ||
+      signOutRbConflict ||
       (signOutSessionLookupFailed && signOutHasSessionCookie);
 
     if (incomplete) {
       if (auditUid) {
         await auditIdentityOutcome(auditUid, 'SIGN_OUT_INCOMPLETE', {
           changedFields: {
-            providerFailed: signOutProviderFailed,
-            rbRevocationFailed,
-            sessionLookupFailed: signOutSessionLookupFailed,
+            ...(signOutProviderFailed ? { providerFailed: true } : {}),
+            ...(rbRevocationFailed ? { rbRevocationFailed: true } : {}),
+            ...(signOutRbConflict ? { rbCookieConflict: true } : {}),
+            ...(signOutSessionLookupFailed ? { sessionLookupFailed: true } : {}),
           },
         });
       }
@@ -2135,6 +2150,7 @@ export async function POST(request: NextRequest) {
           error: 'تم تسجيل الخروج من هذا الجهاز، لكن تعذر تأكيد إلغاء التذكّر على الخادم.',
           localCookiesCleared: true,
           serverRevocationConfirmed: false,
+          ...(signOutRbConflict ? { rememberedBrowserRevocation: 'conflict' } : {}),
         },
         { status: 503 }
       );
@@ -2143,6 +2159,13 @@ export async function POST(request: NextRequest) {
       const retryTokenHash = signOutRbTokenHash ?? signOutRetryPayload?.tokenHash ?? null;
       const retrySessionId = signOutSessionId ?? signOutRetryPayload?.sessionId ?? null;
       if (retryTokenHash || retrySessionId) {
+        const nowMs = Date.now();
+        const maxRetryExp = nowMs + SIGN_OUT_RETRY_TTL_SECONDS * 1000;
+        const retryExp =
+          signOutRetryPayload?.exp !== undefined
+            ? Math.min(signOutRetryPayload.exp, maxRetryExp)
+            : maxRetryExp;
+        const retryMaxAge = Math.max(1, Math.floor((retryExp - nowMs) / 1000));
         const retryCookieName = isHttpsAuthUrl()
           ? SIGN_OUT_RETRY_COOKIE_HTTPS
           : SIGN_OUT_RETRY_COOKIE_HTTP;
@@ -2150,15 +2173,36 @@ export async function POST(request: NextRequest) {
           tokenHash: retryTokenHash,
           sessionId: retrySessionId,
           userId: auditUid,
+          now: new Date(nowMs),
+          exp: retryExp,
         });
         appendSetCookie(res, retryCookieName, retryCookieValue, {
           path: '/api/auth/sign-out',
           httpOnly: true,
           sameSite: 'lax',
           secure: isHttpsAuthUrl(),
-          maxAge: SIGN_OUT_RETRY_TTL_SECONDS,
+          maxAge: retryMaxAge,
         });
       }
+      return privateAuthResponse(res);
+    }
+
+    if (signOutIsRetryRevocation && !hasAnyTarget) {
+      const res = noStoreJson(
+        {
+          success: false,
+          code: 'SIGN_OUT_RETRY_TARGET_MISSING',
+          error:
+            'تعذر تحديد الجلسة أو التذكّر المطلوب تأكيد إلغائه. يرجى تسجيل الدخول ومراجعة الجلسات والمتصفحات المتذكَّرة من «الإعدادات ← الأمان».',
+          localCookiesCleared: true,
+          serverRevocationConfirmed: false,
+          revocationTargetFound: false,
+        },
+        { status: 409 }
+      );
+      appendSetCookies(res, response);
+      clearAllLocalSignOutCookies(res);
+      clearSignOutRetryCookies(res);
       return privateAuthResponse(res);
     }
 
@@ -2174,6 +2218,7 @@ export async function POST(request: NextRequest) {
         success: true,
         serverRevocationConfirmed: true,
         localCookiesCleared: true,
+        revocationTargetFound: hasAnyTarget,
         rememberedBrowserRevocation: rbResult?.status ?? 'absent',
       },
       { status: 200 }

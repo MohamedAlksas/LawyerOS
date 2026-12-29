@@ -15,6 +15,7 @@ import { getSessionFreshnessInfo } from '@/modules/identity/passkeys';
 import { regenerateRecoveryCodes } from '@/modules/identity/recovery-codes';
 import {
   REMEMBERED_BROWSER_COOKIE_HTTP,
+  REMEMBERED_BROWSER_COOKIE_HTTPS,
   listRememberedBrowsers,
   revokeAllRememberedBrowsersForUser,
 } from '@/modules/identity/remembered-browsers';
@@ -1038,12 +1039,13 @@ describe('Round 1 Security Remediation (R1-01, R1-02, R1-03) — PostgreSQL inte
         await db.pool.query(`DROP FUNCTION IF EXISTS public.test_fail_rb_update()`);
       }
 
-      const retryOut = await postAuth('/api/auth/sign-out', {}, retryCookieHeader);
+      const retryOut = await postAuth('/api/auth/sign-out', { retryRevocation: true }, retryCookieHeader);
       expect(retryOut.status).toBe(200);
       const retryBody = (await retryOut.json()) as Record<string, unknown>;
       expect(retryBody).toMatchObject({
         success: true,
         serverRevocationConfirmed: true,
+        revocationTargetFound: true,
       });
       expect(isCookieCleared(retryOut, SIGNOUT_RETRY_COOKIE_NAME)).toBe(true);
 
@@ -1052,6 +1054,74 @@ describe('Round 1 Security Remediation (R1-01, R1-02, R1-03) — PostgreSQL inte
       });
       expect(grantAfter.revokedAt).not.toBeNull();
       expect(await prisma.session.count({ where: { userId: ownerId } })).toBe(0);
+
+      // Retrying a 2nd time without the cleared retry cookie must return 409 SIGN_OUT_RETRY_TARGET_MISSING
+      const secondRetryOut = await postAuth('/api/auth/sign-out', { retryRevocation: true });
+      expect(secondRetryOut.status).toBe(409);
+      const secondRetryBody = (await secondRetryOut.json()) as Record<string, unknown>;
+      expect(secondRetryBody).toMatchObject({
+        success: false,
+        code: 'SIGN_OUT_RETRY_TARGET_MISSING',
+        serverRevocationConfirmed: false,
+        revocationTargetFound: false,
+        localCookiesCleared: true,
+      });
+    });
+
+    it('rejects targetless retryRevocation without session/RB/retry cookies as 409 SIGN_OUT_RETRY_TARGET_MISSING (P2-01)', async () => {
+      const res = await postAuth('/api/auth/sign-out', { retryRevocation: true });
+      expect(res.status).toBe(409);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body).toMatchObject({
+        success: false,
+        code: 'SIGN_OUT_RETRY_TARGET_MISSING',
+        serverRevocationConfirmed: false,
+        revocationTargetFound: false,
+        localCookiesCleared: true,
+      });
+    });
+
+    it('returns 503 SIGN_OUT_REVOCATION_INCOMPLETE with rememberedBrowserRevocation: conflict on duplicate/mixed-scheme RB cookies (P2-02)', async () => {
+      const tokA = 'A'.repeat(43);
+      const tokB = 'B'.repeat(43);
+
+      // Duplicate HTTP remembered_browser cookies
+      const dupRes = await postAuth(
+        '/api/auth/sign-out',
+        {},
+        `${REMEMBERED_BROWSER_COOKIE_HTTP}=${tokA}; ${REMEMBERED_BROWSER_COOKIE_HTTP}=${tokB}`
+      );
+      expect(dupRes.status).toBe(503);
+      const dupBody = (await dupRes.json()) as Record<string, unknown>;
+      expect(dupBody).toMatchObject({
+        success: false,
+        code: 'SIGN_OUT_REVOCATION_INCOMPLETE',
+        serverRevocationConfirmed: false,
+        localCookiesCleared: true,
+        rememberedBrowserRevocation: 'conflict',
+      });
+      expect(isCookieCleared(dupRes, 'better-auth.session_token')).toBe(true);
+      expect(isCookieCleared(dupRes, REMEMBERED_BROWSER_COOKIE_HTTP)).toBe(true);
+      expect(isCookieCleared(dupRes, REMEMBERED_BROWSER_COOKIE_HTTPS)).toBe(true);
+
+      // Mixed HTTP + HTTPS remembered_browser cookies
+      const mixedRes = await postAuth(
+        '/api/auth/sign-out',
+        {},
+        `${REMEMBERED_BROWSER_COOKIE_HTTP}=${tokA}; ${REMEMBERED_BROWSER_COOKIE_HTTPS}=${tokB}`
+      );
+      expect(mixedRes.status).toBe(503);
+      const mixedBody = (await mixedRes.json()) as Record<string, unknown>;
+      expect(mixedBody).toMatchObject({
+        success: false,
+        code: 'SIGN_OUT_REVOCATION_INCOMPLETE',
+        serverRevocationConfirmed: false,
+        localCookiesCleared: true,
+        rememberedBrowserRevocation: 'conflict',
+      });
+      expect(isCookieCleared(mixedRes, 'better-auth.session_token')).toBe(true);
+      expect(isCookieCleared(mixedRes, REMEMBERED_BROWSER_COOKIE_HTTP)).toBe(true);
+      expect(isCookieCleared(mixedRes, REMEMBERED_BROWSER_COOKIE_HTTPS)).toBe(true);
     });
   });
 });

@@ -60,7 +60,7 @@ Implementation requirements: disable public registration; create the first owner
 | Ordinary max session lifetime | 12 hours | 12 hours |
 | Persistent trusted browser | Disabled | Opt-in 7-day (`168h` fixed, non-sliding, strict `<`) `remembered_browser` grant |
 | Passkey UV sign-in (`OWNER` with verified 2FA) | Always required second TOTP prompt | Direct session on verified `UP=1` & `UV=1` (`401 PASSKEY_UV_REQUIRED` otherwise) |
-| Passkey enrollment / deletion / recovery changes | Password + TOTP fresh session (10 min) | Unchanged — Password + TOTP step-up mandatory (`passkey_uv` / resumed sessions have `freshUntil: null`) |
+| Passkey enrollment/deletion, password changes, and recovery-code regeneration | Password + TOTP fresh session (10 min) | Password + TOTP step-up mandatory via `strong-auth-proof:<sessionId>` (10 min, strict `<`); `passkey_uv`, backup-code recovery, and resumed sessions are never fresh (`freshUntil: null`) |
 | Better Auth `trustDevice` cookie | Disabled (`0`) and stripped | Permanently disabled (`0`) and stripped |
 | Emergency backup-code sign-in | Issued ordinary session | Revokes all remembered-browser grants and ignores `rememberBrowser` |
 
