@@ -543,3 +543,5 @@ export function renderPrintHtmlDocument(data: AuthorizedReportData): string {
 </body>
 </html>`;
 }
+
+export { renderCourtRollPrintHtml } from './court-roll-template';

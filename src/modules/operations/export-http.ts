@@ -22,6 +22,7 @@ import {
   ScopeMismatchError as FinanceScopeMismatchError,
 } from '@/modules/finance/finance-types';
 import { FinanceValidationError } from '@/lib/egp-money';
+import { CourtRollSnapshotChangedError } from './court-roll-types';
 import {
   ExportConflictError,
   ExportExpiredError,
@@ -232,6 +233,17 @@ export function exportHttpErrorResponse(error: unknown): NextResponse {
         success: false,
         code: 'IDEMPOTENCY_CONCURRENT_CONFLICT',
         error: error.message,
+      },
+      { status: 409, headers: EXPORT_NO_STORE_HEADERS }
+    );
+  }
+  if (error instanceof CourtRollSnapshotChangedError) {
+    return NextResponse.json(
+      {
+        success: false,
+        code: error.code,
+        error: error.message,
+        currentSnapshotHash: error.currentSnapshotHash,
       },
       { status: 409, headers: EXPORT_NO_STORE_HEADERS }
     );

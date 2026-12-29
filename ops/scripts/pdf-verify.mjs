@@ -135,9 +135,19 @@ function parseIndirectObjects(pdfBuf) {
 
       const endStreamIdx = raw.indexOf('endstream', dataStart);
       if (endStreamIdx !== -1) {
+        // A compressed payload may end in 0x0D just before Chromium's LF.
+        // Use the direct byte length only when it agrees with the delimiter.
+        const length = dictStr.match(/\/Length\s+(\d+)\b(?!\s+\d+\s+R\b)/);
+        const declaredEnd = length ? dataStart + Number(length[1]) : -1;
         let dataEnd = endStreamIdx;
-        if (raw[dataEnd - 1] === '\n') dataEnd--;
-        if (raw[dataEnd - 1] === '\r') dataEnd--;
+        if (declaredEnd >= dataStart && declaredEnd <= endStreamIdx &&
+            endStreamIdx - declaredEnd <= 2 &&
+            /^(?:\r\n?|\n)?$/.test(raw.slice(declaredEnd, endStreamIdx))) {
+          dataEnd = declaredEnd;
+        } else {
+          if (raw[dataEnd - 1] === '\n') dataEnd--;
+          if (raw[dataEnd - 1] === '\r') dataEnd--;
+        }
         streamBuf = pdfBuf.subarray(dataStart, dataEnd);
         const afterEndStream = raw.indexOf('endobj', endStreamIdx + 9);
         if (afterEndStream !== -1) {
