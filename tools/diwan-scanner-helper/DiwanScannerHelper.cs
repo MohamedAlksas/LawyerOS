@@ -25,6 +25,9 @@ namespace DiwanScannerHelper
         const int DefaultPollIdleMs = 5000;
         const int DefaultPollActiveMs = 1500;
         const int MaxPollBackoffMs = 30000;
+        const int HeartbeatIntervalSec = 15;
+        const int HardwareProbeIntervalSec = 120;
+        const int WorkerProbeTimeoutSec = 45;
         const int MaxResponseBytes = 1024 * 1024;
         const int MaxPageBytes = 26214400; // 25 MiB
         const int MaxStdoutBytes = 1024 * 1024;
@@ -1130,7 +1133,7 @@ namespace DiwanScannerHelper
             return Regex.IsMatch(id, "^[A-Za-z0-9_-]+$");
         }
 
-        static string ProbeWorkerStatus(HelperConfig cfg, out bool driverAvailable, out bool online, out string workerReason)
+        static string ProbeWorkerStatus(HelperConfig cfg, out bool driverAvailable, out bool online, out string workerReason, Func<bool> keepAlive = null)
         {
             driverAvailable = false;
             online = false;
@@ -1154,10 +1157,11 @@ namespace DiwanScannerHelper
                 string stdout = RunWorkerWithWatchdog(
                     cfg.WorkerPath,
                     cfg.WorkerSha256,
-                    "--mode probe --match \"SP 3500SF\" --timeout-sec 15",
-                    15,
+                    "--mode probe --match \"SP 3500SF\" --timeout-sec " + WorkerProbeTimeoutSec.ToString(CultureInfo.InvariantCulture),
+                    WorkerProbeTimeoutSec,
                     out exitCode,
-                    out timedOut);
+                    out timedOut,
+                    keepAlive);
                 if (timedOut) { workerReason = "PROBE_TIMEOUT"; return "PROBE_TIMEOUT"; }
                 string line = ParseLastJsonLine(stdout);
                 Dictionary<string, object> obj = TryParseJsonObject(line);
@@ -1530,6 +1534,10 @@ namespace DiwanScannerHelper
             int baseActiveMs = cfg.PollIntervalMs > 0 ? cfg.PollIntervalMs : DefaultPollActiveMs;
             int backoffMs = baseIdleMs;
             int idlePolls = 0;
+            bool lastDriverAvailable = false;
+            bool lastScannerOnline = false;
+            bool hadSuccessfulHeartbeat = false;
+            DateTime nextProbeUtc = DateTime.MinValue;
             DateTime nextHeartbeatUtc = DateTime.MinValue;
 
             while (!StopRequested)
@@ -1537,9 +1545,54 @@ namespace DiwanScannerHelper
                 bool driverAvailable;
                 bool scannerOnline;
                 string workerReason;
+                if (DateTime.UtcNow >= nextProbeUtc)
+                {
+                    bool unauthorizedDuringProbe = false;
+                    Func<bool> keepAlive = delegate
+                    {
+                        if (!hadSuccessfulHeartbeat || StopRequested) return true;
+                        string kaBody = string.Format(
+                            CultureInfo.InvariantCulture,
+                            "{{\"helperVersion\":{0},\"protocolVersion\":{1},\"scannerOnline\":{2},\"driverAvailable\":{3},\"supportsDuplex\":false,\"maxAdfSheets\":35,\"workerSha256\":{4}}}",
+                            JsonStr(HelperVersion),
+                            ProtocolVersion,
+                            lastScannerOnline ? "true" : "false",
+                            lastDriverAvailable ? "true" : "false",
+                            JsonStr(string.IsNullOrEmpty(cfg.WorkerSha256) ? null : cfg.WorkerSha256.Trim().ToLowerInvariant()));
+                        HttpResult kaRes = PostJson(validOrigin, "/api/documents/scanner/helper/heartbeat", cred.Token, kaBody, 15000);
+                        if (kaRes.StatusCode == 401)
+                        {
+                            unauthorizedDuringProbe = true;
+                            return false;
+                        }
+                        return true;
+                    };
+
+                    ProbeWorkerStatus(cfg, out driverAvailable, out scannerOnline, out workerReason, keepAlive);
+                    if (unauthorizedDuringProbe)
+                    {
+                        EmitEvent("{\"event\":\"UNAUTHORIZED_STOP\"}");
+                        return 4;
+                    }
+                    lastDriverAvailable = driverAvailable;
+                    lastScannerOnline = scannerOnline;
+                    nextProbeUtc = DateTime.UtcNow.AddSeconds(HardwareProbeIntervalSec);
+                    nextHeartbeatUtc = DateTime.MinValue;
+                }
+                else
+                {
+                    bool workerValid = !string.IsNullOrEmpty(cfg.TestSyntheticDir) || ValidateWorkerBinary(cfg.WorkerPath, cfg.WorkerSha256, out workerReason);
+                    if (!workerValid)
+                    {
+                        lastDriverAvailable = false;
+                        lastScannerOnline = false;
+                    }
+                    driverAvailable = lastDriverAvailable;
+                    scannerOnline = lastScannerOnline;
+                }
+
                 if (DateTime.UtcNow >= nextHeartbeatUtc)
                 {
-                    ProbeWorkerStatus(cfg, out driverAvailable, out scannerOnline, out workerReason);
                     string hbBody = string.Format(
                         CultureInfo.InvariantCulture,
                         "{{\"helperVersion\":{0},\"protocolVersion\":{1},\"scannerOnline\":{2},\"driverAvailable\":{3},\"supportsDuplex\":false,\"maxAdfSheets\":35,\"workerSha256\":{4}}}",
@@ -1556,13 +1609,9 @@ namespace DiwanScannerHelper
                     }
                     if (!hbRes.NetworkError && hbRes.StatusCode == 200)
                     {
-                        nextHeartbeatUtc = DateTime.UtcNow.AddSeconds(15);
+                        hadSuccessfulHeartbeat = true;
+                        nextHeartbeatUtc = DateTime.UtcNow.AddSeconds(HeartbeatIntervalSec);
                     }
-                }
-                else
-                {
-                    driverAvailable = !string.IsNullOrEmpty(cfg.TestSyntheticDir) || ValidateWorkerBinary(cfg.WorkerPath, cfg.WorkerSha256, out workerReason);
-                    scannerOnline = driverAvailable;
                 }
 
                 string claimBody = string.Format(
@@ -1704,8 +1753,13 @@ namespace DiwanScannerHelper
                     }
                     if (pages == null || pages.Count == 0)
                     {
-                        ReportProgress(validOrigin, cred.Token, job, "FAILED", 0, job.MaxPages, faultCode ?? "DEVICE_OFFLINE", errorAr ?? "فشل التقاط الصفحات.");
-                        EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"JOB_FAILED\",\"jobId\":{0},\"faultCode\":{1}}}", JsonStr(job.JobId), JsonStr(faultCode ?? "DEVICE_OFFLINE")));
+                        string effectiveFault = faultCode ?? "DEVICE_OFFLINE";
+                        if (effectiveFault == "DEVICE_OFFLINE" || effectiveFault == "MISSING_DRIVER")
+                        {
+                            nextProbeUtc = DateTime.MinValue;
+                        }
+                        ReportProgress(validOrigin, cred.Token, job, "FAILED", 0, job.MaxPages, effectiveFault, errorAr ?? "فشل التقاط الصفحات.");
+                        EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"JOB_FAILED\",\"jobId\":{0},\"faultCode\":{1}}}", JsonStr(job.JobId), JsonStr(effectiveFault)));
                         if (cfg.Once) return 2;
                         Thread.Sleep(baseActiveMs);
                         continue;
