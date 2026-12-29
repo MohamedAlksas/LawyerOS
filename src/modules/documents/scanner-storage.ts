@@ -32,8 +32,14 @@ const READ_RETRY_MAX_ATTEMPTS = 6;
 const READ_RETRY_BACKOFF_MS = [10, 20, 35, 50, 75] as const;
 const RENAME_RETRY_MAX_ATTEMPTS = 5;
 const RENAME_RETRY_BACKOFF_MS = [15, 30, 50, 80] as const;
-const TRANSIENT_FS_ERROR_CODES = new Set(['ESTALE', 'EBUSY', 'EPERM', 'EACCES', 'EAGAIN']);
-const TRANSIENT_RENAME_ERROR_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'ESTALE']);
+const TRANSIENT_FS_ERROR_CODES =
+  process.platform === 'win32'
+    ? new Set(['ESTALE', 'EBUSY', 'EPERM', 'EACCES', 'EAGAIN'])
+    : new Set(['ESTALE', 'EBUSY', 'EAGAIN']);
+const TRANSIENT_RENAME_ERROR_CODES =
+  process.platform === 'win32'
+    ? new Set(['EPERM', 'EACCES', 'EBUSY', 'ESTALE'])
+    : new Set(['EBUSY', 'ESTALE']);
 
 type SafeReadHandleResult =
   | { kind: 'ok'; handle: fs.promises.FileHandle }
@@ -556,7 +562,9 @@ async function writeAtomicFile(
   data: Buffer,
   storageRoot: string
 ): Promise<void> {
-  await ensurePrivateDir(path.dirname(targetPath), storageRoot);
+  const parentDir = path.dirname(targetPath);
+  const parentExistedBefore = fs.existsSync(parentDir);
+  await ensurePrivateDir(parentDir, storageRoot);
   const tempPath = `${targetPath}.tmp-${process.pid}-${crypto.randomUUID()}`;
   let handle: fs.promises.FileHandle | null = null;
   try {
@@ -592,6 +600,9 @@ async function writeAtomicFile(
       await handle.close().catch(() => {});
     }
     await unlinkIfExists(tempPath).catch(() => {});
+    if (!parentExistedBefore) {
+      await fs.promises.rmdir(parentDir).catch(() => {});
+    }
     throw err;
   }
 }
@@ -1119,7 +1130,15 @@ export async function sweepExpiredScannerStaging(
 
   const jobIds = await listScannerJobIds(options);
   for (const jobId of jobIds) {
-    const record = await readScannerJobRecord(jobId, options);
+    let record: StoredScannerJobRecord | null;
+    try {
+      record = await readScannerJobRecord(jobId, options);
+    } catch (err) {
+      if (err instanceof ScannerTransientStorageError) {
+        continue;
+      }
+      throw err;
+    }
     if (!record) {
       continue;
     }
@@ -1136,7 +1155,15 @@ export async function sweepExpiredScannerStaging(
 
   const pairingIds = await listScannerPairingIds(options);
   for (const pairingId of pairingIds) {
-    const record = await readScannerPairingRecord(pairingId, options);
+    let record: StoredScannerPairingRecord | null;
+    try {
+      record = await readScannerPairingRecord(pairingId, options);
+    } catch (err) {
+      if (err instanceof ScannerTransientStorageError) {
+        continue;
+      }
+      throw err;
+    }
     if (!record) {
       continue;
     }
@@ -1150,7 +1177,15 @@ export async function sweepExpiredScannerStaging(
   let deletedChallengeCount = 0;
   const challengeIds = await listRemoteChallengeIds(options);
   for (const challengeId of challengeIds) {
-    const record = await readRemoteChallengeRecord(challengeId, options);
+    let record: StoredRemotePairingChallengeRecord | null;
+    try {
+      record = await readRemoteChallengeRecord(challengeId, options);
+    } catch (err) {
+      if (err instanceof ScannerTransientStorageError) {
+        continue;
+      }
+      throw err;
+    }
     if (!record) {
       continue;
     }
@@ -1181,7 +1216,15 @@ export async function sweepExpiredScannerStaging(
   for (const entry of lockEntries) {
     if (entry.isSymbolicLink() || !entry.isFile() || !entry.name.endsWith('.lock')) continue;
     const lockPath = resolveSafeKeyPath(stagingBase, `locks/${entry.name}`, storageRoot);
-    const lockPayload = await readJsonFileSafe<{ expiresAtMs?: unknown }>(lockPath);
+    let lockPayload: { expiresAtMs?: unknown } | null;
+    try {
+      lockPayload = await readJsonFileSafe<{ expiresAtMs?: unknown }>(lockPath);
+    } catch (err) {
+      if (err instanceof ScannerTransientStorageError) {
+        continue;
+      }
+      throw err;
+    }
     if (
       lockPayload &&
       typeof lockPayload.expiresAtMs === 'number' &&
@@ -1205,7 +1248,15 @@ export async function sweepExpiredScannerStaging(
   for (const entry of rateEntries) {
     if (entry.isSymbolicLink() || !entry.isFile() || !entry.name.endsWith('.json')) continue;
     const ratePath = resolveSafeKeyPath(stagingBase, `remote-rate-limits/${entry.name}`, storageRoot);
-    const ratePayload = await readJsonFileSafe<StoredRemoteRateLimitRecord>(ratePath);
+    let ratePayload: StoredRemoteRateLimitRecord | null;
+    try {
+      ratePayload = await readJsonFileSafe<StoredRemoteRateLimitRecord>(ratePath);
+    } catch (err) {
+      if (err instanceof ScannerTransientStorageError) {
+        continue;
+      }
+      throw err;
+    }
     if (
       ratePayload &&
       typeof ratePayload.windowStartedAtMs === 'number' &&
@@ -1303,9 +1354,15 @@ export async function withScannerFileLock<T>(
   try {
     return await fn();
   } finally {
-    const current = await readJsonFileSafe<StoredFileLockPayload>(lockPath);
-    if (current && current.lockId === lockId) {
-      await unlinkIfExists(lockPath).catch(() => {});
+    try {
+      const current = await readJsonFileSafe<StoredFileLockPayload>(lockPath);
+      if (current && current.lockId === lockId) {
+        await unlinkIfExists(lockPath).catch(() => {});
+      }
+    } catch (err) {
+      if (!(err instanceof ScannerTransientStorageError)) {
+        throw err;
+      }
     }
   }
 }

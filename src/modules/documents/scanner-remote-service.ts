@@ -63,6 +63,7 @@ import {
 import {
   SCANNER_MAX_PAGES_PER_JOB,
   ScannerDisabledError,
+  ScannerTransientStorageError,
   confirmRemotePairingChallengeSchema,
   createRemotePairingChallengeSchema,
   type ConfirmRemotePairingChallengeInput,
@@ -1447,7 +1448,15 @@ export async function reconcileRemoteHelperJobs(options?: {
 
   let interruptedCount = 0;
   for (const jobId of jobIds) {
-    const job = await readScannerJobRecord(jobId, storageOpts);
+    let job: StoredScannerJobRecord | null;
+    try {
+      job = await readScannerJobRecord(jobId, storageOpts);
+    } catch (err) {
+      if (err instanceof ScannerTransientStorageError) {
+        continue;
+      }
+      throw err;
+    }
     if (!job) continue;
     if (job.transport !== 'REMOTE_WINDOWS_HELPER') continue;
     if (options?.onlyDeviceId && job.deviceId !== options.onlyDeviceId) continue;

@@ -100,6 +100,7 @@ import {
   ScannerJobNotFoundError,
   ScannerPageMutationError,
   ScannerPairingRequiredError,
+  ScannerTransientStorageError,
   cancelScanJobSchema,
   captureScanBatchSchema,
   createScanJobSchema,
@@ -2818,7 +2819,15 @@ export async function recoverScannerJobsAfterRestart(
 
   const jobIds = await listScannerJobIds(storageOpts);
   for (const jobId of jobIds) {
-    const job = await readScannerJobRecord(jobId, storageOpts);
+    let job: StoredScannerJobRecord | null;
+    try {
+      job = await readScannerJobRecord(jobId, storageOpts);
+    } catch (err) {
+      if (err instanceof ScannerTransientStorageError) {
+        continue;
+      }
+      throw err;
+    }
     if (!job) continue;
     if (
       job.transport === 'REMOTE_WINDOWS_HELPER' &&

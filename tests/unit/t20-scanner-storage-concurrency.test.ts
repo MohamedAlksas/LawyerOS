@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DocumentNotFoundError } from '@/modules/documents/document-types';
 import {
   DOCUMENT_NO_STORE_HEADERS,
+  remoteHelperErrorResponse,
   scannerHttpErrorResponse,
 } from '@/modules/documents/scanner-http';
 import { getScanJob } from '@/modules/documents/scanner-service';
@@ -14,6 +15,8 @@ import {
   openScannerPagePreview,
   readScannerJobRecord,
   resolveScannerPageFilePath,
+  sweepExpiredScannerStaging,
+  withScannerFileLock,
   writeScannerJobRecord,
   writeScannerPageBytes,
   type StoredScannerJobRecord,
@@ -753,5 +756,65 @@ describe('T20 Unit: R2-01 scanner storage concurrency and transient error resili
     const busyRes = scannerHttpErrorResponse(busyErr);
     expect(busyRes.status).toBe(503);
     expect(busyRes.headers.get('retry-after')).toBe('1');
+  });
+
+  it('skips orphaned empty jobDir in sweepExpiredScannerStaging and cleans subsequent expired jobs', async () => {
+    const orphanId = '00000000-0000-4000-8000-000000000001';
+    const expiredId = '00000000-0000-4000-8000-000000000002';
+    const orphanDir = path.join(storageRoot, 'scanner-staging', 'jobs', orphanId);
+    fs.mkdirSync(orphanDir, { recursive: true });
+    await writeScannerJobRecord(
+      makeJobRecord({
+        jobId: expiredId,
+        expiresAt: new Date(Date.now() - 60_000).toISOString(),
+      }),
+      { storageRoot }
+    );
+
+    const stubDb = {
+      systemMaintenanceGate: {
+        findUnique: async () => null,
+      },
+    } as unknown as PrismaClient;
+
+    const result = await sweepExpiredScannerStaging({ storageRoot, db: stubDb });
+    expect(result.skipped).toBe(false);
+    expect(result.deletedJobCount).toBe(1);
+    expect(fs.existsSync(path.join(storageRoot, 'scanner-staging', 'jobs', expiredId))).toBe(false);
+    expect(fs.existsSync(orphanDir)).toBe(true);
+  });
+
+  it('preserves fn() result in withScannerFileLock finally when lock read hits transient FS errors', async () => {
+    const locksDir = path.join(storageRoot, 'scanner-staging', 'locks');
+    const realLstat = fs.promises.lstat.bind(fs.promises);
+    let insideFn = false;
+
+    vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
+      const target = path.resolve(String(args[0]));
+      if (insideFn && target.startsWith(path.resolve(locksDir)) && target.endsWith('.lock')) {
+        throw makeErrno('ESTALE');
+      }
+      return await realLstat(...args);
+    });
+
+    const outcome = await withScannerFileLock(
+      'transient-lock-finally-test',
+      async () => {
+        insideFn = true;
+        return 'ok-value';
+      },
+      { storageRoot }
+    );
+    expect(outcome).toBe('ok-value');
+  });
+
+  it('returns { ok: false, code: SCANNER_STORAGE_BUSY } 503 envelope from remoteHelperErrorResponse', async () => {
+    const res = remoteHelperErrorResponse(new ScannerTransientStorageError());
+    expect(res.status).toBe(503);
+    expect(res.headers.get('retry-after')).toBe('1');
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body.ok).toBe(false);
+    expect(body.code).toBe('SCANNER_STORAGE_BUSY');
+    expect(body.retryable).toBe(true);
   });
 });

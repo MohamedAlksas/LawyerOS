@@ -346,6 +346,18 @@ export function remoteHelperErrorResponse(error: unknown): NextResponse {
     );
   }
 
+  if (error instanceof ScannerTransientStorageError) {
+    return NextResponse.json(
+      {
+        ok: false,
+        code: error.code,
+        error: error.message,
+        retryable: error.retryable,
+      },
+      { status: 503, headers: { ...DOCUMENT_NO_STORE_HEADERS, 'Retry-After': '1' } }
+    );
+  }
+
   const fallback = scannerHttpErrorResponse(error);
   return fallback;
 }
