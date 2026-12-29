@@ -587,7 +587,18 @@ export function CourtRollWorkspace({
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
   }, [initialCourts, roll]);
 
+  const pendingFilters = Boolean(
+    roll && (
+      courtId !== (roll.filters.courtId ?? '') ||
+      preset !== roll.filters.preset ||
+      (preset === 'CUSTOM' &&
+        (dateFrom !== roll.filters.dateFrom || dateTo !== roll.filters.dateTo))
+    )
+  );
+  const showPendingFilters = pendingFilters && !isBusy && !customDateError &&
+    !authExpired && !accessDenied && !snapshotStale && !loadError;
   const actionsUnavailable =
+    pendingFilters ||
     Boolean(loadError) ||
     authExpired ||
     accessDenied ||
@@ -614,8 +625,15 @@ export function CourtRollWorkspace({
                 : undefined;
 
   return (
-    <div className={styles.workspace} data-testid="court-roll-workspace">
+    <div
+      className={styles.workspace}
+      data-testid="court-roll-workspace"
+      data-print-blocked={actionsUnavailable || isLoading || Boolean(actionError) || undefined}
+    >
       <style>{COURT_ROLL_PAGE_CSS}</style>
+      <p className={styles.printBlockedMessage} data-testid="court-roll-print-blocked">
+        لا يمكن طباعة الرول الحالي. حدّث المعاينة وتحقق من الفترة والمحكمة قبل الطباعة.
+      </p>
 
       <section
         aria-label="إعدادات طباعة رول الجلسات"
@@ -729,6 +747,7 @@ export function CourtRollWorkspace({
                 type="date"
                 dir="ltr"
                 value={dateFrom}
+                disabled={isBusy}
                 aria-invalid={Boolean(
                   customDateError &&
                     (customDateErrorField === 'from' || customDateErrorField === 'both')
@@ -757,6 +776,7 @@ export function CourtRollWorkspace({
                 type="date"
                 dir="ltr"
                 value={dateTo}
+                disabled={isBusy}
                 aria-invalid={Boolean(
                   customDateError &&
                     (customDateErrorField === 'to' || customDateErrorField === 'both')
@@ -794,6 +814,12 @@ export function CourtRollWorkspace({
           </form>
         )}
 
+        {showPendingFilters && (
+          <p id="court-roll-pending" role="status" data-testid="court-roll-pending"
+            className="text-sm font-semibold text-[#714408]">
+            المعاينة لا تطابق الاختيارات الحالية. اضغط «عرض الفترة» قبل الطباعة أو تنزيل الملف.
+          </p>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E8F2ED]">
           <div
             role="status"
@@ -822,7 +848,7 @@ export function CourtRollWorkspace({
               disabled={actionsUnavailable}
               aria-disabled={actionsUnavailable || isBusy}
               aria-busy={isValidatingPrint}
-              aria-describedby={actionsDescribedBy}
+              aria-describedby={showPendingFilters ? 'court-roll-pending' : actionsDescribedBy}
               onClick={() => void handlePrint()}
               className={`inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] disabled:opacity-50 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed text-white text-sm font-bold ${FOCUS_RING}`}
             >
@@ -835,7 +861,7 @@ export function CourtRollWorkspace({
               disabled={actionsUnavailable}
               aria-disabled={actionsUnavailable || isBusy}
               aria-busy={isDownloadingPdf}
-              aria-describedby={actionsDescribedBy}
+              aria-describedby={showPendingFilters ? 'court-roll-pending' : actionsDescribedBy}
               onClick={() => void handleDownloadPdf()}
               className={`inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-4 py-2 rounded-[10px] border border-[#15594B] bg-white hover:bg-[#E9F3ED] disabled:opacity-50 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed text-[#15594B] text-sm font-bold ${FOCUS_RING}`}
             >

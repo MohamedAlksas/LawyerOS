@@ -288,6 +288,70 @@ test.describe('T20 Court Roll Printing E2E', () => {
     await closeDbPool().catch(() => {});
   });
 
+  test('print and PDF use only applied dates and court, including native print media', async ({ page }) => {
+    await page.addInitScript(() => {
+      window.print = () => { document.body.dataset.printRequested = 'yes'; };
+    });
+    await signInWithTotp(page, owner);
+    await page.goto('/agenda/court-roll?preset=TODAY');
+    await expectShellReady(page);
+    const print = page.getByTestId('court-roll-print-button');
+    const pdf = page.getByTestId('court-roll-pdf-button');
+    const from = page.getByTestId('court-roll-date-from');
+    const to = page.getByTestId('court-roll-date-to');
+    const apply = page.getByTestId('court-roll-apply-custom-button');
+    const assertPending = async () => {
+      await expect(page.getByTestId('court-roll-pending')).toBeVisible();
+      await expect(print).toBeDisabled();
+      await expect(pdf).toBeDisabled();
+    };
+    await expect(page.getByTestId(`court-roll-row-${hTodayAId}`)).toBeVisible();
+    await page.getByTestId('court-roll-preset-custom').click();
+    await to.fill(tomorrow);
+    await assertPending();
+    await from.fill(tomorrow);
+    await assertPending();
+    await page.emulateMedia({ media: 'print' });
+    await expect(page.getByTestId('court-roll-sheet')).toBeHidden();
+    await expect(page.getByTestId('court-roll-print-blocked')).toBeVisible();
+    await page.emulateMedia({ media: 'screen' });
+    await apply.click();
+    await expect(page.getByTestId(`court-roll-row-${hTomorrowAId}`)).toBeVisible();
+    await expect(page.getByTestId(`court-roll-row-${hTodayAId}`)).toHaveCount(0);
+    await from.fill(cairoToday);
+    await assertPending();
+    await from.fill(tomorrow);
+    await expect(print).toBeEnabled();
+    await to.fill(cairoToday);
+    await page.getByTestId('court-roll-court-select').selectOption(courtAId);
+    await expect(page.getByTestId('court-roll-date-error')).toBeVisible();
+    await to.fill(tomorrow);
+    await assertPending();
+    await apply.click();
+    await expect(print).toBeEnabled();
+    const expected = { preset: 'CUSTOM', dateFrom: tomorrow, dateTo: tomorrow, courtId: courtAId };
+    const [request] = await Promise.all([
+      page.waitForRequest(r => r.url().endsWith('/api/agenda/court-roll') && r.method() === 'POST'),
+      print.click(),
+    ]);
+    expect(request.postDataJSON()).toMatchObject(expected);
+    await expect(page.locator('body')).toHaveAttribute('data-print-requested', 'yes');
+    const [download, exportRequest] = await Promise.all([
+      page.waitForEvent('download'),
+      page.waitForRequest(r => r.url().endsWith('/api/agenda/court-roll/pdf')),
+      pdf.click(),
+    ]);
+    expect(exportRequest.postDataJSON()).toMatchObject(expected);
+    expect(download.suggestedFilename()).toBe(`court-roll-${tomorrow}-${tomorrow}.pdf`);
+    const result = verifyPdfContent(fs.readFileSync((await download.path())!), {
+      expectedIdentifiers: ['0007', runId],
+    });
+    // The random fixture suffix can itself contain a case number.
+    const caseText = result.normalizedText.replaceAll(runId.toLowerCase(), '');
+    expect(caseText).not.toContain('0088');
+    expect(caseText).not.toContain('0099');
+  });
+
   test('Desktop journey: agenda entry, filter preservation, presets, validation, review notices, stale snapshot, print media, and PDF download', async ({
     page,
   }) => {
@@ -426,6 +490,7 @@ test.describe('T20 Court Roll Printing E2E', () => {
 
     // Custom preset + inverted range validation error
     await page.getByTestId('court-roll-preset-custom').click();
+    await expect(page.getByTestId('court-roll-pending')).toBeVisible();
     await page.getByTestId('court-roll-date-from').fill(nextWeekEnd);
     await page.getByTestId('court-roll-date-to').fill(cairoToday);
     await page.getByTestId('court-roll-apply-custom-button').click();
@@ -473,8 +538,22 @@ test.describe('T20 Court Roll Printing E2E', () => {
       where: { id: hTodayAId },
       data: { version: { increment: 1 }, courtHall: `قاعة ١ ${runId}` },
     });
-    await page.getByTestId('court-roll-print-button').click();
+    const [stalePrintRes] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith('/api/agenda/court-roll') && r.request().method() === 'POST'),
+      page.getByTestId('court-roll-print-button').click(),
+    ]);
+    expect(stalePrintRes.status()).toBe(409);
     await expect(page.getByTestId('court-roll-snapshot-stale')).toBeVisible();
+    await page.emulateMedia({ media: 'print' });
+    try {
+      await expect(page.getByTestId('court-roll-sheet')).toBeHidden();
+      await expect(page.getByTestId('court-roll-print-blocked')).toBeVisible();
+      const blocked = verifyPdfContent(await page.pdf({ format: 'A4', preferCSSPageSize: true }));
+      expect(blocked.normalizedText).not.toContain('0007');
+      expect(blocked.normalizedText).not.toContain(runId.toLowerCase());
+    } finally {
+      await page.emulateMedia({ media: 'screen' });
+    }
     expect(
       await page.evaluate(() => (window as unknown as { __courtRollPrintCount?: number }).__courtRollPrintCount ?? 0)
     ).toBe(0);

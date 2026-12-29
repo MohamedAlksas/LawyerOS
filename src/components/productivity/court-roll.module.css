@@ -45,7 +45,21 @@
   min-width: 0;
 }
 
+.printBlockedMessage {
+  display: none;
+}
+
 @media print {
+  .workspace[data-print-blocked] .previewFrame {
+    display: none !important;
+  }
+
+  .workspace[data-print-blocked] .printBlockedMessage {
+    display: block;
+    color: #000;
+    text-align: center;
+  }
+
   .noPrint {
     display: none !important;
   }

@@ -130,6 +130,18 @@ describe('Security Audit Batch 4: Ops, Crypto, PDF & Redaction Scripts', () => {
     ).toThrow(/ciphertext is empty/);
   });
 
+  it('keeps a compressed final CR byte before the PDF stream delimiter', () => {
+    const stream = deflateSync('BT (roll-DD) Tj ET');
+    expect(stream.at(-1)).toBe(0x0d);
+    const pdf = buildMinimalPdf([
+      { dict: '<< /Type /Catalog /Pages 2 0 R >>' },
+      { dict: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+      { dict: '<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>' },
+      { dict: `<< /Filter /FlateDecode /Length ${stream.length} >>`, stream },
+    ]);
+    expect(extractPdfText(pdf).text).toContain('roll-DD');
+  });
+
   it('F-974d52f3d4: bounds single-stream and cumulative FlateDecode decompression in pdf-verify', () => {
     const singleBomb = deflateSync(Buffer.alloc(MAX_SINGLE_STREAM_INFLATED_BYTES + 1024, 0));
     const singleBombPdf = buildMinimalPdf([
