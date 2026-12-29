@@ -21,14 +21,47 @@ export const {
 } = authClient;
 
 export async function signOutAndReset() {
-  const result = await signOut();
-  if (!result?.error || result.error.status === 401) {
+  const baseUrl =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'http://127.0.0.1:3000';
+  const res = await fetch(`${baseUrl}/api/auth/sign-out`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  const rawPayload: unknown = await res.json().catch(() => null);
+  const payload =
+    rawPayload && typeof rawPayload === 'object'
+      ? (rawPayload as Record<string, unknown>)
+      : null;
+
+  if (res.ok || res.status === 401) {
     clearSearchSessionStore();
     bypassBeforeUnload();
     window.dispatchEvent(new Event('lawoffice:session-ended'));
     // Replace the document so no private Next.js route cache survives sign-out.
     window.location.replace('/login');
-    return { data: result?.data ?? null, error: null };
+    return { data: payload, error: null };
   }
-  return result;
+
+  if (
+    payload?.code === 'SIGN_OUT_REVOCATION_INCOMPLETE' &&
+    payload?.localCookiesCleared === true
+  ) {
+    clearSearchSessionStore();
+    bypassBeforeUnload();
+    window.dispatchEvent(new Event('lawoffice:session-ended'));
+    window.location.replace('/login?signout=incomplete');
+    return { data: null, error: null };
+  }
+
+  return {
+    data: null,
+    error: {
+      status: res.status,
+      message: typeof payload?.error === 'string' ? payload.error : 'Sign out failed',
+    },
+  };
 }

@@ -17,6 +17,7 @@ export type SecurityActionErrorCode =
   | 'INVALID_PASSWORD'
   | 'LOCKED'
   | 'RATE_LIMITED'
+  | 'SESSION_NOT_FRESH'
   | 'UNAUTHENTICATED'
   | 'FORBIDDEN'
   | 'ERROR';
@@ -260,6 +261,15 @@ export async function regenerateBackupCodesAction(
           message:
             err.message ||
             'تم تجاوز الحد الأقصى للمحاولات غير الصحيحة. تم قفل الإجراء مؤقتاً لمدة 15 دقيقة.',
+        };
+      }
+      if (err.code === 'SESSION_NOT_FRESH') {
+        return {
+          success: false,
+          code: 'SESSION_NOT_FRESH',
+          message:
+            err.message ||
+            'يلزم إعادة تأكيد الهوية بكلمة المرور ورمز التحقق الثنائي قبل إعادة توليد رموز الاسترداد.',
         };
       }
       if (err.code === 'INVALID_CREDENTIALS') {

@@ -121,6 +121,10 @@ async function makeUserSessionsStale(ownerId: string): Promise<void> {
   const { pool } = createValidatedTestPool();
   try {
     await pool.query(
+      `DELETE FROM "verification" WHERE "identifier" IN (SELECT 'strong-auth-proof:' || id FROM "session" WHERE "userId" = $1)`,
+      [ownerId]
+    );
+    await pool.query(
       `UPDATE "session" SET "createdAt" = NOW() - interval '15 minutes' WHERE "userId" = $1`,
       [ownerId]
     );

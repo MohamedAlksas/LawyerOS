@@ -16,6 +16,7 @@ import {
   revokeOtherSessions,
   listActiveSessions,
   regenerateRecoveryCodes,
+  recordStrongAuthProof,
   AuthenticationError,
   AuthorizationError,
   ProvisioningError,
@@ -1873,6 +1874,18 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         expiresAt: new Date(Date.now() + 12 * 3600 * 1000),
       },
     });
+    const ownerForR04 = await prisma.user.findUniqueOrThrow({
+      where: { id: provisionedOwner.userId },
+      select: { credentialVersion: true },
+    });
+    await recordStrongAuthProof(prisma, {
+      sessionId: sessionA.id,
+      userId: provisionedOwner.userId,
+      credentialVersion: ownerForR04.credentialVersion,
+      method: 'password_totp',
+      verifiedAt: new Date(),
+      freshUntil: new Date(Date.now() + 10 * 60_000),
+    });
 
     const sessionB = await prisma.session.create({
       data: {
@@ -2457,13 +2470,25 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       where: { identifier: `password-lockout:${provisionedOwner.userId}` },
     });
     const testSessionToken = `sess-r09-${Date.now()}`;
-    await prisma.session.create({
+    const r09Session = await prisma.session.create({
       data: {
         id: `sess-r09-id-${Date.now()}`,
         userId: provisionedOwner.userId,
         token: testSessionToken,
         expiresAt: new Date(Date.now() + 12 * 3600 * 1000),
       },
+    });
+    const ownerForR09 = await prisma.user.findUniqueOrThrow({
+      where: { id: provisionedOwner.userId },
+      select: { credentialVersion: true },
+    });
+    await recordStrongAuthProof(prisma, {
+      sessionId: r09Session.id,
+      userId: provisionedOwner.userId,
+      credentialVersion: ownerForR09.credentialVersion,
+      method: 'password_totp',
+      verifiedAt: new Date(),
+      freshUntil: new Date(Date.now() + 10 * 60_000),
     });
     const actorA = await requireActor({ headers: makeSessionHeaders(testSessionToken) });
 
@@ -2530,13 +2555,25 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     });
 
     const testSessionToken = `sess-r09-race-${Date.now()}`;
-    await prisma.session.create({
+    const r09RaceSession = await prisma.session.create({
       data: {
         id: `sess-r09-race-id-${Date.now()}`,
         userId: provisionedOwner.userId,
         token: testSessionToken,
         expiresAt: new Date(Date.now() + 12 * 3600 * 1000),
       },
+    });
+    const ownerForR09Race = await prisma.user.findUniqueOrThrow({
+      where: { id: provisionedOwner.userId },
+      select: { credentialVersion: true },
+    });
+    await recordStrongAuthProof(prisma, {
+      sessionId: r09RaceSession.id,
+      userId: provisionedOwner.userId,
+      credentialVersion: ownerForR09Race.credentialVersion,
+      method: 'password_totp',
+      verifiedAt: new Date(),
+      freshUntil: new Date(Date.now() + 10 * 60_000),
     });
     const actor = await requireActor({ headers: makeSessionHeaders(testSessionToken) });
 
@@ -2755,7 +2792,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     const currentVersion = ownerUser?.credentialVersion ?? 1;
 
     const testSessionToken = `sess-f06-${Date.now()}`;
-    await prisma.session.create({
+    const f06Session = await prisma.session.create({
       data: {
         id: `sess-f06-id-${Date.now()}`,
         userId: provisionedOwner.userId,
@@ -2763,6 +2800,14 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         expiresAt: new Date(Date.now() + 12 * 3600 * 1000),
         credentialVersion: currentVersion,
       },
+    });
+    await recordStrongAuthProof(prisma, {
+      sessionId: f06Session.id,
+      userId: provisionedOwner.userId,
+      credentialVersion: currentVersion,
+      method: 'password_totp',
+      verifiedAt: new Date(),
+      freshUntil: new Date(Date.now() + 10 * 60_000),
     });
     const sessionCookieHeader = `better-auth.session_token=${signSessionTokenCookie(testSessionToken, getEnv().BETTER_AUTH_SECRET)}`;
 
@@ -3418,7 +3463,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     const ownerUser = await prisma.user.findUnique({ where: { id: provisionedOwner.userId } });
     const currentVersion = ownerUser?.credentialVersion ?? 1;
 
-    await prisma.session.create({
+    const r12RotFailSession = await prisma.session.create({
       data: {
         id: `sess-r12-rotfail-id-${Date.now()}`,
         userId: provisionedOwner.userId,
@@ -3426,6 +3471,14 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         expiresAt: new Date(Date.now() + 12 * 3600 * 1000),
         credentialVersion: currentVersion,
       },
+    });
+    await recordStrongAuthProof(prisma, {
+      sessionId: r12RotFailSession.id,
+      userId: provisionedOwner.userId,
+      credentialVersion: currentVersion,
+      method: 'password_totp',
+      verifiedAt: new Date(),
+      freshUntil: new Date(Date.now() + 10 * 60_000),
     });
 
     const sessionCookieHeader = `better-auth.session_token=${signSessionTokenCookie(testSessionToken, env.BETTER_AUTH_SECRET)}`;

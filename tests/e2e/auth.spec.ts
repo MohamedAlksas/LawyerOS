@@ -235,14 +235,14 @@ test.describe('LawOffice OS — Authentication & Security Journeys (T03)', () =>
     try {
       const pageA = await contextA.newPage();
 
-    // Login Context A
+    // Login Context A with Password + TOTP so the session has fresh strong-auth proof
+    const otpHelper = createOTP(base32.decode(TOTP_SECRET.toUpperCase()), { period: 30, digits: 6 });
     await pageA.goto('/login');
     await pageA.fill('#email', TEST_EMAIL);
     await pageA.fill('#password', TEST_PASSWORD);
     await pageA.click('button[type="submit"]');
     await pageA.waitForURL('**/verify*');
-    await pageA.click('button:has-text("رمز استرداد للطوارئ")');
-    await pageA.fill('#backupCode', BACKUP_CODE);
+    await pageA.fill('#totpCode', await otpHelper.totp());
     await pageA.click('button[type="submit"]');
     await pageA.waitForURL((url) => !url.pathname.includes('/verify'));
 
@@ -284,8 +284,8 @@ test.describe('LawOffice OS — Authentication & Security Journeys (T03)', () =>
     await pageB.waitForURL('**/login*');
     await expect(pageB.locator('h1')).toContainText('تسجيل الدخول');
 
-    // Restore original password for clean teardown
-    await pageA.request.post('/api/auth/change-password', {
+    // Replacement session issued by change-password MUST NOT be fresh (R1-01 / R1-02)
+    const staleRestoreRes = await pageA.request.post('/api/auth/change-password', {
       headers: {
         origin,
         referer: pageA.url(),
@@ -295,6 +295,34 @@ test.describe('LawOffice OS — Authentication & Security Journeys (T03)', () =>
         newPassword: TEST_PASSWORD,
       },
     });
+    expect(staleRestoreRes.status()).toBe(403);
+    expect(((await staleRestoreRes.json()) as { code?: string }).code).toBe('SESSION_NOT_FRESH');
+
+    // Step up with newPassword + TOTP before restoring original password
+    const reauthRes = await pageA.request.post('/api/auth/passkey/reauthenticate', {
+      headers: {
+        origin,
+        referer: pageA.url(),
+      },
+      data: {
+        currentPassword: newPassword,
+        totpCode: await otpHelper.totp(),
+      },
+    });
+    expect(reauthRes.status()).toBe(200);
+
+    // Restore original password for clean teardown
+    const restoreRes = await pageA.request.post('/api/auth/change-password', {
+      headers: {
+        origin,
+        referer: pageA.url(),
+      },
+      data: {
+        currentPassword: newPassword,
+        newPassword: TEST_PASSWORD,
+      },
+    });
+    expect(restoreRes.status()).toBe(200);
 
     } finally {
       await contextA.close();

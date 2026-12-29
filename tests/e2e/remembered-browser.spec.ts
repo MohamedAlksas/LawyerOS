@@ -524,4 +524,142 @@ test.describe('Diwan Android passkey & 7-day remembered browser journeys', () =>
       await cleanupOwnerById(owner.id);
     }
   });
+
+  test('opens unified Arabic step-up modal on recovery code regeneration from non-fresh passkey UV session and completes without a second password prompt @responsive @tablet @mobile', async ({
+    page,
+  }) => {
+    const owner = await seedSyntheticOwner('stepup-regen');
+    const { cdp } = await enableVirtualAuthenticator(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+
+    try {
+      const widths = [320, 390, 768, 1440];
+
+      // 1. Enroll passkey from a fresh Password + TOTP session, then sign out
+      await signInWithPasswordAndTotp(page, owner.email);
+      await page.goto('/settings/security');
+      await page.fill('#passkey-name', 'مفتاح اختبار الخطوة');
+      await page.getByTestId('add-passkey-btn').click();
+      await expect(page.getByTestId('passkeys-list')).toContainText('مفتاح اختبار الخطوة');
+      await page.evaluate(async () => {
+        await fetch('/api/auth/sign-out', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+        });
+      });
+
+      // 2. Sign in via passkey UV (non-fresh session)
+      await page.goto('/login');
+      const passkeyBtn = page.getByTestId('passkey-signin-btn');
+      await expect(passkeyBtn).toBeEnabled({ timeout: 10_000 });
+      await passkeyBtn.click();
+      await page.waitForURL(
+        (url) => !url.pathname.includes('/verify') && !url.pathname.includes('/login')
+      );
+
+      // 3. Click «إعادة توليد رموز الاسترداد» -> opens unified step-up modal
+      await page.goto('/settings/security');
+      await page.getByRole('button', { name: 'إعادة توليد رموز الاسترداد' }).click();
+      const reauthModal = page.getByTestId('passkey-reauth-modal');
+      await expect(reauthModal).toBeVisible();
+      await expect(reauthModal).toContainText('تأكيد الهوية');
+
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 900 });
+        await assertNoHorizontalOverflow(page);
+      }
+      await maybeSaveScreenshot(page, 'stepup-modal-1440');
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await maybeSaveScreenshot(page, 'stepup-modal-390');
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      await assertNoHorizontalOverflow(page);
+      await maybeSaveScreenshot(page, 'stepup-modal-zoom-200-390');
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '';
+      });
+      await page.setViewportSize({ width: 1440, height: 900 });
+
+      // 4. Submit Password + TOTP once -> shows 10 generated recovery codes with NO second password prompt
+      await reauthModal.locator('#reauth-password').fill(TEST_PASSWORD);
+      await reauthModal.locator('#reauth-totp').fill(await generateTotpCode());
+      await reauthModal.getByTestId('passkey-reauth-submit').click();
+
+      const recoveryModal = page.getByTestId('recovery-codes-modal');
+      await expect(recoveryModal).toBeVisible({ timeout: 10_000 });
+      await expect(recoveryModal.locator('#currentPassword')).toHaveCount(0);
+      await expect(recoveryModal).toContainText('تم إلغاء الرموز القديمة وتوليد 10 رموز جديدة');
+    } finally {
+      await cdp.detach().catch(() => {});
+      await cleanupOwnerById(owner.id);
+    }
+  });
+
+  test('redirects to /login?signout=incomplete on 503 sign-out revocation failure, stays responsive at 320px/390px/768px/1440px and 200% zoom, and confirms retry @responsive @tablet @mobile', async ({
+    page,
+  }) => {
+    const owner = await seedSyntheticOwner('signout-incomplete');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+
+    try {
+      const widths = [320, 390, 768, 1440];
+      await signInWithPasswordAndTotp(page, owner.email, { rememberBrowser: true });
+      await page.goto('/settings/security');
+      await expect(page.getByTestId('remembered-browsers-section')).toBeVisible();
+
+      let signOutCalls = 0;
+      await page.route('**/api/auth/sign-out', async (route) => {
+        signOutCalls += 1;
+        if (signOutCalls === 1) {
+          await route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              success: false,
+              code: 'SIGN_OUT_REVOCATION_INCOMPLETE',
+              error: 'تم تسجيل الخروج من هذا الجهاز، لكن تعذر تأكيد إلغاء التذكّر على الخادم.',
+              localCookiesCleared: true,
+              serverRevocationConfirmed: false,
+            }),
+          });
+          return;
+        }
+        await route.continue();
+      });
+
+      await page.getByTestId('main-content').getByRole('button', { name: 'تسجيل الخروج' }).click();
+      await page.getByTestId('confirm-modal-confirm').click();
+
+      await page.waitForURL('**/login?signout=incomplete');
+      const banner = page.getByTestId('signout-incomplete-banner');
+      await expect(banner).toBeVisible();
+
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 900 });
+        await assertNoHorizontalOverflow(page);
+      }
+      await maybeSaveScreenshot(page, 'signout-incomplete-1440');
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await maybeSaveScreenshot(page, 'signout-incomplete-390');
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      await assertNoHorizontalOverflow(page);
+      await maybeSaveScreenshot(page, 'signout-incomplete-zoom-200-390');
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '';
+      });
+      await page.setViewportSize({ width: 1440, height: 900 });
+
+      await page.getByTestId('signout-retry-btn').click();
+      await expect(page.getByTestId('signout-retry-success')).toBeVisible();
+      expect(signOutCalls).toBe(2);
+    } finally {
+      await cleanupOwnerById(owner.id);
+    }
+  });
 });

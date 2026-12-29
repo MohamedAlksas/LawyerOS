@@ -70,8 +70,9 @@ export default async function SecuritySettingsPage() {
         </p>
       </div>
 
+      {/* Key by actor.id only so same-user sessionId rotation during step-up preserves one-time recovery codes modal state; prop updates are synced inside SecurityClient. */}
       <SecurityClient
-        key={`${actor.id}:${actor.sessionId}`}
+        key={actor.id}
         initialSessions={sessions}
         initialPasskeys={passkeys}
         initialRememberedBrowsers={rememberedBrowsers}

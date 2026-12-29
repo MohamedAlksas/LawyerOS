@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import { getAuthenticatorName } from '@better-auth/passkey';
 import { base32 } from '@better-auth/utils/base32';
 import { createOTP } from '@better-auth/utils/otp';
@@ -25,6 +26,91 @@ import { Actor, AuthenticationError } from './types';
 export const PASSKEY_FRESH_AUTH_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 export const PASSKEY_SESSION_LIFETIME_MS = 12 * 60 * 60 * 1000; // 12 hours
 export const PASSKEY_MAX_NAME_LENGTH = 80;
+export const STRONG_AUTH_PROOF_PREFIX = 'strong-auth-proof:';
+
+export type StrongAuthMethod = 'password_totp' | 'password';
+
+export interface StrongAuthProofPayload {
+  userId: string;
+  credentialVersion: number;
+  method: StrongAuthMethod;
+  verifiedAt: string;
+  freshUntil: string;
+}
+
+/**
+ * Records an explicit server-side proof of recent strong authentication for a session.
+ * Uses the existing indexed public.verification table with zero schema migration.
+ */
+export async function recordStrongAuthProof(
+  client: Prisma.TransactionClient | ReturnType<typeof getPrismaClient>,
+  input: {
+    sessionId: string;
+    userId: string;
+    credentialVersion: number;
+    method: StrongAuthMethod;
+    verifiedAt: Date;
+    freshUntil: Date;
+  }
+): Promise<void> {
+  if (!input.sessionId || input.sessionId.startsWith('rb:')) {
+    throw new Error('Cannot record strong-auth proof for invalid or resumed session.');
+  }
+  const verifiedAtMs = input.verifiedAt.getTime();
+  const freshUntilMs = input.freshUntil.getTime();
+  if (
+    !Number.isFinite(verifiedAtMs) ||
+    !Number.isFinite(freshUntilMs) ||
+    freshUntilMs < verifiedAtMs ||
+    freshUntilMs - verifiedAtMs > PASSKEY_FRESH_AUTH_WINDOW_MS
+  ) {
+    throw new Error('Invalid strong-auth proof freshness window.');
+  }
+
+  const identifier = `${STRONG_AUTH_PROOF_PREFIX}${input.sessionId}`;
+  const payload: StrongAuthProofPayload = {
+    userId: input.userId,
+    credentialVersion: input.credentialVersion,
+    method: input.method,
+    verifiedAt: input.verifiedAt.toISOString(),
+    freshUntil: input.freshUntil.toISOString(),
+  };
+
+  await client.verification.deleteMany({ where: { identifier } });
+  await client.verification.create({
+    data: {
+      id: randomUUID(),
+      identifier,
+      value: JSON.stringify(payload),
+      expiresAt: input.freshUntil,
+    },
+  });
+}
+
+/**
+ * Deletes strong-auth proof markers for the given session IDs (ignoring rb:* pseudo-IDs).
+ */
+export async function clearStrongAuthProofs(
+  client: Prisma.TransactionClient | ReturnType<typeof getPrismaClient>,
+  sessionIds: readonly string[]
+): Promise<void> {
+  const identifiers = Array.from(
+    new Set(
+      sessionIds
+        .filter(
+          (sid): sid is string =>
+            typeof sid === 'string' && sid.length > 0 && !sid.startsWith('rb:')
+        )
+        .map((sid) => `${STRONG_AUTH_PROOF_PREFIX}${sid}`)
+    )
+  );
+  if (identifiers.length === 0) {
+    return;
+  }
+  await client.verification.deleteMany({
+    where: { identifier: { in: identifiers } },
+  });
+}
 
 export interface SafePasskeySummary {
   id: string;
@@ -202,8 +288,9 @@ export function verifyPasskeyAssertionServerSide(input: {
 }
 
 /**
- * Returns session creation time and freshness deadline for passkey management step-up checks.
- * Passkey-UV sign-in sessions and silently resumed remembered-browser sessions are never fresh.
+ * Returns session creation time and freshness deadline for sensitive step-up checks.
+ * Fail-closed: freshness requires an explicit, valid server-side strong-auth proof row.
+ * Never infers freshness from session.createdAt.
  */
 export async function getSessionFreshnessInfo(
   sessionId: string,
@@ -218,6 +305,14 @@ export async function getSessionFreshnessInfo(
     where: { id: sessionId, userId },
     select: {
       createdAt: true,
+      credentialVersion: true,
+      user: {
+        select: {
+          role: true,
+          twoFactorEnabled: true,
+          credentialVersion: true,
+        },
+      },
       rememberedBrowserSession: {
         select: { freshUntil: true },
       },
@@ -230,25 +325,96 @@ export async function getSessionFreshnessInfo(
   if (await isPasskeyUvSession(sessionId)) {
     return { isFresh: false, createdAt, freshUntil: null };
   }
-  if (session.rememberedBrowserSession) {
-    const rbFreshUntil = session.rememberedBrowserSession.freshUntil
-      ? new Date(session.rememberedBrowserSession.freshUntil)
-      : null;
-    if (!rbFreshUntil) {
+
+  const row = await prisma.verification.findFirst({
+    where: { identifier: `${STRONG_AUTH_PROOF_PREFIX}${sessionId}` },
+    orderBy: { createdAt: 'desc' },
+    select: { value: true, expiresAt: true },
+  });
+  if (!row) {
+    return { isFresh: false, createdAt, freshUntil: null };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(row.value);
+  } catch {
+    return { isFresh: false, createdAt, freshUntil: null };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { isFresh: false, createdAt, freshUntil: null };
+  }
+
+  const proof = parsed as Partial<StrongAuthProofPayload>;
+  if (
+    proof.userId !== userId ||
+    typeof proof.credentialVersion !== 'number' ||
+    !Number.isInteger(proof.credentialVersion) ||
+    proof.credentialVersion !== session.credentialVersion ||
+    proof.credentialVersion !== session.user.credentialVersion
+  ) {
+    return { isFresh: false, createdAt, freshUntil: null };
+  }
+
+  const requiresMfa = session.user.role === 'OWNER' || session.user.twoFactorEnabled === true;
+  if (requiresMfa) {
+    if (proof.method !== 'password_totp') {
       return { isFresh: false, createdAt, freshUntil: null };
     }
-    return {
-      isFresh: now.getTime() < rbFreshUntil.getTime(),
-      createdAt,
-      freshUntil: rbFreshUntil,
-    };
+  } else if (proof.method !== 'password' && proof.method !== 'password_totp') {
+    return { isFresh: false, createdAt, freshUntil: null };
   }
-  const freshUntil = new Date(createdAt.getTime() + PASSKEY_FRESH_AUTH_WINDOW_MS);
+
+  if (typeof proof.verifiedAt !== 'string' || typeof proof.freshUntil !== 'string') {
+    return { isFresh: false, createdAt, freshUntil: null };
+  }
+  const verifiedAtMs = Date.parse(proof.verifiedAt);
+  const freshUntilMs = Date.parse(proof.freshUntil);
+  const rowExpiresAtMs = new Date(row.expiresAt).getTime();
+  if (
+    !Number.isFinite(verifiedAtMs) ||
+    !Number.isFinite(freshUntilMs) ||
+    !Number.isFinite(rowExpiresAtMs) ||
+    verifiedAtMs > freshUntilMs ||
+    freshUntilMs - verifiedAtMs > PASSKEY_FRESH_AUTH_WINDOW_MS
+  ) {
+    return { isFresh: false, createdAt, freshUntil: null };
+  }
+
+  let effectiveFreshUntilMs = Math.min(freshUntilMs, rowExpiresAtMs);
+  if (session.rememberedBrowserSession) {
+    if (session.rememberedBrowserSession.freshUntil === null) {
+      return { isFresh: false, createdAt, freshUntil: null };
+    }
+    const rbFreshUntilMs = new Date(session.rememberedBrowserSession.freshUntil).getTime();
+    if (!Number.isFinite(rbFreshUntilMs)) {
+      return { isFresh: false, createdAt, freshUntil: null };
+    }
+    effectiveFreshUntilMs = Math.min(effectiveFreshUntilMs, rbFreshUntilMs);
+  }
+
   return {
-    isFresh: now.getTime() - createdAt.getTime() < PASSKEY_FRESH_AUTH_WINDOW_MS,
+    isFresh: now.getTime() < effectiveFreshUntilMs,
     createdAt,
-    freshUntil,
+    freshUntil: new Date(effectiveFreshUntilMs),
   };
+}
+
+/**
+ * Enforces recent strong-auth provenance before sensitive account security operations.
+ */
+export async function assertFreshStrongAuthSession(
+  sessionId: string,
+  userId: string,
+  message = 'يلزم إعادة تأكيد الهوية بكلمة المرور ورمز التحقق الثنائي قبل متابعة هذا الإجراء.'
+): Promise<void> {
+  const info = await getSessionFreshnessInfo(sessionId, userId);
+  if (!info) {
+    throw new AuthenticationError('UNAUTHENTICATED', 'جلسة غير صالحة أو تم إنهاؤها.');
+  }
+  if (!info.isFresh) {
+    throw new AuthenticationError('SESSION_NOT_FRESH', message);
+  }
 }
 
 /**
@@ -258,16 +424,11 @@ export async function assertFreshSessionForPasskeyManagement(
   sessionId: string,
   userId: string
 ): Promise<void> {
-  const info = await getSessionFreshnessInfo(sessionId, userId);
-  if (!info) {
-    throw new AuthenticationError('UNAUTHENTICATED', 'جلسة غير صالحة أو تم إنهاؤها.');
-  }
-  if (!info.isFresh) {
-    throw new AuthenticationError(
-      'SESSION_NOT_FRESH',
-      'يلزم إعادة تأكيد الهوية بكلمة المرور ورمز التحقق الثنائي قبل إدارة مفاتيح المرور.'
-    );
-  }
+  await assertFreshStrongAuthSession(
+    sessionId,
+    userId,
+    'يلزم إعادة تأكيد الهوية بكلمة المرور ورمز التحقق الثنائي قبل إدارة مفاتيح المرور.'
+  );
 }
 
 export interface ReauthenticateInput {
@@ -498,7 +659,17 @@ export async function reauthenticateForFreshSession(
         });
       }
 
+      await recordStrongAuthProof(tx, {
+        sessionId,
+        userId: actor.id,
+        credentialVersion: user.credentialVersion,
+        method: requiresMfa ? 'password_totp' : 'password',
+        verifiedAt: now,
+        freshUntil,
+      });
+
       if (!actor.sessionId.startsWith('rb:')) {
+        await clearStrongAuthProofs(tx, [actor.sessionId]);
         await clearPasskeyUvSessionMarker(tx, actor.sessionId);
         await tx.session.deleteMany({
           where: { id: actor.sessionId, userId: actor.id },

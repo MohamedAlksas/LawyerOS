@@ -85,12 +85,23 @@ function LoginForm() {
   const searchParams = useSearchParams();
   const returnTo = sanitizeReturnTo(searchParams.get('returnTo'));
   const urlErrorCode = searchParams.get('error');
+  const isIncompleteSignOutParam = searchParams.get('signout') === 'incomplete';
   const sessionBannerMessage =
     urlErrorCode === 'session_inactive'
       ? 'تم قفل الجلسة بسبب عدم النشاط. يرجى تسجيل الدخول مجدداً.'
       : urlErrorCode === 'mfa_required'
         ? 'يلزم تسجيل الدخول وإتمام التحقق الثنائي للمتابعة.'
         : null;
+
+  const [signoutRetryState, setSignoutRetryState] = useState<
+    'idle' | 'incomplete' | 'retrying' | 'confirmed' | 'failed'
+  >(() => (isIncompleteSignOutParam ? 'incomplete' : 'idle'));
+  const [prevSignoutParam, setPrevSignoutParam] = useState(isIncompleteSignOutParam);
+  if (prevSignoutParam !== isIncompleteSignOutParam) {
+    setPrevSignoutParam(isIncompleteSignOutParam);
+    setSignoutRetryState(isIncompleteSignOutParam ? 'incomplete' : 'idle');
+  }
+  const retryingSignoutRef = useRef(false);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -401,6 +412,34 @@ function LoginForm() {
     }
   };
 
+  const handleRetrySignOutRevocation = async () => {
+    if (retryingSignoutRef.current || signoutRetryState === 'retrying') return;
+    retryingSignoutRef.current = true;
+    setSignoutRetryState('retrying');
+    try {
+      const res = await fetch('/api/auth/sign-out', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+      const rawPayload: unknown = await res.json().catch(() => null);
+      const payload =
+        rawPayload && typeof rawPayload === 'object'
+          ? (rawPayload as Record<string, unknown>)
+          : null;
+      if (res.ok && payload?.serverRevocationConfirmed === true) {
+        setSignoutRetryState('confirmed');
+      } else {
+        setSignoutRetryState('failed');
+      }
+    } catch {
+      setSignoutRetryState('failed');
+    } finally {
+      retryingSignoutRef.current = false;
+    }
+  };
+
   return (
     <DiwanAuthStage playIntro>
       {({ isIntroActive }) => (
@@ -411,6 +450,54 @@ function LoginForm() {
           >
             تسجيل الدخول
           </h1>
+
+          {!isIntroActive &&
+            (signoutRetryState === 'incomplete' ||
+              signoutRetryState === 'retrying' ||
+              signoutRetryState === 'failed') && (
+              <div
+                role="alert"
+                aria-live="assertive"
+                data-testid="signout-incomplete-banner"
+                data-diwan-stagger-item="true"
+                className="mb-4 p-3.5 bg-[#FDF6E7] border border-[#D4A44C] text-[#66460F] text-sm rounded-[9px] space-y-2.5 leading-relaxed break-words"
+              >
+                <p className="font-semibold">
+                  تم تسجيل الخروج من هذا الجهاز، لكن تعذر تأكيد إلغاء التذكّر على الخادم.
+                </p>
+                {signoutRetryState === 'failed' && (
+                  <p className="text-xs text-[#66460F]">
+                    تعذرت إعادة المحاولة حالياً. يرجى المحاولة مجدداً أو تسجيل الدخول ثم إلغاء المتصفحات المتذكَّرة من «الإعدادات ← الأمان».
+                  </p>
+                )}
+                <button
+                  type="button"
+                  data-testid="signout-retry-btn"
+                  disabled={signoutRetryState === 'retrying'}
+                  aria-busy={signoutRetryState === 'retrying' || undefined}
+                  onClick={() => void handleRetrySignOutRevocation()}
+                  className={`w-full py-2 px-3 bg-white hover:bg-[#F5F9F6] text-[#11574B] border border-[#74877E] text-sm font-semibold rounded-[9px] transition-colors focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 min-h-[44px] ${
+                    signoutRetryState === 'retrying' ? 'opacity-60 cursor-wait' : ''
+                  }`}
+                >
+                  {signoutRetryState === 'retrying'
+                    ? 'جارٍ التأكيد...'
+                    : 'إعادة محاولة تأكيد الإلغاء'}
+                </button>
+              </div>
+            )}
+
+          {!isIntroActive && signoutRetryState === 'confirmed' && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="signout-retry-success"
+              data-diwan-stagger-item="true"
+              className="mb-4 p-3 bg-[#EDF7F3] border border-[#206452]/30 text-[#206452] text-sm font-medium rounded-[9px] leading-relaxed break-words"
+            >
+              تم تأكيد إلغاء التذكّر وإنهاء الجلسات على الخادم بنجاح.
+            </div>
+          )}
 
           {!isIntroActive && (error || sessionBannerMessage) && (
             <div

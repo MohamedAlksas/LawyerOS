@@ -8,8 +8,11 @@ import {
   PASSKEY_FRESH_AUTH_WINDOW_MS,
   PASSKEY_MAX_NAME_LENGTH,
   assertFreshSessionForPasskeyManagement,
+  assertFreshStrongAuthSession,
+  clearStrongAuthProofs,
   listUserPasskeys,
   reauthenticateForFreshSession,
+  recordStrongAuthProof,
   serializePasskeySummary,
   verifyPasskeyAssertionServerSide,
 } from '@/modules/identity/passkeys';
@@ -17,12 +20,22 @@ import {
   REMEMBERED_BROWSER_COOKIE_HTTP,
   REMEMBERED_BROWSER_COOKIE_HTTPS,
   REMEMBERED_BROWSER_MFA_INTENT_PREFIX,
+  SIGN_OUT_RETRY_COOKIE_HTTP,
+  SIGN_OUT_RETRY_COOKIE_HTTPS,
+  SIGN_OUT_RETRY_TTL_SECONDS,
+  type SignOutRememberedBrowserResult,
+  type SignOutRetryPayload,
+  createSignOutRetryCookieValue,
+  deleteSessionMarkers,
   doesCookieMatchGrantHash,
+  extractRememberedBrowserTokenFromHeaders,
   getRememberedBrowserCookieAttributes,
   hasAnyRememberedBrowserCookie,
+  hashRememberedBrowserToken,
   isRememberedBrowserWithinCap,
   issueRememberedBrowser,
   markPasskeyUvSession,
+  parseSignOutRetryCookieFromHeaders,
   revokeAllRememberedBrowsersForUser,
   revokeRememberedBrowserByHeadersOrSession,
 } from '@/modules/identity/remembered-browsers';
@@ -349,6 +362,24 @@ function clearAuthCookie(res: NextResponse, name: string): void {
 function clearRememberedBrowserCookies(res: NextResponse): void {
   clearAuthCookie(res, REMEMBERED_BROWSER_COOKIE_HTTP);
   clearAuthCookie(res, REMEMBERED_BROWSER_COOKIE_HTTPS);
+}
+
+function clearSignOutRetryCookies(res: NextResponse): void {
+  for (const name of [SIGN_OUT_RETRY_COOKIE_HTTP, SIGN_OUT_RETRY_COOKIE_HTTPS]) {
+    appendSetCookie(res, name, '', {
+      path: '/api/auth/sign-out',
+      maxAge: 0,
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: name.startsWith('__Secure-'),
+    });
+  }
+}
+
+function clearAllLocalSignOutCookies(res: NextResponse): void {
+  clearAuthCookie(res, 'better-auth.session_token');
+  clearAuthCookie(res, '__Secure-better-auth.session_token');
+  clearRememberedBrowserCookies(res);
 }
 
 function appendSetCookies(target: NextResponse, source: Response): void {
@@ -1171,6 +1202,9 @@ export async function POST(request: NextRequest) {
         if (err.code === 'RATE_LIMITED') {
           return noStoreJson({ error: err.message }, { status: 429 });
         }
+        if (err.code === 'SESSION_NOT_FRESH') {
+          return noStoreJson({ error: err.message, code: 'SESSION_NOT_FRESH' }, { status: 403 });
+        }
         if (err.code === 'MFA_REQUIRED') {
           const mfaRes = noStoreJson({ error: err.message }, { status: 403 });
           clearAuthCookie(mfaRes, 'better-auth.session_token');
@@ -1660,6 +1694,7 @@ export async function POST(request: NextRequest) {
     });
   }
   let passwordChangeUserId: string | null = null;
+  let passwordChangeSessionId: string | null = null;
 
   if (normalizedPath === '/api/auth/change-password') {
     const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
@@ -1671,16 +1706,50 @@ export async function POST(request: NextRequest) {
       return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
     }
 
+    let actorIdForFreshnessAudit: string | null = null;
     try {
-      const sessionData = await auth.api.getSession({
-        headers: boundedRequest.headers,
-        query: {
-          disableRefresh: true,
-          disableCookieCache: true,
-        },
-      });
-      passwordChangeUserId = sessionData?.session?.userId ?? null;
-    } catch {
+      const actor = await requireActor({ headers: boundedRequest.headers });
+      actorIdForFreshnessAudit = actor.id;
+      await assertFreshStrongAuthSession(
+        actor.sessionId,
+        actor.id,
+        'يلزم إعادة تأكيد الهوية بكلمة المرور ورمز التحقق الثنائي قبل تغيير كلمة المرور.'
+      );
+      passwordChangeUserId = actor.id;
+      passwordChangeSessionId = actor.sessionId;
+    } catch (err) {
+      if (err instanceof AuthenticationError) {
+        if (err.code === 'SESSION_NOT_FRESH') {
+          if (actorIdForFreshnessAudit) {
+            await auditIdentityOutcome(actorIdForFreshnessAudit, 'REJECT_PASSWORD_CHANGE', {
+              changedFields: { reason: 'SESSION_NOT_FRESH' },
+            });
+          }
+          return noStoreJson({ error: err.message, code: 'SESSION_NOT_FRESH' }, { status: 403 });
+        }
+        if (err.code === 'MFA_REQUIRED') {
+          const mfaRes = noStoreJson({ error: err.message, code: 'MFA_REQUIRED' }, { status: 403 });
+          clearAuthCookie(mfaRes, 'better-auth.session_token');
+          clearAuthCookie(mfaRes, '__Secure-better-auth.session_token');
+          return mfaRes;
+        }
+        if (
+          err.code === 'UNAUTHENTICATED' ||
+          err.code === 'SESSION_EXPIRED' ||
+          err.code === 'SESSION_INACTIVE'
+        ) {
+          const authRes = noStoreJson({ error: err.message, code: err.code }, { status: 401 });
+          if (err.code === 'SESSION_EXPIRED' || err.code === 'SESSION_INACTIVE') {
+            clearAuthCookie(authRes, 'better-auth.session_token');
+            clearAuthCookie(authRes, '__Secure-better-auth.session_token');
+          }
+          return authRes;
+        }
+        return noStoreJson({ error: err.message, code: err.code }, { status: 403 });
+      }
+      if (err instanceof AuthorizationError) {
+        return noStoreJson({ error: err.message, code: 'FORBIDDEN' }, { status: 403 });
+      }
       return noStoreJson(
         { error: 'فشل في قراءة حالة أمان الحساب. يرجى إعادة المحاولة.' },
         { status: 500 }
@@ -1696,10 +1765,28 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  // Capture userId & sessionId before sign-out so grant revocation and auditing execute cleanly
+  // Capture userId, sessionId, RB token hash, and any revocation-only retry cookie before sign-out
   let signOutUserId: string | null = null;
   let signOutSessionId: string | null = null;
+  let signOutHasSessionCookie = false;
+  let signOutRbTokenHash: string | null = null;
+  let signOutRetryPayload: SignOutRetryPayload | null = null;
+  let signOutSessionLookupFailed = false;
+  let signOutProviderFailed = false;
   if (normalizedPath === '/api/auth/sign-out') {
+    const rawCookieHeader = boundedRequest.headers.get('cookie') ?? '';
+    const rawCookieEntries = rawCookieHeader
+      ? rawCookieHeader.split(';').map((c) => c.trim())
+      : [];
+    signOutHasSessionCookie =
+      findNonEmptyCookieEntries(rawCookieEntries, 'better-auth.session_token').length > 0 ||
+      findNonEmptyCookieEntries(rawCookieEntries, '__Secure-better-auth.session_token').length > 0;
+    const rbExtraction = extractRememberedBrowserTokenFromHeaders(boundedRequest.headers);
+    signOutRbTokenHash =
+      rbExtraction.status === 'present'
+        ? hashRememberedBrowserToken(rbExtraction.rawToken)
+        : null;
+    signOutRetryPayload = parseSignOutRetryCookieFromHeaders(boundedRequest.headers);
     try {
       const sessionData = await auth.api.getSession({
         headers: boundedRequest.headers,
@@ -1710,8 +1797,11 @@ export async function POST(request: NextRequest) {
       });
       signOutUserId = sessionData?.session?.userId ?? null;
       signOutSessionId = sessionData?.session?.id ?? null;
-    } catch {
-      // Non-blocking: sign-out must still execute via Better Auth
+    } catch (err) {
+      signOutSessionLookupFailed = true;
+      console.error(
+        `[Identity Audit] Failed to inspect session before sign-out: ${redactErrorMessage(err)}`
+      );
     }
   }
 
@@ -1818,7 +1908,20 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const authResponse = await auth.handler(reqToExecute);
+    let authResponse: Response;
+    if (normalizedPath === '/api/auth/sign-out') {
+      try {
+        authResponse = await auth.handler(reqToExecute);
+      } catch (err) {
+        signOutProviderFailed = true;
+        console.error(
+          `[Identity Audit] Sign-out provider handler failed: ${redactErrorMessage(err)}`
+        );
+        authResponse = new Response(null, { status: 503 });
+      }
+    } else {
+      authResponse = await auth.handler(reqToExecute);
+    }
 
     // Successful rotations are audited atomically by DB trigger trg_audit_password_rotation ('CHANGE_PASSWORD').
     if (normalizedPath === '/api/auth/change-password' && passwordChangeUserId) {
@@ -1861,6 +1964,9 @@ export async function POST(request: NextRequest) {
         }
       } else {
         await resetAccountAuthFailure(passwordChangeUserId).catch(() => {});
+        if (passwordChangeSessionId) {
+          await clearStrongAuthProofs(getPrismaClient(), [passwordChangeSessionId]).catch(() => {});
+        }
         await revokeAllRememberedBrowsersForUser(passwordChangeUserId, {
           actorId: passwordChangeUserId,
           action: 'REVOKE_ALL_REMEMBERED_BROWSERS',
@@ -1968,18 +2074,113 @@ export async function POST(request: NextRequest) {
   }
 
   if (normalizedPath === '/api/auth/sign-out') {
-    await revokeRememberedBrowserByHeadersOrSession({
-      headers: boundedRequest.headers,
-      sessionId: signOutSessionId,
-      userId: signOutUserId,
-    }).catch(() => {});
-    if (response.ok && signOutUserId) {
-      await auditIdentityOutcome(signOutUserId, 'SIGN_OUT');
+    if (!response.ok && response.status >= 500) {
+      signOutProviderFailed = true;
     }
-    const payload = (await response.clone().json().catch(() => null)) ?? { success: true };
-    const res = noStoreJson(payload, { status: response.status });
+
+    let rbResult: SignOutRememberedBrowserResult | null = null;
+    let rbRevocationFailed = false;
+    try {
+      rbResult = await revokeRememberedBrowserByHeadersOrSession({
+        headers: boundedRequest.headers,
+        sessionId: signOutSessionId,
+        userId: signOutUserId,
+        retryPayload: signOutRetryPayload,
+      });
+    } catch (err) {
+      rbRevocationFailed = true;
+      console.error(
+        `[Identity Audit] Failed to revoke remembered browser on sign-out: ${redactErrorMessage(err)}`
+      );
+    }
+
+    const sessionIdsForMarkerCleanup = Array.from(
+      new Set(
+        [signOutSessionId, signOutRetryPayload?.sessionId].filter(
+          (sid): sid is string => Boolean(sid) && !sid!.startsWith('rb:')
+        )
+      )
+    );
+    if (!rbRevocationFailed && sessionIdsForMarkerCleanup.length > 0) {
+      try {
+        await deleteSessionMarkers(getPrismaClient(), sessionIdsForMarkerCleanup);
+      } catch (err) {
+        rbRevocationFailed = true;
+        console.error(
+          `[Identity Audit] Failed to clear session markers on sign-out: ${redactErrorMessage(err)}`
+        );
+      }
+    }
+
+    const auditUid = signOutUserId ?? rbResult?.userId ?? signOutRetryPayload?.userId ?? null;
+    const incomplete =
+      signOutProviderFailed ||
+      rbRevocationFailed ||
+      (signOutSessionLookupFailed && signOutHasSessionCookie);
+
+    if (incomplete) {
+      if (auditUid) {
+        await auditIdentityOutcome(auditUid, 'SIGN_OUT_INCOMPLETE', {
+          changedFields: {
+            providerFailed: signOutProviderFailed,
+            rbRevocationFailed,
+            sessionLookupFailed: signOutSessionLookupFailed,
+          },
+        });
+      }
+      const res = noStoreJson(
+        {
+          success: false,
+          code: 'SIGN_OUT_REVOCATION_INCOMPLETE',
+          error: 'تم تسجيل الخروج من هذا الجهاز، لكن تعذر تأكيد إلغاء التذكّر على الخادم.',
+          localCookiesCleared: true,
+          serverRevocationConfirmed: false,
+        },
+        { status: 503 }
+      );
+      appendSetCookies(res, response);
+      clearAllLocalSignOutCookies(res);
+      const retryTokenHash = signOutRbTokenHash ?? signOutRetryPayload?.tokenHash ?? null;
+      const retrySessionId = signOutSessionId ?? signOutRetryPayload?.sessionId ?? null;
+      if (retryTokenHash || retrySessionId) {
+        const retryCookieName = isHttpsAuthUrl()
+          ? SIGN_OUT_RETRY_COOKIE_HTTPS
+          : SIGN_OUT_RETRY_COOKIE_HTTP;
+        const retryCookieValue = createSignOutRetryCookieValue({
+          tokenHash: retryTokenHash,
+          sessionId: retrySessionId,
+          userId: auditUid,
+        });
+        appendSetCookie(res, retryCookieName, retryCookieValue, {
+          path: '/api/auth/sign-out',
+          httpOnly: true,
+          sameSite: 'lax',
+          secure: isHttpsAuthUrl(),
+          maxAge: SIGN_OUT_RETRY_TTL_SECONDS,
+        });
+      }
+      return privateAuthResponse(res);
+    }
+
+    if (auditUid) {
+      await auditIdentityOutcome(auditUid, 'SIGN_OUT', {
+        changedFields: {
+          rememberedBrowserRevocation: rbResult?.status ?? 'absent',
+        },
+      });
+    }
+    const res = noStoreJson(
+      {
+        success: true,
+        serverRevocationConfirmed: true,
+        localCookiesCleared: true,
+        rememberedBrowserRevocation: rbResult?.status ?? 'absent',
+      },
+      { status: 200 }
+    );
     appendSetCookies(res, response);
-    clearRememberedBrowserCookies(res);
+    clearAllLocalSignOutCookies(res);
+    clearSignOutRetryCookies(res);
     return privateAuthResponse(res);
   }
 
@@ -2182,6 +2383,8 @@ export async function POST(request: NextRequest) {
           signInUserCredentialVersion
         );
         if (isPasskeySignIn) {
+          // Defense-in-depth: passkey UV sessions are never fresh regardless of remember-browser choice.
+          await markPasskeyUvSession(session.id, session.expiresAt);
           let issuedGrant: Awaited<ReturnType<typeof issueRememberedBrowser>> | null = null;
           if (rememberBrowserRequested) {
             issuedGrant = await issueRememberedBrowser({
@@ -2192,8 +2395,6 @@ export async function POST(request: NextRequest) {
               ipAddress: clientIp,
               userAgent: boundedRequest.headers.get('user-agent'),
             });
-          } else {
-            await markPasskeyUvSession(session.id, session.expiresAt);
           }
           await auditIdentityOutcome(session.userId, 'SIGN_IN_PASSKEY_UV', {
             changedFields: {
@@ -2223,6 +2424,17 @@ export async function POST(request: NextRequest) {
             );
           }
           return privateAuthResponse(res);
+        }
+        if (postUser.role !== 'OWNER' && postUser.twoFactorEnabled !== true) {
+          const verifiedAt = new Date(session.createdAt);
+          await recordStrongAuthProof(prisma, {
+            sessionId: session.id,
+            userId: session.userId,
+            credentialVersion: signInUserCredentialVersion,
+            method: 'password',
+            verifiedAt,
+            freshUntil: new Date(verifiedAt.getTime() + PASSKEY_FRESH_AUTH_WINDOW_MS),
+          });
         }
         await auditIdentityOutcome(session.userId, 'SIGN_IN_DIRECT', { failClosed: true });
       } catch {
@@ -2311,6 +2523,18 @@ export async function POST(request: NextRequest) {
           return errRes;
         }
 
+        if (mfaMethod === 'totp') {
+          const verifiedAt = new Date(newSession.createdAt);
+          await recordStrongAuthProof(prisma, {
+            sessionId: newSession.id,
+            userId: targetUserId,
+            credentialVersion: expectedCredVer,
+            method: 'password_totp',
+            verifiedAt,
+            freshUntil: new Date(verifiedAt.getTime() + PASSKEY_FRESH_AUTH_WINDOW_MS),
+          });
+        }
+
         // Clean up user-scoped companion verification records and read remembered-browser intent
         let mfaRememberBrowserIntent = false;
         if (mfaRawToken && targetUserId) {
@@ -2336,6 +2560,7 @@ export async function POST(request: NextRequest) {
         await auditSignInMfa(targetUserId, true, mfaMethod, true);
 
         if (mfaMethod === 'backup_code') {
+          // Recovery-code sessions MUST NEVER receive a strong-auth proof (never fresh).
           // Emergency recovery invalidates all prior remembered-browser trust and never issues a new grant.
           await revokeAllRememberedBrowsersForUser(targetUserId, {
             keepSessionId: newSession.id,

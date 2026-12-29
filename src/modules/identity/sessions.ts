@@ -3,6 +3,7 @@ import { Actor, AuthorizationError, SessionInfo } from './types';
 import { authorize } from './authorize';
 import { recordAuditEvent } from '@/lib/audit';
 import {
+  deleteSessionMarkers,
   isRememberedBrowserWithinCap,
   revokeAllRememberedBrowsersForUser,
 } from './remembered-browsers';
@@ -135,6 +136,7 @@ export async function revokeSession(sessionId: string, actor: Actor): Promise<vo
       const { count } = await tx.session.deleteMany({
         where: { id: { in: idsToDelete }, userId: target.userId },
       });
+      await deleteSessionMarkers(tx, idsToDelete);
       if (count > 0 || grantCount > 0) {
         await recordAuditEvent(tx, {
           userId: actor.id,
@@ -153,6 +155,7 @@ export async function revokeSession(sessionId: string, actor: Actor): Promise<vo
     }
 
     const { count } = await tx.session.deleteMany({ where: { id: sessionId, userId: target.userId } });
+    await deleteSessionMarkers(tx, [sessionId]);
     if (count > 0) {
       await recordAuditEvent(tx, {
         userId: actor.id,
@@ -191,12 +194,24 @@ export async function revokeOtherSessions(actor: Actor): Promise<number> {
       reason: 'REVOKE_OTHER_SESSIONS',
     });
 
+    const otherSessions = await tx.session.findMany({
+      where: {
+        userId: actor.id,
+        ...(actor.sessionId.startsWith('rb:') ? {} : { id: { not: actor.sessionId } }),
+      },
+      select: { id: true },
+    });
+    const otherSessionIds = otherSessions.map((s) => s.id);
+
     const { count } = await tx.session.deleteMany({
       where: {
         userId: actor.id,
         ...(actor.sessionId.startsWith('rb:') ? {} : { id: { not: actor.sessionId } }),
       },
     });
+    if (otherSessionIds.length > 0) {
+      await deleteSessionMarkers(tx, otherSessionIds);
+    }
     if (count > 0 || revokedGrantsCount > 0) {
       await recordAuditEvent(tx, {
         userId: actor.id,

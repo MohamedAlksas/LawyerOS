@@ -16,6 +16,32 @@ export const REMEMBERED_BROWSER_COOKIE_NAMES: ReadonlySet<string> = new Set([
 ]);
 export const PASSKEY_UV_SESSION_MARKER_PREFIX = 'passkey-uv-session:';
 export const REMEMBERED_BROWSER_MFA_INTENT_PREFIX = '2fa-remember-browser-';
+const STRONG_AUTH_PROOF_PREFIX = 'strong-auth-proof:';
+
+export const SIGN_OUT_RETRY_COOKIE_HTTP = 'lawoffice.signout_retry';
+export const SIGN_OUT_RETRY_COOKIE_HTTPS = '__Secure-lawoffice.signout_retry';
+export const SIGN_OUT_RETRY_TTL_SECONDS = 15 * 60;
+
+export interface SignOutRetryPayload {
+  tokenHash: string | null;
+  sessionId: string | null;
+  userId: string | null;
+  exp: number;
+}
+
+export type RememberedBrowserRevocationStatus =
+  | 'revoked'
+  | 'already_revoked'
+  | 'expired'
+  | 'absent';
+
+export interface SignOutRememberedBrowserResult {
+  status: RememberedBrowserRevocationStatus;
+  revoked: boolean;
+  grantId: string | null;
+  userId: string | null;
+  revokedSessionsCount: number;
+}
 
 export type RememberedBrowserAuthMethod = 'passkey_uv' | 'password_totp';
 
@@ -97,6 +123,219 @@ export function getRememberedBrowserCookieName():
 
 export function hashRememberedBrowserToken(rawToken: string): string {
   return createHmac('sha256', getEnv().BETTER_AUTH_SECRET).update(rawToken).digest('hex');
+}
+
+function getSignOutRetryCookieName():
+  | typeof SIGN_OUT_RETRY_COOKIE_HTTPS
+  | typeof SIGN_OUT_RETRY_COOKIE_HTTP {
+  return isHttpsAuthUrl() ? SIGN_OUT_RETRY_COOKIE_HTTPS : SIGN_OUT_RETRY_COOKIE_HTTP;
+}
+
+/**
+ * Creates an HMAC-signed, revocation-only retry cookie value for incomplete sign-outs.
+ * Stores ONLY the RB token hash (never the raw token), optional session/user IDs, and expiry.
+ * MUST NEVER be accepted for authentication by requireActor or any auth endpoint.
+ */
+export function createSignOutRetryCookieValue(input: {
+  tokenHash?: string | null;
+  sessionId?: string | null;
+  userId?: string | null;
+  now?: Date;
+}): string {
+  const nowMs = (input.now ?? new Date()).getTime();
+  const payload: SignOutRetryPayload = {
+    tokenHash:
+      typeof input.tokenHash === 'string' && /^[0-9a-f]{64}$/i.test(input.tokenHash)
+        ? input.tokenHash.toLowerCase()
+        : null,
+    sessionId:
+      typeof input.sessionId === 'string' &&
+      input.sessionId.length > 0 &&
+      input.sessionId.length <= 256 &&
+      !input.sessionId.startsWith('rb:')
+        ? input.sessionId
+        : null,
+    userId:
+      typeof input.userId === 'string' &&
+      input.userId.length > 0 &&
+      input.userId.length <= 256
+        ? input.userId
+        : null,
+    exp: nowMs + SIGN_OUT_RETRY_TTL_SECONDS * 1000,
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signature = createHmac('sha256', getEnv().BETTER_AUTH_SECRET)
+    .update(encodedPayload)
+    .digest('base64url');
+  return `${encodedPayload}.${signature}`;
+}
+
+/**
+ * Verifies and parses the revocation-only sign-out retry cookie from request headers.
+ * Enforces strict active-scheme binding (HTTPS accepts only __Secure-, HTTP accepts only
+ * unprefixed). Returns null on missing, malformed, tampered, duplicate, cross-scheme, or expired values.
+ */
+export function parseSignOutRetryCookieFromHeaders(
+  headers?: Headers | null,
+  now: Date = new Date()
+): SignOutRetryPayload | null {
+  const cookieHeader = headers?.get('cookie');
+  if (!cookieHeader) {
+    return null;
+  }
+
+  const standardEntries: string[] = [];
+  const secureEntries: string[] = [];
+
+  for (const part of cookieHeader.split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx === -1) continue;
+    const name = trimmed.slice(0, eqIdx).trim();
+    if (name !== SIGN_OUT_RETRY_COOKIE_HTTP && name !== SIGN_OUT_RETRY_COOKIE_HTTPS) {
+      continue;
+    }
+    const val = unquoteCookieValue(trimmed.slice(eqIdx + 1).trim()).trim();
+    if (!val) continue;
+    if (name === SIGN_OUT_RETRY_COOKIE_HTTPS) {
+      secureEntries.push(val);
+    } else {
+      standardEntries.push(val);
+    }
+  }
+
+  if (
+    standardEntries.length > 1 ||
+    secureEntries.length > 1 ||
+    (standardEntries.length > 0 && secureEntries.length > 0)
+  ) {
+    return null;
+  }
+
+  const activeName = getSignOutRetryCookieName();
+  const activeEntries =
+    activeName === SIGN_OUT_RETRY_COOKIE_HTTPS ? secureEntries : standardEntries;
+  const inactiveEntries =
+    activeName === SIGN_OUT_RETRY_COOKIE_HTTPS ? standardEntries : secureEntries;
+
+  if (inactiveEntries.length > 0 || activeEntries.length !== 1) {
+    return null;
+  }
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(activeEntries[0]!);
+  } catch {
+    return null;
+  }
+
+  const parts = decoded.split('.');
+  if (parts.length !== 2) {
+    return null;
+  }
+  const [encodedPayload, signature] = parts;
+  if (
+    !encodedPayload ||
+    !signature ||
+    !/^[A-Za-z0-9_-]+$/.test(encodedPayload) ||
+    !/^[A-Za-z0-9_-]{43}$/.test(signature)
+  ) {
+    return null;
+  }
+
+  const expectedSig = createHmac('sha256', getEnv().BETTER_AUTH_SECRET)
+    .update(encodedPayload)
+    .digest('base64url');
+  const sigBuf = Buffer.from(signature, 'utf8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expectedBuf.length || !timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const allowedKeys = new Set(['tokenHash', 'sessionId', 'userId', 'exp']);
+  for (const key of Object.keys(obj)) {
+    if (!allowedKeys.has(key)) {
+      return null;
+    }
+  }
+
+  const tokenHash = obj.tokenHash;
+  const sessionId = obj.sessionId;
+  const userId = obj.userId;
+  const exp = obj.exp;
+
+  if (
+    tokenHash !== null &&
+    (typeof tokenHash !== 'string' || !/^[0-9a-f]{64}$/i.test(tokenHash))
+  ) {
+    return null;
+  }
+  if (
+    sessionId !== null &&
+    (typeof sessionId !== 'string' ||
+      sessionId.length === 0 ||
+      sessionId.length > 256 ||
+      sessionId.startsWith('rb:'))
+  ) {
+    return null;
+  }
+  if (
+    userId !== null &&
+    (typeof userId !== 'string' || userId.length === 0 || userId.length > 256)
+  ) {
+    return null;
+  }
+  if (
+    typeof exp !== 'number' ||
+    !Number.isFinite(exp) ||
+    !Number.isSafeInteger(exp) ||
+    exp <= now.getTime()
+  ) {
+    return null;
+  }
+
+  return {
+    tokenHash: tokenHash ? tokenHash.toLowerCase() : null,
+    sessionId,
+    userId,
+    exp,
+  };
+}
+
+/**
+ * Deletes both strong-auth proof and passkey-UV session markers for the given session IDs.
+ * Ignores empty and synthetic `rb:*` identifiers. Does not swallow persistence errors.
+ */
+export async function deleteSessionMarkers(
+  client: Prisma.TransactionClient,
+  sessionIds: readonly string[]
+): Promise<void> {
+  const validIds = Array.from(
+    new Set(sessionIds.filter((sid) => Boolean(sid) && !sid.startsWith('rb:')))
+  );
+  if (validIds.length === 0) {
+    return;
+  }
+  const identifiers = validIds.flatMap((sid) => [
+    `${STRONG_AUTH_PROOF_PREFIX}${sid}`,
+    `${PASSKEY_UV_SESSION_MARKER_PREFIX}${sid}`,
+  ]);
+  await client.verification.deleteMany({
+    where: { identifier: { in: identifiers } },
+  });
 }
 
 function unquoteCookieValue(val: string): string {
@@ -717,6 +956,7 @@ export async function revokeRememberedBrowser(
       await tx.session.deleteMany({
         where: { id: { in: sessionIds }, userId: target.userId },
       });
+      await deleteSessionMarkers(tx, sessionIds);
     }
 
     if (count > 0 || sessionIds.length > 0) {
@@ -796,6 +1036,7 @@ export async function revokeAllRememberedBrowsersForUser(
       await client.session.deleteMany({
         where: { id: { in: sessionsToDelete }, userId },
       });
+      await deleteSessionMarkers(client, sessionsToDelete);
     }
 
     const { count } = await client.rememberedBrowser.updateMany({
@@ -850,81 +1091,233 @@ export async function revokeAllRememberedBrowsers(
 }
 
 /**
- * Revokes the remembered-browser grant associated with the current cookie or session ID.
- * Used during sign-out so expired sessions carrying a remembered cookie also revoke their grant.
+ * Revokes the remembered-browser grant associated with the current cookie, retry payload,
+ * or session ID, deletes all linked sessions and their markers, and returns structured status.
+ * Unexpected DB/persistence errors propagate so callers can fail closed with HTTP 503.
  */
 export async function revokeRememberedBrowserByHeadersOrSession(params: {
   headers?: Headers | null;
   sessionId?: string | null;
   userId?: string | null;
+  retryPayload?: SignOutRetryPayload | null;
   now?: Date;
-}): Promise<{ revoked: boolean; grantId: string | null; userId: string | null }> {
+}): Promise<SignOutRememberedBrowserResult> {
   const prisma = getPrismaClient();
   const now = params.now ?? new Date();
+  const candidateSessionIds = Array.from(
+    new Set(
+      [params.sessionId, params.retryPayload?.sessionId].filter(
+        (sid): sid is string => Boolean(sid) && !sid!.startsWith('rb:')
+      )
+    )
+  );
+  const fallbackUserId = params.userId ?? params.retryPayload?.userId ?? null;
   let grantId: string | null = null;
-  let ownerUserId: string | null = params.userId ?? null;
 
   const extraction = extractRememberedBrowserTokenFromHeaders(params.headers);
   if (extraction.status === 'present') {
     const tokenHash = hashRememberedBrowserToken(extraction.rawToken);
     const grant = await prisma.rememberedBrowser.findUnique({
       where: { tokenHash },
-      select: { id: true, userId: true },
+      select: { id: true },
     });
     if (grant) {
       grantId = grant.id;
-      ownerUserId = grant.userId;
     }
   }
 
-  if (!grantId && params.sessionId && !params.sessionId.startsWith('rb:')) {
-    const link = await prisma.rememberedBrowserSession.findUnique({
-      where: { sessionId: params.sessionId },
-      select: { rememberedBrowserId: true, rememberedBrowser: { select: { userId: true } } },
+  if (!grantId && params.retryPayload?.tokenHash) {
+    const grant = await prisma.rememberedBrowser.findUnique({
+      where: { tokenHash: params.retryPayload.tokenHash },
+      select: { id: true },
     });
-    if (link) {
-      grantId = link.rememberedBrowserId;
-      ownerUserId = link.rememberedBrowser.userId;
+    if (grant) {
+      grantId = grant.id;
     }
   }
 
-  if (!grantId || !ownerUserId) {
-    return { revoked: false, grantId: null, userId: null };
+  if (!grantId) {
+    for (const sid of candidateSessionIds) {
+      const link = await prisma.rememberedBrowserSession.findUnique({
+        where: { sessionId: sid },
+        select: { rememberedBrowserId: true },
+      });
+      if (link) {
+        grantId = link.rememberedBrowserId;
+        break;
+      }
+    }
+  }
+
+  if (!grantId) {
+    let revokedSessionsCount = 0;
+    if (candidateSessionIds.length > 0) {
+      revokedSessionsCount = await prisma.$transaction(async (tx) => {
+        const { count } = await tx.session.deleteMany({
+          where: {
+            id: { in: candidateSessionIds },
+            ...(fallbackUserId ? { userId: fallbackUserId } : {}),
+          },
+        });
+        await deleteSessionMarkers(tx, candidateSessionIds);
+        return count;
+      });
+    }
+    return {
+      status: 'absent',
+      revoked: false,
+      grantId: null,
+      userId: fallbackUserId,
+      revokedSessionsCount,
+    };
   }
 
   return prisma.$transaction(async (tx) => {
+    const grant = await tx.rememberedBrowser.findUnique({
+      where: { id: grantId! },
+      select: { id: true, userId: true, createdAt: true, expiresAt: true, revokedAt: true },
+    });
+
+    if (!grant) {
+      let revokedSessionsCount = 0;
+      if (candidateSessionIds.length > 0) {
+        const { count } = await tx.session.deleteMany({
+          where: {
+            id: { in: candidateSessionIds },
+            ...(fallbackUserId ? { userId: fallbackUserId } : {}),
+          },
+        });
+        await deleteSessionMarkers(tx, candidateSessionIds);
+        revokedSessionsCount = count;
+      }
+      return {
+        status: 'absent' as const,
+        revoked: false,
+        grantId: null,
+        userId: fallbackUserId,
+        revokedSessionsCount,
+      };
+    }
+
     const links = await tx.rememberedBrowserSession.findMany({
-      where: { rememberedBrowserId: grantId! },
+      where: { rememberedBrowserId: grant.id },
       select: { sessionId: true },
     });
-    const sessionIds = links.map((l) => l.sessionId);
+    const linkedSessionIds = links
+      .map((l) => l.sessionId)
+      .filter((sid) => !sid.startsWith('rb:'));
 
-    const { count } = await tx.rememberedBrowser.updateMany({
-      where: { id: grantId!, userId: ownerUserId!, revokedAt: null },
+    const sessionIdSet = new Set<string>(linkedSessionIds);
+    const maybeAppendExtraSession = async (
+      sid: string | null | undefined,
+      declaredUserId: string | null | undefined
+    ) => {
+      if (!sid || sid.startsWith('rb:') || sessionIdSet.has(sid)) {
+        return;
+      }
+      if (!declaredUserId || declaredUserId === grant.userId) {
+        sessionIdSet.add(sid);
+        return;
+      }
+      const owned = await tx.session.findFirst({
+        where: { id: sid, userId: grant.userId },
+        select: { id: true },
+      });
+      if (owned) {
+        sessionIdSet.add(sid);
+      }
+    };
+
+    await maybeAppendExtraSession(params.sessionId, params.userId);
+    await maybeAppendExtraSession(params.retryPayload?.sessionId, params.retryPayload?.userId);
+
+    const allSessionIds = Array.from(sessionIdSet);
+
+    const isAlreadyRevoked = grant.revokedAt !== null;
+    const isExpired = !isAlreadyRevoked && !isRememberedBrowserWithinCap(grant, now.getTime());
+
+    if (isAlreadyRevoked) {
+      let revokedSessionsCount = 0;
+      if (allSessionIds.length > 0) {
+        const { count } = await tx.session.deleteMany({
+          where: { id: { in: allSessionIds }, userId: grant.userId },
+        });
+        revokedSessionsCount = count;
+        await deleteSessionMarkers(tx, allSessionIds);
+      }
+      return {
+        status: 'already_revoked' as const,
+        revoked: false,
+        grantId: grant.id,
+        userId: grant.userId,
+        revokedSessionsCount,
+      };
+    }
+
+    if (isExpired) {
+      await tx.rememberedBrowser.updateMany({
+        where: { id: grant.id, userId: grant.userId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      let revokedSessionsCount = 0;
+      if (allSessionIds.length > 0) {
+        const { count } = await tx.session.deleteMany({
+          where: { id: { in: allSessionIds }, userId: grant.userId },
+        });
+        revokedSessionsCount = count;
+        await deleteSessionMarkers(tx, allSessionIds);
+      }
+      return {
+        status: 'expired' as const,
+        revoked: false,
+        grantId: grant.id,
+        userId: grant.userId,
+        revokedSessionsCount,
+      };
+    }
+
+    const { count: updatedCount } = await tx.rememberedBrowser.updateMany({
+      where: { id: grant.id, userId: grant.userId, revokedAt: null },
       data: { revokedAt: now },
     });
 
-    if (sessionIds.length > 0) {
-      await tx.session.deleteMany({
-        where: { id: { in: sessionIds }, userId: ownerUserId! },
+    let revokedSessionsCount = 0;
+    if (allSessionIds.length > 0) {
+      const { count } = await tx.session.deleteMany({
+        where: { id: { in: allSessionIds }, userId: grant.userId },
       });
+      revokedSessionsCount = count;
+      await deleteSessionMarkers(tx, allSessionIds);
     }
 
-    if (count > 0) {
+    if (updatedCount > 0) {
       await recordAuditEvent(tx, {
-        userId: ownerUserId!,
+        userId: grant.userId,
         action: 'REVOKE_REMEMBERED_BROWSER',
         entityType: 'User',
-        entityId: ownerUserId!,
+        entityId: grant.userId,
         changedFields: {
-          rememberedBrowserId: grantId,
-          revokedSessionsCount: sessionIds.length,
+          rememberedBrowserId: grant.id,
+          revokedSessionsCount,
         },
         reason: 'SIGN_OUT',
       });
+      return {
+        status: 'revoked' as const,
+        revoked: true,
+        grantId: grant.id,
+        userId: grant.userId,
+        revokedSessionsCount,
+      };
     }
 
-    return { revoked: count > 0, grantId, userId: ownerUserId };
+    return {
+      status: 'already_revoked' as const,
+      revoked: false,
+      grantId: grant.id,
+      userId: grant.userId,
+      revokedSessionsCount,
+    };
   });
 }
 

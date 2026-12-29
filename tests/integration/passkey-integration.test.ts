@@ -613,7 +613,9 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
     });
     const opt4 = (await optRes4.json()) as { challenge: string };
     const regCookie4 = mergeCookies(ownerCookie, optRes4);
-    await db.pool.query(`UPDATE "verification" SET "expiresAt" = NOW() - interval '1 minute'`);
+    await db.pool.query(
+      `UPDATE "verification" SET "expiresAt" = NOW() - interval '1 minute' WHERE "identifier" NOT LIKE 'strong-auth-proof:%'`
+    );
     const expRes = await postAuth(
       '/api/auth/passkey/verify-registration',
       { response: authnr.buildRegistrationResponse({ challenge: opt4.challenge }) },
@@ -780,7 +782,9 @@ describe('Passkey (WebAuthn) integration & mandatory MFA preservation', () => {
     // Expired challenge rejected
     const o4 = await getAuthEndpoint('/api/auth/passkey/generate-authenticate-options');
     const d4 = (await o4.json()) as { challenge: string };
-    await db.pool.query(`UPDATE "verification" SET "expiresAt" = NOW() - interval '1 minute'`);
+    await db.pool.query(
+      `UPDATE "verification" SET "expiresAt" = NOW() - interval '1 minute' WHERE "identifier" NOT LIKE 'strong-auth-proof:%'`
+    );
     const r4 = await postAuth(
       '/api/auth/passkey/verify-authentication',
       { response: authnr.buildAuthenticationResponse({ challenge: d4.challenge }) },

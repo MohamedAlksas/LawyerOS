@@ -136,6 +136,7 @@ export default function SecurityClient({
   const [pendingStepUpAction, setPendingStepUpAction] = useState<
     | { kind: 'register'; name: string }
     | { kind: 'delete'; item: PasskeyItem }
+    | { kind: 'regenerateBackupCodes' }
     | null
   >(null);
   const [showReauthModal, setShowReauthModal] = useState(false);
@@ -175,11 +176,17 @@ export default function SecurityClient({
   }, []);
 
   const openStepUpModal = useCallback(
-    (pending: { kind: 'register'; name: string } | { kind: 'delete'; item: PasskeyItem }) => {
+    (
+      pending:
+        | { kind: 'register'; name: string }
+        | { kind: 'delete'; item: PasskeyItem }
+        | { kind: 'regenerateBackupCodes' },
+      initialError: string | null = null
+    ) => {
       setPendingStepUpAction(pending);
       setReauthPassword('');
       setReauthTotp('');
-      setReauthError(null);
+      setReauthError(initialError);
       setShowReauthModal(true);
     },
     []
@@ -412,11 +419,58 @@ export default function SecurityClient({
         setSessionFreshUntil(payload.freshUntil);
       }
       const nextAction = pendingStepUpAction;
+      const verifiedPassword = reauthPassword;
       closeReauthModal();
       if (nextAction?.kind === 'register') {
         await executeRegisterPasskey(nextAction.name);
       } else if (nextAction?.kind === 'delete') {
         await executeDeletePasskey(nextAction.item);
+      } else if (nextAction?.kind === 'regenerateBackupCodes') {
+        if (regeneratingRef.current) return;
+        regeneratingRef.current = true;
+        setIsRegeneratingCodes(true);
+        const currentGen = ++generationRef.current;
+        try {
+          const regenRes = await regenerateBackupCodesAction(verifiedPassword);
+          if (currentGen !== generationRef.current) {
+            return;
+          }
+          if (regenRes.success) {
+            setNewCodes(regenRes.backupCodes);
+            setPasswordForCodes('');
+            setRegenError(null);
+            setShowRegenModal(true);
+            router.refresh();
+          } else {
+            if (regenRes.code === 'UNAUTHENTICATED') {
+              window.dispatchEvent(new Event('lawoffice:recheck-session'));
+            }
+            if (regenRes.code === 'SESSION_NOT_FRESH') {
+              openStepUpModal(
+                { kind: 'regenerateBackupCodes' },
+                'انتهت مهلة تأكيد الهوية. يرجى المحاولة مرة أخرى.'
+              );
+            } else {
+              setNewCodes(null);
+              setPasswordForCodes('');
+              setRegenError(regenRes.message || 'فشل إعادة توليد الرموز.');
+              setShowRegenModal(true);
+            }
+          }
+        } catch {
+          if (currentGen !== generationRef.current) {
+            return;
+          }
+          setNewCodes(null);
+          setPasswordForCodes('');
+          setRegenError('حدث خطأ في الاتصال بالخادم. يرجى المحاولة مجدداً.');
+          setShowRegenModal(true);
+        } finally {
+          if (currentGen === generationRef.current) {
+            regeneratingRef.current = false;
+            setIsRegeneratingCodes(false);
+          }
+        }
       }
     } catch {
       setReauthError('تعذر الاتصال بالخادم لتأكيد الهوية.');
@@ -663,6 +717,14 @@ export default function SecurityClient({
         return;
       }
       if (!res.success) {
+        if (res.code === 'SESSION_NOT_FRESH') {
+          closeRegenModal();
+          openStepUpModal(
+            { kind: 'regenerateBackupCodes' },
+            'انتهت مهلة تأكيد الهوية. يرجى المحاولة مرة أخرى.'
+          );
+          return;
+        }
         if (res.code === 'UNAUTHENTICATED') {
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
         }
@@ -766,6 +828,10 @@ export default function SecurityClient({
                 setNewCodes(null);
                 setRegenError(null);
                 setPasswordForCodes('');
+                if (!isSessionFreshNow()) {
+                  openStepUpModal({ kind: 'regenerateBackupCodes' });
+                  return;
+                }
                 setShowRegenModal(true);
               }}
               className="px-4 py-2 text-sm font-medium text-[#15594B] bg-white border border-[#15594B] hover:bg-slate-50 rounded transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
@@ -1396,7 +1462,7 @@ export default function SecurityClient({
       >
         <div className="flex items-center justify-between pb-2 border-b border-[#E1E5DF]">
           <AccessibleDialogTitle id="passkey-reauth-title" className="text-lg font-bold text-[#182E2A]">
-            تأكيد الهوية للمتابعة
+            تأكيد الهوية
           </AccessibleDialogTitle>
           <button
             type="button"
@@ -1411,8 +1477,8 @@ export default function SecurityClient({
 
         <AccessibleDialogDescription id="passkey-reauth-desc" className="text-sm text-[#586B65]">
           {requiresTotpForStepUp
-            ? 'لأسباب أمنية، يلزم إعادة إدخال كلمة المرور ورمز التحقق الثنائي (TOTP) قبل إضافة أو حذف مفتاح مرور.'
-            : 'لأسباب أمنية، يلزم إعادة إدخال كلمة المرور الحالية قبل إضافة أو حذف مفتاح مرور.'}
+            ? 'للحفاظ على أمان حسابك، يرجى إدخال كلمة المرور ورمز التحقق قبل المتابعة.'
+            : 'للحفاظ على أمان حسابك، يرجى إدخال كلمة المرور الحالية قبل المتابعة.'}
         </AccessibleDialogDescription>
 
         {reauthError && (
@@ -1446,7 +1512,7 @@ export default function SecurityClient({
           {requiresTotpForStepUp && (
             <div>
               <label htmlFor="reauth-totp" className="block text-sm font-medium text-[#182E2A] mb-1">
-                رمز التحقق الثنائي (<bdi dir="ltr">TOTP</bdi>)
+                رمز التحقق (<bdi dir="ltr">TOTP</bdi>)
               </label>
               <input
                 id="reauth-totp"
@@ -1487,7 +1553,7 @@ export default function SecurityClient({
                 data-testid="passkey-reauth-submit"
                 className="px-4 py-2 text-sm text-white bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 font-medium rounded min-h-[44px]"
               >
-                {isReauthenticating ? 'جارٍ التحقق...' : 'تأكيد والمتابعة'}
+                {isReauthenticating ? 'جارٍ التحقق...' : 'تأكيد الهوية'}
               </button>
             </div>
           </div>
