@@ -4,11 +4,13 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { detectDocumentMimeFromBytes } from '@/modules/documents/content-validator';
 import { DocumentValidationError, MAX_DOCUMENT_BYTES } from '@/modules/documents/document-types';
+import { encodeCcittGroup4WithinLimit } from './ccitt-g4';
 import type { ScannerRotation } from './types';
 
 const A4_WIDTH_PT = 595.28;
 const A4_HEIGHT_PT = 841.89;
-const MAX_JPEG_DIMENSION = 16_384;
+const MAX_IMAGE_DIMENSION = 16_384;
+const MAX_DECODED_PIXELS_BYTES = 64 * 1024 * 1024;
 const MAX_PNG_INFLATED_BYTES = 64 * 1024 * 1024;
 const VALID_ROTATIONS = new Set<number>([0, 90, 180, 270]);
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -42,13 +44,19 @@ export interface InspectedPdfStructure {
   rotations: number[];
   imageStreamSha256s: string[];
   pageMarkers: Array<number | null>;
+  colorSpaces: string[];
+  filters: string[];
+  bitsPerComponents: number[];
+  imageStreamBytes: number[];
 }
 
 interface DecodedPdfImage {
   widthPx: number;
   heightPx: number;
   colorSpace: '/DeviceRGB' | '/DeviceGray';
-  filter: '/FlateDecode' | '/DCTDecode';
+  bitsPerComponent: 1 | 8;
+  filter: '/FlateDecode' | '/DCTDecode' | '/CCITTFaxDecode';
+  decodeParms?: string;
   streamData: Buffer;
 }
 
@@ -98,11 +106,18 @@ function parseJpegForPdf(buffer: Buffer): DecodedPdfImage {
       if (
         widthPx <= 0 ||
         heightPx <= 0 ||
-        widthPx > MAX_JPEG_DIMENSION ||
-        heightPx > MAX_JPEG_DIMENSION
+        widthPx > MAX_IMAGE_DIMENSION ||
+        heightPx > MAX_IMAGE_DIMENSION
       ) {
         throw new DocumentValidationError(
           'أبعاد صورة JPEG غير صالحة أو تتجاوز الحد الأقصى المسموح به (16384 بكسل).'
+        );
+      }
+      if (widthPx * heightPx * 4 > MAX_DECODED_PIXELS_BYTES) {
+        throw new DocumentValidationError(
+          'المساحة النقطية المفكوكة لصورة JPEG تتجاوز الحد الأمني المسموح به (64 ميجابايت).',
+          { file: 'حجم الصورة المفكوك كبير جداً' },
+          'PAYLOAD_TOO_LARGE'
         );
       }
       if (precision !== 8) {
@@ -117,6 +132,7 @@ function parseJpegForPdf(buffer: Buffer): DecodedPdfImage {
         widthPx,
         heightPx,
         colorSpace: components === 1 ? '/DeviceGray' : '/DeviceRGB',
+        bitsPerComponent: 8,
         filter: '/DCTDecode',
         streamData: buffer,
       };
@@ -186,11 +202,115 @@ function decodePngForPdf(buffer: Buffer): DecodedPdfImage {
   if (widthPx <= 0 || heightPx <= 0 || idatChunks.length === 0) {
     throw new DocumentValidationError('بيانات صورة PNG ناقصة أو غير صالحة.');
   }
+  if (widthPx > MAX_IMAGE_DIMENSION || heightPx > MAX_IMAGE_DIMENSION) {
+    throw new DocumentValidationError(
+      'أبعاد صورة PNG تتجاوز الحد الأقصى المسموح به (16384 بكسل).'
+    );
+  }
+  if (widthPx * heightPx * 4 > MAX_DECODED_PIXELS_BYTES) {
+    throw new DocumentValidationError(
+      'المساحة النقطية المفكوكة لصورة PNG تتجاوز الحد الأمني المسموح به (64 ميجابايت).',
+      { file: 'حجم الصورة المفكوك كبير جداً' },
+      'PAYLOAD_TOO_LARGE'
+    );
+  }
   if (interlace !== 0) {
     throw new DocumentValidationError('صور PNG المتداخلة (interlaced) غير مدعومة حالياً.');
   }
+
+  // 1-bpp monochrome PNG (ColorType=0, BitDepth=1): encode with CCITT Group 4 or Flate (whichever is smaller)
+  if (colorType === 0 && bitDepth === 1) {
+    const rowBytes = Math.ceil(widthPx / 8);
+    const expectedInflated = heightPx * (1 + rowBytes);
+    if (expectedInflated > MAX_PNG_INFLATED_BYTES) {
+      throw new DocumentValidationError(
+        'أبعاد صورة PNG المفكوكة تتجاوز الحد الأمني المسموح به.',
+        { file: 'حجم الصورة المفكوك كبير جداً' },
+        'PAYLOAD_TOO_LARGE'
+      );
+    }
+
+    let inflated: Buffer;
+    try {
+      inflated = zlib.inflateSync(Buffer.concat(idatChunks), {
+        maxOutputLength: expectedInflated,
+      });
+    } catch {
+      throw new DocumentValidationError('فشل فك ضغط بيانات صورة PNG.');
+    }
+    if (inflated.byteLength !== expectedInflated) {
+      throw new DocumentValidationError('طول بيانات صورة PNG بعد فك الضغط غير مطابق للأبعاد.');
+    }
+
+    const packed1bpp = Buffer.alloc(heightPx * rowBytes);
+    let prevRow = Buffer.alloc(rowBytes);
+    let curRow = Buffer.alloc(rowBytes);
+    const tailBits = widthPx & 7;
+    const tailMask = tailBits === 0 ? 0xff : (0xff << (8 - tailBits)) & 0xff;
+
+    for (let y = 0; y < heightPx; y++) {
+      const rowStart = y * (1 + rowBytes);
+      const filterType = inflated[rowStart]!;
+      if (filterType > 4) {
+        throw new DocumentValidationError('مرشح مسح PNG غير صالح.');
+      }
+
+      for (let i = 0; i < rowBytes; i++) {
+        const raw = inflated[rowStart + 1 + i]!;
+        const left = i >= 1 ? curRow[i - 1]! : 0;
+        const up = prevRow[i]!;
+        const upLeft = i >= 1 ? prevRow[i - 1]! : 0;
+
+        let recon: number;
+        if (filterType === 0) {
+          recon = raw;
+        } else if (filterType === 1) {
+          recon = (raw + left) & 0xff;
+        } else if (filterType === 2) {
+          recon = (raw + up) & 0xff;
+        } else if (filterType === 3) {
+          recon = (raw + Math.floor((left + up) / 2)) & 0xff;
+        } else {
+          recon = (raw + paethPredictor(left, up, upLeft)) & 0xff;
+        }
+        curRow[i] = recon;
+      }
+
+      if (tailMask !== 0xff) {
+        curRow[rowBytes - 1] = curRow[rowBytes - 1]! & tailMask;
+      }
+      curRow.copy(packed1bpp, y * rowBytes);
+
+      const swap = prevRow;
+      prevRow = curRow;
+      curRow = swap;
+    }
+
+    const flate = zlib.deflateSync(packed1bpp, { level: 9 });
+    const ccitt = encodeCcittGroup4WithinLimit(packed1bpp, widthPx, heightPx, flate.byteLength);
+    if (ccitt && ccitt.byteLength <= flate.byteLength) {
+      return {
+        widthPx,
+        heightPx,
+        colorSpace: '/DeviceGray',
+        bitsPerComponent: 1,
+        filter: '/CCITTFaxDecode',
+        decodeParms: `<< /K -1 /Columns ${widthPx} /Rows ${heightPx} /BlackIs1 false >>`,
+        streamData: ccitt,
+      };
+    }
+    return {
+      widthPx,
+      heightPx,
+      colorSpace: '/DeviceGray',
+      bitsPerComponent: 1,
+      filter: '/FlateDecode',
+      streamData: flate,
+    };
+  }
+
   if (bitDepth !== 8) {
-    throw new DocumentValidationError('عمق ألوان صورة PNG غير مدعوم (المطلوب 8 بت).');
+    throw new DocumentValidationError('عمق ألوان صورة PNG غير مدعوم (المطلوب 8 بت أو 1 بت أحادي اللون).');
   }
 
   let bytesPerPixel: number;
@@ -212,7 +332,10 @@ function decodePngForPdf(buffer: Buffer): DecodedPdfImage {
       throw new DocumentValidationError('نمط ألوان صورة PNG غير مدعوم.');
   }
 
-  if (colorType === 3 && (!palette || palette.byteLength < 3 || palette.byteLength % 3 !== 0)) {
+  if (
+    colorType === 3 &&
+    (!palette || palette.byteLength < 3 || palette.byteLength > 768 || palette.byteLength % 3 !== 0)
+  ) {
     throw new DocumentValidationError('لوحة ألوان صورة PNG (PLTE) غير صالحة.');
   }
 
@@ -238,9 +361,10 @@ function decodePngForPdf(buffer: Buffer): DecodedPdfImage {
     throw new DocumentValidationError('طول بيانات صورة PNG بعد فك الضغط غير مطابق للأبعاد.');
   }
 
-  const isGray = colorType === 0 || colorType === 4;
-  const outChannels = isGray ? 1 : 3;
+  const isInitialGray = colorType === 0 || colorType === 4;
+  let outChannels: 1 | 3 = isInitialGray ? 1 : 3;
   const outPixels = Buffer.alloc(widthPx * heightPx * outChannels);
+  let allIndexedGray = colorType === 3;
 
   let prevRow = Buffer.alloc(rowBytes);
   let curRow = Buffer.alloc(rowBytes);
@@ -287,10 +411,16 @@ function decodePngForPdf(buffer: Buffer): DecodedPdfImage {
         const g = palette[idx * 3 + 1]!;
         const b = palette[idx * 3 + 2]!;
         const alpha = trns && idx < trns.byteLength ? trns[idx]! : 255;
+        const compR = alpha === 255 ? r : compositeOnWhite(r, alpha);
+        const compG = alpha === 255 ? g : compositeOnWhite(g, alpha);
+        const compB = alpha === 255 ? b : compositeOnWhite(b, alpha);
+        if (compR !== compG || compG !== compB) {
+          allIndexedGray = false;
+        }
         const dst = outRowStart + x * 3;
-        outPixels[dst] = alpha === 255 ? r : compositeOnWhite(r, alpha);
-        outPixels[dst + 1] = alpha === 255 ? g : compositeOnWhite(g, alpha);
-        outPixels[dst + 2] = alpha === 255 ? b : compositeOnWhite(b, alpha);
+        outPixels[dst] = compR;
+        outPixels[dst + 1] = compG;
+        outPixels[dst + 2] = compB;
       }
     } else if (colorType === 4) {
       for (let x = 0; x < widthPx; x++) {
@@ -316,12 +446,57 @@ function decodePngForPdf(buffer: Buffer): DecodedPdfImage {
     curRow = swap;
   }
 
+  let finalPixels = outPixels;
+  if (allIndexedGray) {
+    const pixelCount = widthPx * heightPx;
+    for (let p = 0; p < pixelCount; p++) {
+      outPixels[p] = outPixels[p * 3]!;
+    }
+    finalPixels = outPixels.subarray(0, pixelCount);
+    outChannels = 1;
+  }
+
+  const rawFlate = zlib.deflateSync(finalPixels, { level: 9 });
+  const rowStrideBytes = widthPx * outChannels;
+  let upFlate: Buffer;
+  {
+    const upFiltered = Buffer.allocUnsafe(heightPx * (1 + rowStrideBytes));
+    for (let y = 0; y < heightPx; y++) {
+      const dstRowStart = y * (1 + rowStrideBytes);
+      const srcRowStart = y * rowStrideBytes;
+      upFiltered[dstRowStart] = 2; // PNG Up predictor
+      if (y === 0) {
+        finalPixels.copy(upFiltered, dstRowStart + 1, srcRowStart, srcRowStart + rowStrideBytes);
+      } else {
+        const prevRowStart = srcRowStart - rowStrideBytes;
+        for (let i = 0; i < rowStrideBytes; i++) {
+          upFiltered[dstRowStart + 1 + i] =
+            (finalPixels[srcRowStart + i]! - finalPixels[prevRowStart + i]!) & 0xff;
+        }
+      }
+    }
+    upFlate = zlib.deflateSync(upFiltered, { level: 9 });
+  }
+
+  if (upFlate.byteLength < rawFlate.byteLength) {
+    return {
+      widthPx,
+      heightPx,
+      colorSpace: outChannels === 1 ? '/DeviceGray' : '/DeviceRGB',
+      bitsPerComponent: 8,
+      filter: '/FlateDecode',
+      decodeParms: `<< /Predictor 12 /Colors ${outChannels} /BitsPerComponent 8 /Columns ${widthPx} >>`,
+      streamData: upFlate,
+    };
+  }
+
   return {
     widthPx,
     heightPx,
-    colorSpace: isGray ? '/DeviceGray' : '/DeviceRGB',
+    colorSpace: outChannels === 1 ? '/DeviceGray' : '/DeviceRGB',
+    bitsPerComponent: 8,
     filter: '/FlateDecode',
-    streamData: zlib.deflateSync(outPixels),
+    streamData: rawFlate,
   };
 }
 
@@ -332,6 +507,16 @@ function sanitizePdfTitle(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 120);
+}
+
+/**
+ * Returns a conservative upper bound (in bytes) for PDF 1.4 structural overhead
+ * (header, per-page XObject/content/page dictionaries, xref table, trailer, optional Info).
+ */
+export function estimatePdfAssemblyOverheadBytes(pageCount: number, title?: string): number {
+  const safePages = Math.max(0, Math.trunc(pageCount));
+  const hasTitle = Boolean(title && sanitizePdfTitle(title).length > 0);
+  return 1024 + safePages * 768 + (hasTitle ? 160 : 0);
 }
 
 function formatXrefEntry(offset: number): string {
@@ -490,8 +675,11 @@ export async function assembleScannedPagesToPdfFile(
 
       // Image XObject
       offsets[imageObjId] = bytesWritten;
+      const decodeParmsFragment = decoded.decodeParms
+        ? ` /DecodeParms ${decoded.decodeParms}`
+        : '';
       const imgHeader = Buffer.from(
-        `${imageObjId} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${decoded.widthPx} /Height ${decoded.heightPx} /ColorSpace ${decoded.colorSpace} /BitsPerComponent 8 /Filter ${decoded.filter} /Length ${decoded.streamData.byteLength} >>\nstream\n`,
+        `${imageObjId} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${decoded.widthPx} /Height ${decoded.heightPx} /ColorSpace ${decoded.colorSpace} /BitsPerComponent ${decoded.bitsPerComponent} /Filter ${decoded.filter}${decodeParmsFragment} /Length ${decoded.streamData.byteLength} >>\nstream\n`,
         'ascii'
       );
       await writeChunk(imgHeader);
@@ -707,6 +895,10 @@ export function inspectAssembledPdfStructure(buf: Buffer): InspectedPdfStructure
   const rotations: number[] = [];
   const imageStreamSha256s: string[] = [];
   const pageMarkers: Array<number | null> = [];
+  const colorSpaces: string[] = [];
+  const filters: string[] = [];
+  const bitsPerComponents: number[] = [];
+  const imageStreamBytes: number[] = [];
 
   for (const pageId of pageIds) {
     const pageOffset = offsets.get(pageId);
@@ -745,6 +937,13 @@ export function inspectAssembledPdfStructure(buf: Buffer): InspectedPdfStructure
           imageStreamSha256s.push(
             crypto.createHash('sha256').update(imageObj.streamBytes).digest('hex')
           );
+          imageStreamBytes.push(imageObj.streamBytes.byteLength);
+          const csMatch = /\/ColorSpace\s+(\/[A-Za-z0-9]+)/.exec(imageObj.header);
+          const filterMatch = /\/Filter\s+(\/[A-Za-z0-9]+)/.exec(imageObj.header);
+          const bpcMatch = /\/BitsPerComponent\s+(\d+)/.exec(imageObj.header);
+          colorSpaces.push(csMatch ? csMatch[1]! : '');
+          filters.push(filterMatch ? filterMatch[1]! : '');
+          bitsPerComponents.push(bpcMatch ? Number.parseInt(bpcMatch[1]!, 10) : 0);
         }
       }
     }
@@ -755,5 +954,9 @@ export function inspectAssembledPdfStructure(buf: Buffer): InspectedPdfStructure
     rotations,
     imageStreamSha256s,
     pageMarkers,
+    colorSpaces,
+    filters,
+    bitsPerComponents,
+    imageStreamBytes,
   };
 }

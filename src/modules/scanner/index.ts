@@ -101,12 +101,18 @@ export {
 
 export {
   assembleScannedPagesToPdfFile,
+  estimatePdfAssemblyOverheadBytes,
   inspectAssembledPdfStructure,
   type AssembleScannedPagesOptions,
   type AssembledPdfResult,
   type InspectedPdfStructure,
   type PdfPageInput,
 } from './pdf-assembler';
+
+export {
+  decodeCcittGroup4,
+  encodeCcittGroup4,
+} from './ccitt-g4';
 
 export {
   DEFAULT_EPHEMERAL_GRANT_TTL_MS,

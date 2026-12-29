@@ -1,12 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -17,9 +14,9 @@ namespace DiwanTwainWorker
     {
         const string DeviceMutexName = @"Local\DiwanRicohTwainDeviceLock";
         const int MaxAdfSheets = 35;
-        const long ColorJpegQuality = 85L;
-        const long MaxDibDimension = 16384L;
-        const long MaxDibBytes = 256L * 1024L * 1024L;
+        const long DefaultMaxTotalBytes = 25600000L;
+        const long MinMaxTotalBytes = 1048576L;
+        const long MaxAllowedTotalBytes = 26214400L;
 
         const uint DG_CONTROL = 0x0001;
         const uint DG_IMAGE = 0x0002;
@@ -416,115 +413,6 @@ namespace DiwanTwainWorker
             return SetOneValue(ref app, ref ds, capId, TWTY_FIX32, packed, out conditionCode);
         }
 
-        static string ComputeSha256Hex(byte[] data)
-        {
-            using (SHA256 sha = SHA256.Create())
-            {
-                byte[] hash = sha.ComputeHash(data);
-                StringBuilder sb = new StringBuilder(hash.Length * 2);
-                for (int i = 0; i < hash.Length; i++)
-                {
-                    sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
-                }
-                return sb.ToString();
-            }
-        }
-
-        static ImageCodecInfo GetJpegEncoder()
-        {
-            ImageCodecInfo[] encoders = ImageCodecInfo.GetImageEncoders();
-            for (int i = 0; i < encoders.Length; i++)
-            {
-                if (encoders[i].FormatID == ImageFormat.Jpeg.Guid)
-                {
-                    return encoders[i];
-                }
-            }
-            throw new InvalidOperationException("System JPEG image encoder is not available.");
-        }
-
-        /// <summary>
-        /// Converts 1-bpp / 4-bpp indexed TWAIN DIBs into 8-bpp grayscale PNG bitmaps so
-        /// Diwan's pdf-assembler (which requires bitDepth === 8) always embeds them cleanly.
-        /// Respects source palette RGB luminance so inverted BW palettes stay accurate.
-        /// </summary>
-        static Bitmap ConvertSub8bppTo8bppGrayscale(Bitmap src)
-        {
-            int width = src.Width;
-            int height = src.Height;
-            Color[] srcPalette = src.Palette != null ? src.Palette.Entries : new Color[0];
-            bool is1bpp = src.PixelFormat == PixelFormat.Format1bppIndexed;
-
-            Bitmap dst = new Bitmap(width, height, PixelFormat.Format8bppIndexed);
-            ColorPalette pal = dst.Palette;
-            for (int i = 0; i < 256; i++)
-            {
-                pal.Entries[i] = Color.FromArgb(i, i, i);
-            }
-            dst.Palette = pal;
-            dst.SetResolution(src.HorizontalResolution, src.VerticalResolution);
-
-            Rectangle rect = new Rectangle(0, 0, width, height);
-            BitmapData srcData = src.LockBits(rect, ImageLockMode.ReadOnly, src.PixelFormat);
-            BitmapData dstData = dst.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format8bppIndexed);
-            try
-            {
-                byte[] srcRow = new byte[Math.Abs(srcData.Stride)];
-                byte[] dstRow = new byte[Math.Abs(dstData.Stride)];
-                for (int y = 0; y < height; y++)
-                {
-                    IntPtr srcPtr = new IntPtr(srcData.Scan0.ToInt64() + (long)y * srcData.Stride);
-                    IntPtr dstPtr = new IntPtr(dstData.Scan0.ToInt64() + (long)y * dstData.Stride);
-                    Marshal.Copy(srcPtr, srcRow, 0, srcRow.Length);
-
-                    for (int x = 0; x < width; x++)
-                    {
-                        int idx;
-                        if (is1bpp)
-                        {
-                            idx = (srcRow[x >> 3] >> (7 - (x & 7))) & 1;
-                        }
-                        else
-                        {
-                            byte packed = srcRow[x >> 1];
-                            idx = ((x & 1) == 0) ? ((packed >> 4) & 0x0F) : (packed & 0x0F);
-                        }
-
-                        byte lum;
-                        if (idx >= 0 && idx < srcPalette.Length)
-                        {
-                            Color c = srcPalette[idx];
-                            lum = (byte)((c.R * 299 + c.G * 587 + c.B * 114) / 1000);
-                        }
-                        else
-                        {
-                            lum = is1bpp ? (byte)(idx == 0 ? 0 : 255) : (byte)(idx * 17);
-                        }
-                        dstRow[x] = lum;
-                    }
-
-                    Marshal.Copy(dstPtr, dstRow, 0, dstRow.Length);
-                }
-            }
-            finally
-            {
-                src.UnlockBits(srcData);
-                dst.UnlockBits(dstData);
-            }
-            return dst;
-        }
-        static Bitmap ConvertTo24bppRgb(Bitmap src)
-        {
-            Bitmap dst = new Bitmap(src.Width, src.Height, PixelFormat.Format24bppRgb);
-            dst.SetResolution(src.HorizontalResolution, src.VerticalResolution);
-            using (Graphics g = Graphics.FromImage(dst))
-            {
-                g.Clear(Color.White);
-                g.DrawImage(src, new Rectangle(0, 0, src.Width, src.Height));
-            }
-            return dst;
-        }
-
         class PageInfo
         {
             public int PageIndex;
@@ -536,12 +424,17 @@ namespace DiwanTwainWorker
             public float DpiY;
             public long Bytes;
             public string Sha256;
+            public string Encoding;
+            public int Quality;
+            public int Components;
+            public int BitsPerComponent;
+            public int CompressionAttempts;
 
             public string ToJson()
             {
                 return string.Format(
                     CultureInfo.InvariantCulture,
-                    "{{\"pageIndex\":{0},\"path\":{1},\"mimeType\":{2},\"width\":{3},\"height\":{4},\"dpiX\":{5},\"dpiY\":{6},\"bytes\":{7},\"sha256\":{8}}}",
+                    "{{\"pageIndex\":{0},\"path\":{1},\"mimeType\":{2},\"width\":{3},\"height\":{4},\"dpiX\":{5},\"dpiY\":{6},\"bytes\":{7},\"sha256\":{8},\"encoding\":{9},\"quality\":{10},\"components\":{11},\"bitsPerComponent\":{12},\"compressionAttempts\":{13}}}",
                     PageIndex,
                     JsonStr(Path),
                     JsonStr(MimeType),
@@ -550,150 +443,76 @@ namespace DiwanTwainWorker
                     JsonNum(DpiX),
                     JsonNum(DpiY),
                     Bytes,
-                    JsonStr(Sha256));
+                    JsonStr(Sha256),
+                    JsonStr(Encoding),
+                    Quality,
+                    Components,
+                    BitsPerComponent,
+                    CompressionAttempts);
             }
         }
 
-        static PageInfo SaveDib(IntPtr hDib, string outDir, int pageIndex, int fallbackDpi, string effectiveFormat)
+        static PageInfo SaveDib(
+            IntPtr hDib,
+            string outDir,
+            int pageIndex,
+            int maxPages,
+            int fallbackDpi,
+            string colorMode,
+            string effectiveFormat,
+            long maxTotalBytes,
+            long accumulatedBytes,
+            int explicitJpegQuality)
         {
             IntPtr pDib = GlobalLock(hDib);
             if (pDib == IntPtr.Zero) throw new InvalidOperationException("GlobalLock returned null for DIB.");
             try
             {
                 ulong globalBytes = GlobalSize(hDib).ToUInt64();
-                if (globalBytes < 40UL || globalBytes > (ulong)MaxDibBytes || globalBytes > (ulong)(int.MaxValue - 14))
-                    throw new InvalidOperationException("DIB buffer size is outside safe limits (40 bytes to 256 MiB).");
+                PageCompressionBudget budget = new PageCompressionBudget();
+                budget.PageIndex = pageIndex;
+                budget.MaxPages = maxPages;
+                budget.MaxTotalBytes = maxTotalBytes;
+                budget.AccumulatedBytes = accumulatedBytes;
+                budget.ExplicitJpegQuality = explicitJpegQuality;
 
-                int biSize = Marshal.ReadInt32(pDib, 0);
-                int biWidth = Marshal.ReadInt32(pDib, 4);
-                int biHeight = Marshal.ReadInt32(pDib, 8);
-                short biBitCount = Marshal.ReadInt16(pDib, 14);
-                int biCompression = Marshal.ReadInt32(pDib, 16);
-                int biXPelsPerMeter = Marshal.ReadInt32(pDib, 24);
-                int biYPelsPerMeter = Marshal.ReadInt32(pDib, 28);
-                int biClrUsed = Marshal.ReadInt32(pDib, 32);
+                EncodedPageResult encoded = DocumentImageEncoder.EncodeDib(
+                    pDib,
+                    globalBytes,
+                    colorMode,
+                    effectiveFormat,
+                    fallbackDpi,
+                    budget);
 
-                if (biSize < 40 || biClrUsed < 0 || biClrUsed > 256)
-                    throw new InvalidOperationException("DIB header size or palette count is invalid.");
-                if (biBitCount != 1 && biBitCount != 4 && biBitCount != 8 && biBitCount != 24 && biBitCount != 32)
-                    throw new InvalidOperationException("DIB bit depth is unsupported.");
-                if (biWidth <= 0 || (long)biWidth > MaxDibDimension || biHeight == 0 || Math.Abs((long)biHeight) > MaxDibDimension)
-                    throw new InvalidOperationException("DIB dimensions are outside safe limits (1..16384).");
-
-                long colorTableBytes;
-                long stride;
-                long computedSize;
-                long headerSizeLong;
-                long dibBytes;
-                checked
-                {
-                    if (biClrUsed > 0)
-                        colorTableBytes = (long)biClrUsed * 4L;
-                    else if (biBitCount <= 8)
-                        colorTableBytes = (1L << biBitCount) * 4L;
-                    else if (biCompression == 3 && biSize == 40)
-                        colorTableBytes = 12L;
-                    else
-                        colorTableBytes = 0L;
-
-                    stride = ((((long)biWidth * (long)biBitCount) + 31L) / 32L) * 4L;
-                    long absHeight = Math.Abs((long)biHeight);
-                    computedSize = (long)biSize + colorTableBytes + (stride * absHeight);
-                    headerSizeLong = 14L + (long)biSize + colorTableBytes;
-                    dibBytes = computedSize;
-                }
-                if (computedSize <= 0L || computedSize > MaxDibBytes || computedSize > (long)globalBytes)
-                    throw new InvalidOperationException("DIB computed size exceeds safe memory cap or allocated buffer.");
-                if (headerSizeLong <= 14L || headerSizeLong > MaxDibBytes || headerSizeLong > checked(14L + dibBytes))
-                    throw new InvalidOperationException("DIB header size exceeds safe buffer bounds.");
-
-                long totalBmpSizeLong = checked(14L + dibBytes);
-                if (totalBmpSizeLong <= 14L || totalBmpSizeLong > (long)int.MaxValue)
-                    throw new InvalidOperationException("DIB exceeds safe memory buffer size.");
-
-                int headerSize = (int)headerSizeLong;
-                int totalBmpSize = (int)totalBmpSizeLong;
-                byte[] bmpBytes = new byte[totalBmpSize];
-
-                bmpBytes[0] = (byte)'B';
-                bmpBytes[1] = (byte)'M';
-                Array.Copy(BitConverter.GetBytes(totalBmpSize), 0, bmpBytes, 2, 4);
-                Array.Copy(BitConverter.GetBytes(headerSize), 0, bmpBytes, 10, 4);
-
-                Marshal.Copy(pDib, bmpBytes, 14, (int)dibBytes);
-
-                bool useJpeg = effectiveFormat == "jpeg";
-                string ext = useJpeg ? ".jpg" : ".png";
-                string mimeType = useJpeg ? "image/jpeg" : "image/png";
-                string filePath = Path.Combine(outDir, string.Format(CultureInfo.InvariantCulture, "page-{0:D3}{1}", pageIndex, ext));
+                string filePath = Path.Combine(
+                    outDir,
+                    string.Format(CultureInfo.InvariantCulture, "page-{0:D3}{1}", pageIndex, encoded.Extension));
                 if (File.Exists(filePath))
                     throw new IOException("Refusing to overwrite existing output file.");
 
-                using (MemoryStream ms = new MemoryStream(bmpBytes))
-                using (Bitmap rawBmp = new Bitmap(ms))
+                using (FileStream fs = new FileStream(filePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    if (biXPelsPerMeter <= 0 || biYPelsPerMeter <= 0)
-                    {
-                        rawBmp.SetResolution(fallbackDpi, fallbackDpi);
-                    }
-
-                    float outDpiX = rawBmp.HorizontalResolution;
-                    float outDpiY = rawBmp.VerticalResolution;
-                    Bitmap converted = null;
-                    try
-                    {
-                        Bitmap target = rawBmp;
-                        if (useJpeg)
-                        {
-                            if (rawBmp.PixelFormat != PixelFormat.Format24bppRgb)
-                            {
-                                converted = ConvertTo24bppRgb(rawBmp);
-                                target = converted;
-                            }
-                            ImageCodecInfo jpegEncoder = GetJpegEncoder();
-                            using (FileStream fs = new FileStream(filePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                            using (EncoderParameters encParams = new EncoderParameters(1))
-                            using (EncoderParameter qParam = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, ColorJpegQuality))
-                            {
-                                encParams.Param[0] = qParam;
-                                target.Save(fs, jpegEncoder, encParams);
-                                fs.Flush();
-                            }
-                        }
-                        else
-                        {
-                            if (rawBmp.PixelFormat == PixelFormat.Format1bppIndexed ||
-                                rawBmp.PixelFormat == PixelFormat.Format4bppIndexed)
-                            {
-                                converted = ConvertSub8bppTo8bppGrayscale(rawBmp);
-                                target = converted;
-                            }
-                            using (FileStream fs = new FileStream(filePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                            {
-                                target.Save(fs, ImageFormat.Png);
-                                fs.Flush();
-                            }
-                        }
-
-                        byte[] savedBytes = File.ReadAllBytes(filePath);
-                        return new PageInfo
-                        {
-                            PageIndex = pageIndex,
-                            Path = filePath,
-                            MimeType = mimeType,
-                            Width = target.Width,
-                            Height = target.Height,
-                            DpiX = outDpiX,
-                            DpiY = outDpiY,
-                            Bytes = savedBytes.LongLength,
-                            Sha256 = ComputeSha256Hex(savedBytes)
-                        };
-                    }
-                    finally
-                    {
-                        if (converted != null) converted.Dispose();
-                    }
+                    fs.Write(encoded.Bytes, 0, encoded.Bytes.Length);
+                    fs.Flush();
                 }
+
+                return new PageInfo
+                {
+                    PageIndex = pageIndex,
+                    Path = filePath,
+                    MimeType = encoded.MimeType,
+                    Width = encoded.Width,
+                    Height = encoded.Height,
+                    DpiX = encoded.DpiX,
+                    DpiY = encoded.DpiY,
+                    Bytes = encoded.Bytes.LongLength,
+                    Sha256 = encoded.Sha256,
+                    Encoding = encoded.Encoding,
+                    Quality = encoded.Quality,
+                    Components = encoded.Components,
+                    BitsPerComponent = encoded.BitsPerComponent,
+                    CompressionAttempts = encoded.CompressionAttempts
+                };
             }
             finally
             {
@@ -708,7 +527,11 @@ namespace DiwanTwainWorker
             public string OutDir;
             public int MaxPages;
             public int RequestedDpi;
+            public string ColorMode;
             public string EffectiveFormat;
+            public long AccumulatedBytes = 0L;
+            public int ExplicitJpegQuality = 0;
+            public long MaxTotalBytes = DefaultMaxTotalBytes;
             public List<PageInfo> Pages = new List<PageInfo>();
             public bool TransferError = false;
             public ushort LastRc = 0;
@@ -784,8 +607,19 @@ namespace DiwanTwainWorker
                         try
                         {
                             int pageIdx = Pages.Count + 1;
-                            PageInfo info = SaveDib(hDib, OutDir, pageIdx, RequestedDpi, EffectiveFormat);
+                            PageInfo info = SaveDib(
+                                hDib,
+                                OutDir,
+                                pageIdx,
+                                MaxPages,
+                                RequestedDpi,
+                                ColorMode,
+                                EffectiveFormat,
+                                MaxTotalBytes,
+                                AccumulatedBytes,
+                                ExplicitJpegQuality);
                             Pages.Add(info);
+                            AccumulatedBytes += info.Bytes;
                         }
                         catch (Exception ex)
                         {
@@ -1015,7 +849,9 @@ namespace DiwanTwainWorker
             int maxPages,
             int timeoutSec,
             bool showUi,
-            string outDir)
+            string outDir,
+            long maxTotalBytes,
+            int explicitJpegQuality)
         {
             Stopwatch sw = Stopwatch.StartNew();
             if (string.IsNullOrEmpty(outDir) || !Path.IsPathRooted(outDir))
@@ -1175,7 +1011,11 @@ namespace DiwanTwainWorker
                 filter.OutDir = outDir;
                 filter.MaxPages = maxPages;
                 filter.RequestedDpi = dpi;
+                filter.ColorMode = color;
                 filter.EffectiveFormat = effectiveFormat;
+                filter.MaxTotalBytes = maxTotalBytes;
+                filter.ExplicitJpegQuality = explicitJpegQuality;
+                filter.AccumulatedBytes = 0L;
                 Application.AddMessageFilter(filter);
 
                 timer = new System.Windows.Forms.Timer();
@@ -1293,6 +1133,8 @@ namespace DiwanTwainWorker
             int timeoutSec = -1;
             bool showUi = false;
             string outDir = null;
+            int jpegQuality = 0;
+            long maxTotalBytes = DefaultMaxTotalBytes;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -1342,6 +1184,32 @@ namespace DiwanTwainWorker
                     }
                 }
                 else if (a == "--out-dir") { outDir = v.Trim(); }
+                else if (a == "--jpeg-quality")
+                {
+                    if (!int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out jpegQuality))
+                    {
+                        EmitErrorJson(mode, "INVALID_ARGS", "Invalid --jpeg-quality integer: " + v);
+                        return 64;
+                    }
+                    if (jpegQuality < 60 || jpegQuality > 95)
+                    {
+                        EmitErrorJson(mode, "INVALID_ARGS", "--jpeg-quality must be between 60 and 95.");
+                        return 64;
+                    }
+                }
+                else if (a == "--max-total-bytes")
+                {
+                    if (!long.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out maxTotalBytes))
+                    {
+                        EmitErrorJson(mode, "INVALID_ARGS", "Invalid --max-total-bytes integer: " + v);
+                        return 64;
+                    }
+                    if (maxTotalBytes < MinMaxTotalBytes || maxTotalBytes > MaxAllowedTotalBytes)
+                    {
+                        EmitErrorJson(mode, "INVALID_ARGS", "--max-total-bytes must be between 1048576 and 26214400.");
+                        return 64;
+                    }
+                }
                 else
                 {
                     EmitErrorJson(mode, "INVALID_ARGS", "Unknown argument: " + a);
@@ -1417,9 +1285,7 @@ namespace DiwanTwainWorker
                 }
             }
 
-            string effectiveFormat = (format == "auto")
-                ? (color == "color" ? "jpeg" : "png")
-                : format;
+            string effectiveFormat = format;
 
             // Enforce Ricoh COLCFG.INI rule: "Multiple accesses to Scan Manager are not allowed"
             using (Mutex deviceLock = new Mutex(false, DeviceMutexName))
@@ -1447,7 +1313,7 @@ namespace DiwanTwainWorker
                     {
                         return RunProbe(matchFilter);
                     }
-                    return RunCapture(matchFilter, source, dpi, color, effectiveFormat, maxPages, timeoutSec, showUi, outDir);
+                    return RunCapture(matchFilter, source, dpi, color, effectiveFormat, maxPages, timeoutSec, showUi, outDir, maxTotalBytes, jpegQuality);
                 }
                 finally
                 {

@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptDir '..\..'))
 $sourceFile = Join-Path $scriptDir 'DiwanTwainWorker.cs'
+$encoderSourceFile = Join-Path $scriptDir 'DocumentImageEncoder.cs'
 
 if ([string]::IsNullOrWhiteSpace($OutPath)) {
     $OutPath = Join-Path $repoRoot 'work\t20-scanner\bin\DiwanTwainWorker.exe'
@@ -34,10 +35,22 @@ if (-not $resolvedOut.EndsWith('.exe', [System.StringComparison]::OrdinalIgnoreC
 if (-not (Test-Path -LiteralPath $sourceFile -PathType Leaf)) {
     throw "Worker source file not found: $sourceFile"
 }
+if (-not (Test-Path -LiteralPath $encoderSourceFile -PathType Leaf)) {
+    throw "Encoder source file not found: $encoderSourceFile"
+}
 
 $cscPath = 'C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $cscPath -PathType Leaf)) {
     throw "Built-in .NET Framework 4.x x86 compiler not found at: $cscPath"
+}
+
+$presentationCore = 'C:\Windows\Microsoft.NET\Framework\v4.0.30319\WPF\PresentationCore.dll'
+$windowsBase = 'C:\Windows\Microsoft.NET\Framework\v4.0.30319\WPF\WindowsBase.dll'
+$systemXaml = 'C:\Windows\Microsoft.NET\Framework\v4.0.30319\System.Xaml.dll'
+foreach ($refPath in @($presentationCore, $windowsBase, $systemXaml)) {
+    if (-not (Test-Path -LiteralPath $refPath -PathType Leaf)) {
+        throw "Required .NET Framework 4.x WPF assembly not found at: $refPath"
+    }
 }
 
 $outDir = Split-Path -Parent $resolvedOut
@@ -53,8 +66,12 @@ if (-not (Test-Path -LiteralPath $outDir)) {
     '/r:System.dll' `
     '/r:System.Drawing.dll' `
     '/r:System.Windows.Forms.dll' `
+    ("/r:" + $presentationCore) `
+    ("/r:" + $windowsBase) `
+    ("/r:" + $systemXaml) `
     ("/out:" + $resolvedOut) `
-    $sourceFile
+    $sourceFile `
+    $encoderSourceFile
 
 if ($LASTEXITCODE -ne 0) {
     throw "csc.exe compilation failed with exit code $LASTEXITCODE"
