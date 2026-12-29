@@ -82,6 +82,7 @@ export interface StoredRemotePairingChallengeRecord {
   origin: string;
   pairingSaltHex: string;
   pairingHashHex: string;
+  pairingLookupHex?: string;
   status: RemotePairingChallengeStatus;
   attempts: number;
   maxAttempts: number;

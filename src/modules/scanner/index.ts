@@ -51,6 +51,7 @@ export {
   REMOTE_POLL_BACKOFF_MAX_MS,
   REMOTE_POLL_INTERVAL_ACTIVE_MS,
   REMOTE_POLL_INTERVAL_IDLE_MS,
+  computeRemotePairingLookupTag,
   generateConfirmationCode,
   generateRemotePairingCode,
   inspectImageDimensionsAndPixelBudget,

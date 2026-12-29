@@ -24,6 +24,7 @@ export const REMOTE_MAX_DECODED_PIXELS_BYTES = 64 * 1024 * 1024;
 export const REMOTE_MAX_IMAGE_DIMENSION = 16_384;
 
 const REMOTE_DEVICE_HKDF_INFO = 'diwan:scanner:remote-device:v1';
+const REMOTE_PAIR_LOOKUP_HKDF_INFO = 'diwan:scanner:pair-lookup:v1';
 const UNAMBIGUOUS_BASE32 = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const PAIRING_CODE_NORM_RE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{12}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -51,20 +52,42 @@ function randomBase32Chars(count: number): string {
   return out;
 }
 
-function deriveRemoteDeviceKey(secretOverride?: string): Buffer {
+function deriveDomainKey(info: string, secretOverride?: string): Buffer {
   const rawSecret = secretOverride ?? readRuntimeEnv('BETTER_AUTH_SECRET') ?? '';
   const trimmed = rawSecret.trim();
   if (Buffer.byteLength(trimmed, 'utf8') < MIN_SECRET_BYTES) {
-    throw new Error('Remote helper device key secret is missing or shorter than 32 bytes.');
+    throw new Error('Remote helper secret is missing or shorter than 32 bytes.');
   }
   const derived = crypto.hkdfSync(
     'sha256',
     Buffer.from(trimmed, 'utf8'),
     Buffer.alloc(0),
-    Buffer.from(REMOTE_DEVICE_HKDF_INFO, 'utf8'),
+    Buffer.from(info, 'utf8'),
     32
   );
   return Buffer.from(derived);
+}
+
+function deriveRemoteDeviceKey(secretOverride?: string): Buffer {
+  return deriveDomainKey(REMOTE_DEVICE_HKDF_INFO, secretOverride);
+}
+
+/**
+ * Computes a deterministic domain-separated lookup tag for a pairing code so
+ * challenges can be indexed without storing plaintext codes or using raw hashes.
+ */
+export function computeRemotePairingLookupTag(
+  normalizedCode: string,
+  secretOverride?: string
+): string {
+  const canonical = normalizeRemotePairingCode(normalizedCode);
+  if (!canonical) {
+    throw new Error(
+      'Remote pairing code must normalize to 12 valid unambiguous Base32 characters.'
+    );
+  }
+  const key = deriveDomainKey(REMOTE_PAIR_LOOKUP_HKDF_INFO, secretOverride);
+  return crypto.createHmac('sha256', key).update(canonical, 'utf8').digest('hex');
 }
 
 function computeDeviceVerifier(key: Buffer, salt: Buffer, secret: Buffer): Buffer {

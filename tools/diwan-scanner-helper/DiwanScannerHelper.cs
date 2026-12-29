@@ -809,6 +809,7 @@ namespace DiwanScannerHelper
             StringBuilder stdout = new StringBuilder();
             object stdoutLock = new object();
             bool overflow = false;
+            int killIssued = 0;
 
             using (Process proc = new Process())
             {
@@ -816,14 +817,23 @@ namespace DiwanScannerHelper
                 proc.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
                 {
                     if (e.Data == null) return;
+                    bool shouldKillNow = false;
                     lock (stdoutLock)
                     {
+                        if (overflow) return;
                         if (stdout.Length + e.Data.Length + 2 > MaxStdoutBytes)
                         {
                             overflow = true;
-                            return;
+                            shouldKillNow = true;
                         }
-                        stdout.AppendLine(e.Data);
+                        else
+                        {
+                            stdout.AppendLine(e.Data);
+                        }
+                    }
+                    if (shouldKillNow && Interlocked.Exchange(ref killIssued, 1) == 0)
+                    {
+                        KillProcessTreeExact(proc);
                     }
                 };
                 proc.ErrorDataReceived += delegate { };
@@ -832,10 +842,19 @@ namespace DiwanScannerHelper
                 proc.BeginErrorReadLine();
 
                 int waitMs = Math.Max(5000, (timeoutSec + 5) * 1000);
-                if (!proc.WaitForExit(waitMs) || overflow)
+                bool exited = proc.WaitForExit(waitMs);
+                bool didOverflow;
+                lock (stdoutLock)
                 {
-                    timedOut = !overflow;
-                    KillProcessTreeExact(proc);
+                    didOverflow = overflow;
+                }
+                if (!exited || didOverflow)
+                {
+                    timedOut = !didOverflow;
+                    if (Interlocked.Exchange(ref killIssued, 1) == 0)
+                    {
+                        KillProcessTreeExact(proc);
+                    }
                     try { proc.WaitForExit(2000); } catch { }
                 }
                 else
@@ -1216,16 +1235,24 @@ namespace DiwanScannerHelper
                     Dictionary<string, object> compData = GetObj(compRoot, "data") ?? compRoot;
                     string deviceId = GetStr(compData, "deviceId");
                     string deviceToken = GetStr(compData, "deviceToken");
-                    string respOrigin = GetStr(compData, "origin") ?? validOrigin;
+                    string rawRespOrigin = GetStr(compData, "origin");
                     string respLabel = GetStr(compData, "deviceLabel") ?? cfg.DeviceLabel;
                     if (string.IsNullOrEmpty(deviceId) || string.IsNullOrEmpty(deviceToken))
                     {
                         EmitEvent("{\"event\":\"PAIR_COMPLETE_INVALID_RESPONSE\"}");
                         return 3;
                     }
+                    string validatedRespOrigin = string.IsNullOrEmpty(rawRespOrigin)
+                        ? null
+                        : ValidateOrigin(rawRespOrigin, cfg.AllowLoopbackHttp);
+                    if (validatedRespOrigin == null || !string.Equals(validatedRespOrigin, validOrigin, StringComparison.OrdinalIgnoreCase))
+                    {
+                        EmitEvent("{\"event\":\"PAIR_ORIGIN_MISMATCH\"}");
+                        return 3;
+                    }
                     SaveCredentialDpapi(cfg.StateDir, new StoredCredential
                     {
-                        Origin = respOrigin,
+                        Origin = validatedRespOrigin,
                         DeviceId = deviceId,
                         DeviceLabel = respLabel,
                         Token = deviceToken
@@ -1234,7 +1261,7 @@ namespace DiwanScannerHelper
                         CultureInfo.InvariantCulture,
                         "{{\"event\":\"PAIRED\",\"deviceId\":{0},\"origin\":{1}}}",
                         JsonStr(deviceId),
-                        JsonStr(respOrigin)));
+                        JsonStr(validatedRespOrigin)));
                     return 0;
                 }
                 if (compRes.StatusCode == 403 || compRes.StatusCode == 409 || compRes.StatusCode == 410)
@@ -1442,8 +1469,12 @@ namespace DiwanScannerHelper
                     if (upRes.NetworkError || upRes.StatusCode < 200 || upRes.StatusCode >= 300)
                     {
                         uploadFailed = true;
-                        ReportProgress(validOrigin, cred.Token, job, "FAILED", uploadedCount, pages.Count, "DISCONNECT_DURING_TRANSFER", "تعذر رفع إحدى الصفحات الممسوحة إلى الخادم.");
-                        EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"UPLOAD_FAILED\",\"jobId\":{0},\"seq\":{1},\"status\":{2}}}", JsonStr(job.JobId), seq, upRes.StatusCode));
+                        string uploadFaultCode = upRes.StatusCode == 413 ? "OVERSIZED_PAGE" : "DISCONNECT_DURING_TRANSFER";
+                        string uploadFaultMsgAr = upRes.StatusCode == 413
+                            ? "حجم الصفحة يتجاوز الحد الأقصى المسموح به (25 ميجابايت). يرجى تقسيم المستند إلى دفعات أصغر ثم إعادة المحاولة."
+                            : "تعذر رفع إحدى الصفحات الممسوحة إلى الخادم.";
+                        ReportProgress(validOrigin, cred.Token, job, "FAILED", uploadedCount, pages.Count, uploadFaultCode, uploadFaultMsgAr);
+                        EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"UPLOAD_FAILED\",\"jobId\":{0},\"seq\":{1},\"status\":{2},\"faultCode\":{3}}}", JsonStr(job.JobId), seq, upRes.StatusCode, JsonStr(uploadFaultCode)));
                         break;
                     }
 

@@ -278,10 +278,13 @@ export function assertRemoteHelperRequest(request: Request): {
     );
   }
 
-  const rawIp =
-    request.headers.get('x-real-ip')?.trim() ||
-    request.headers.get('x-forwarded-for')?.split(',', 1)[0]?.trim() ||
-    'direct-client';
+  const trustProxyHeaders =
+    (process.env as Record<string, string | undefined>).SCANNER_TRUST_PROXY_HEADERS === 'true';
+  const rawIp = trustProxyHeaders
+    ? request.headers.get('x-real-ip')?.trim() ||
+      request.headers.get('x-forwarded-for')?.split(',', 1)[0]?.trim() ||
+      'direct'
+    : 'direct';
   const clientKey = `${resolvedOrigin}:${rawIp.slice(0, 64)}`;
 
   return {

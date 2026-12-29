@@ -16,9 +16,11 @@ import {
 } from '@/modules/scanner';
 import { MAX_DOCUMENT_BYTES } from '@/modules/documents/document-types';
 import {
+  readRemoteChallengeRecord,
   readScannerJobRecord,
   writeScannerJobRecord,
 } from '@/modules/documents/scanner-storage';
+import { assertRemoteHelperRequest } from '@/modules/documents/scanner-http';
 import {
   cancelScanJob,
   captureScanBatch,
@@ -29,6 +31,8 @@ import {
   mutateScanJobPages,
 } from '@/modules/documents/scanner-service';
 import {
+  ScannerRemoteHttpError,
+  claimRemotePairingChallenge,
   claimRemoteScanBatch,
   reconcileRemoteHelperJobs,
   revokeRemoteDevice,
@@ -476,6 +480,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     expect((await postHeartbeatRoute(badHostReq)).status).toBe(403);
 
     // Rate limit challenge creation (5 per 10 minutes -> 6th returns 429)
+    let lastChallengeId = '';
     let lastCode = '';
     for (let i = 0; i < 5; i++) {
       const r = await postChallengeRoute(
@@ -486,7 +491,12 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
         })
       );
       expect(r.status).toBe(201);
-      lastCode = ((await r.json()) as { success: true; data: { pairingCode: string } }).data.pairingCode;
+      const created = ((await r.json()) as {
+        success: true;
+        data: { challengeId: string; pairingCode: string };
+      }).data;
+      lastChallengeId = created.challengeId;
+      lastCode = created.pairingCode;
     }
     const r6 = await postChallengeRoute(
       makeBrowserReq('/api/documents/scanner/remote/pairing/challenge', {
@@ -497,34 +507,39 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     );
     expect(r6.status).toBe(429);
 
-    // 5-attempt lockout on wrong pairing code (distinct client IP per attempt avoids tripping IP rate limit before lockout)
+    // 5-attempt lockout on a specific challengeId (distinct clientKeys avoid tripping 5/10m client limit)
     for (let i = 0; i < 5; i++) {
-      const bad = await postPairClaimRoute(
-        makeHelperReq('/api/documents/scanner/helper/pair/claim', {
-          clientIp: `198.51.100.${i + 1}`,
-          jsonBody: {
+      await expect(
+        claimRemotePairingChallenge(
+          {
+            challengeId: lastChallengeId,
             pairingCode: 'AAAA-BBBB-CCCC',
             deviceLabel: 'Attacker PC',
             helperVersion: '1.0.0',
             protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION,
           },
-        })
-      );
-      expect(bad.status).toBe(403);
+          { origin: trustedOrigin, storageRoot, clientKey: `${trustedOrigin}:lockout-${runSuffix}-${i}` }
+        )
+      ).rejects.toMatchObject({ statusCode: 403 });
     }
-    // Locked code now fails even with the real code
-    const lockedRes = await postPairClaimRoute(
-      makeHelperReq('/api/documents/scanner/helper/pair/claim', {
-        clientIp: '198.51.100.99',
-        jsonBody: {
+    const lockedRecord = await readRemoteChallengeRecord(lastChallengeId, { storageRoot });
+    expect(lockedRecord?.attempts).toBe(5);
+
+    // Locked challenge now fails even with the real code
+    await expect(
+      claimRemotePairingChallenge(
+        {
+          challengeId: lastChallengeId,
           pairingCode: lastCode,
           deviceLabel: 'Late PC',
           helperVersion: '1.0.0',
           protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION,
         },
-      })
+        { origin: trustedOrigin, storageRoot, clientKey: `${trustedOrigin}:lockout-${runSuffix}-real` }
+      )
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof ScannerRemoteHttpError && err.statusCode === 403
     );
-    expect(lockedRes.status).toBe(403);
 
     // Reset rate limit to verify REJECT wipe & wrong-owner confirm 403
     await resetRateLimitFiles();
@@ -741,6 +756,27 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
       { params: Promise.resolve({ jobId: cl2.jobId }) }
     );
     expect([400, 413]).toContain(badPixRes.status);
+
+    // P3-1 regression: real PNG bytes declared as Content-Type: image/jpeg MUST be rejected with 400 CORRUPT_PAGE_BYTES
+    const mimeMismatchRes = await postJobPagesRoute(
+      makeHelperReq(`/api/documents/scanner/helper/jobs/${cl2.jobId}/pages`, {
+        token: paired.deviceToken,
+        binaryBody: png1,
+        contentType: 'image/jpeg',
+        extraHeaders: {
+          'x-diwan-lease-id': cl2.leaseId,
+          'x-diwan-batch-id': cl2.batchId,
+          'x-diwan-page-seq': '1',
+          'x-diwan-idempotency-key': `mismatch-${runSuffix}`,
+          'x-diwan-page-sha256': sha1,
+        },
+      }),
+      { params: Promise.resolve({ jobId: cl2.jobId }) }
+    );
+    expect(mimeMismatchRes.status).toBe(400);
+    const mimeMismatchBody = (await mimeMismatchRes.json()) as { ok: boolean; code: string };
+    expect(mimeMismatchBody.ok).toBe(false);
+    expect(mimeMismatchBody.code).toBe('CORRUPT_PAGE_BYTES');
 
     // Upload pageSeq 2 first, then pageSeq 1 (out of order)
     const up2 = await postJobPagesRoute(
@@ -1019,5 +1055,86 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     const postRestoreRec = await reconcileRemoteHelperJobs({ storageRoot, db: prisma, onlyJobId: job.jobId });
     expect(postRestoreRec.interruptedCount).toBe(1);
     expect((await readScannerJobRecord(job.jobId, { storageRoot }))?.state).toBe('INTERRUPTED');
+  });
+
+  it('P2 regression: bogus pairing codes without challengeId never lock innocent OPEN challenges and spoofed proxy headers collapse to direct', async () => {
+    await resetRateLimitFiles();
+
+    const prevTrustProxy = process.env.SCANNER_TRUST_PROXY_HEADERS;
+    delete process.env.SCANNER_TRUST_PROXY_HEADERS;
+    try {
+      const spoofedReq1 = makeHelperReq('/api/documents/scanner/helper/pair/claim', {
+        clientIp: '198.51.100.10',
+        extraHeaders: { 'x-forwarded-for': '203.0.113.10' },
+      });
+      const spoofedReq2 = makeHelperReq('/api/documents/scanner/helper/pair/claim', {
+        clientIp: '198.51.100.20',
+        extraHeaders: { 'x-forwarded-for': '203.0.113.20' },
+      });
+      const meta1 = assertRemoteHelperRequest(spoofedReq1);
+      const meta2 = assertRemoteHelperRequest(spoofedReq2);
+      expect(meta1.clientKey).toBe(`${trustedOrigin}:direct`);
+      expect(meta2.clientKey).toBe(`${trustedOrigin}:direct`);
+    } finally {
+      if (prevTrustProxy === undefined) delete process.env.SCANNER_TRUST_PROXY_HEADERS;
+      else process.env.SCANNER_TRUST_PROXY_HEADERS = prevTrustProxy;
+    }
+
+    // Create innocent OPEN challenge
+    const innocentRes = await postChallengeRoute(
+      makeBrowserReq('/api/documents/scanner/remote/pairing/challenge', {
+        method: 'POST',
+        cookie: ownerCookie,
+        body: { displayName: `Innocent PC ${runSuffix}` },
+      })
+    );
+    expect(innocentRes.status).toBe(201);
+    const innocent = ((await innocentRes.json()) as {
+      success: true;
+      data: { challengeId: string; pairingCode: string };
+    }).data;
+
+    // 6 bogus pairing codes WITHOUT challengeId using distinct clientKeys (6 + 1 valid = 7 <= 10 origin cap)
+    for (let i = 0; i < 6; i++) {
+      await expect(
+        claimRemotePairingChallenge(
+          {
+            pairingCode: `ZZZZ-YYYY-XXX${'234567'[i]}`,
+            deviceLabel: `Scanner Probe ${i}`,
+            helperVersion: '1.0.0',
+            protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION,
+          },
+          { origin: trustedOrigin, storageRoot, clientKey: `${trustedOrigin}:p2-bogus-${runSuffix}-${i}` }
+        )
+      ).rejects.toMatchObject({ statusCode: 403 });
+    }
+
+    // Innocent OPEN challenge must remain untouched at attempts === 0
+    const innocentAfter = await readRemoteChallengeRecord(innocent.challengeId, { storageRoot });
+    expect(innocentAfter?.status).toBe('OPEN');
+    expect(innocentAfter?.attempts).toBe(0);
+
+    // Innocent challenge is still claimable with its valid pairingCode (7th origin call <= 10)
+    const validClaim = await claimRemotePairingChallenge(
+      {
+        pairingCode: innocent.pairingCode,
+        deviceLabel: `Legitimate PC ${runSuffix}`,
+        helperVersion: '1.0.0',
+        protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION,
+      },
+      { origin: trustedOrigin, storageRoot, clientKey: `${trustedOrigin}:p2-valid-${runSuffix}` }
+    );
+    expect(validClaim.challengeId).toBe(innocent.challengeId);
+    expect(validClaim.confirmationCode).toMatch(/^[A-Z2-9]{3}-[A-Z2-9]{3}$/);
+
+    // Reject so no open/pending challenge lingers
+    const rejectInnocent = await postConfirmRoute(
+      makeBrowserReq('/api/documents/scanner/remote/pairing/confirm', {
+        method: 'POST',
+        cookie: ownerCookie,
+        body: { challengeId: innocent.challengeId, action: 'REJECT' },
+      })
+    );
+    expect(rejectInnocent.status).toBe(200);
   });
 });

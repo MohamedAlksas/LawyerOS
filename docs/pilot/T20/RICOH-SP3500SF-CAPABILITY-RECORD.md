@@ -3,7 +3,7 @@
 > **Verification Date:** `2026-12-29`
 > **Model Scope:** `Ricoh Aficio SP 3500SF` **only** (NOT sibling `SP 3510SF`)
 > **Dev PC Measured Hardware Evidence Status:** `VERIFIED ON WINDOWS 11 DEV PC (AMD64, IsAdmin=False)` — `HW-01`..`HW-06`, `HW-08`..`HW-11` PASS
-> **Pending / `NOT RUN` Scope:** `HW-07` (20-sheet synthetic ADF batch), Father's Windows 11 office PC (`B`), Linux home server (`C`)
+> **Pending / `NOT RUN` Scope:** `HW-07` (20-sheet synthetic ADF batch), live `Linux → Windows → Ricoh` remote-helper physical run, Father's Windows 11 office PC (`B`), Linux home server (`C`)
 > **Production / Live Office Authorization:** `NOT AUTHORIZED` — Keep PR draft until `HW-07`, office PC verification, and owner review complete
 
 This record strictly separates **(1) Official Vendor Documentation**, **(2) Transport Options & Architecture**, and **(3) Measured Device Evidence** (sanitized: zero MAC addresses, zero hostnames, zero real client document text).
@@ -70,6 +70,12 @@ This record strictly separates **(1) Official Vendor Documentation**, **(2) Tran
   - `--format auto`: lossless PNG for `gray`/`bw` (converting 1-bpp/4-bpp DIBs to 8-bpp grayscale PNG for `pdf-assembler.ts` `bitDepth === 8` compatibility) and **JPEG quality 85** for `color` (avoiding ~12.2 MB/page raw color PNG bloat).
   - Skips `ICAP_BITDEPTH=24` for `TWPT_RGB` (driver returns `RC=1 CC=10` `TWCC_BADVALUE` and auto-selects 24-bpp RGB).
 
+### Option C — Outbound-Only Remote Windows Helper Bridge (for Linux-Hosted Diwan)
+- **Architecture ADR & CLI:** See [`REMOTE-WINDOWS-HELPER-ARCHITECTURE.md`](./REMOTE-WINDOWS-HELPER-ARCHITECTURE.md) and [`tools/diwan-scanner-helper/`](../../../tools/diwan-scanner-helper/).
+- **Operational requirement:** In `remote_windows_helper` mode, the paired **Windows PC must remain powered ON** with `DiwanScannerHelper.exe` running. Every hardware scan requires explicit local user confirmation (**Allow / Cancel** WinForms dialog).
+- **Security boundary:** Outbound-only HTTPS/TLS 1.2 (`AllowAutoRedirect = false`, zero inbound listener, zero CORS/CSP changes, DPAPI + owner-only NTFS ACL, pinned worker SHA-256, Bearer-only token independent of Diwan cookies, zero case/client metadata sent to the helper).
+- **Status:** Live `Linux → Windows → Ricoh` physical end-to-end run remains **`NOT RUN`**.
+
 ### Excluded Passive Approach — Scan-to-Folder (SMB) / Scan-to-FTP
 - Passive device push to shared folders/FTP is NOT direct pull scanning into Diwan and remains excluded.
 
@@ -93,6 +99,7 @@ This record strictly separates **(1) Official Vendor Documentation**, **(2) Tran
 | `HW-09` | Arabic text readability at 300 DPI | `PASS` | Sharp portrait A4 Arabic text at 300 DPI. |
 | `HW-10` | Empty-ADF recovery & driver hang quirk | `QUIRK + MITIGATED` | On empty ADF tray, `GKETPTL.ds` blocked internally even after WinForms 30s timeout fired (`>44s` extra wait, zero partial files). External child-process watchdog kill recovered the scanner cleanly (`twain-probe.exe --caps` exit `0`, `MSG_OPENDSM RC=0`, `MSG_CLOSEDSM RC=0`). Enforced via external PID/tree kill in `windows-twain-adapter.ts`. |
 | `HW-11` | Existing Windows printers unchanged | `PASS` | `OneNote (Desktop)`, `Microsoft Print to PDF`, `AnyDesk Printer` intact before and after. |
+| `Remote Helper (E2E)` | Live `Linux → Windows → Ricoh` remote-helper physical run | `NOT RUN` | Pending paired Windows PC + physical SP 3500SF test; PC must stay ON with Allow/Cancel prompt. |
 | `Office PC (B)` | Father's Windows 11 office PC install & proof | `NOT RUN` | Office PC untouched. |
 | `Linux Server (C)` | Isolated Linux server direct LAN pull (PC off) | `NOT RUN` | Linux home server untouched. |
 
@@ -101,7 +108,10 @@ This record strictly separates **(1) Official Vendor Documentation**, **(2) Tran
 ## 4. Code Boundary Mapping
 
 - `tools/ricoh-twain-worker/DiwanTwainWorker.cs`, `build.ps1`, `README.md` — Auditable 32-bit `x86` `.NET Framework 4.x` TWAIN 1.9 CLI worker.
-- `src/modules/scanner/types.ts` — Shared contracts (`RICOH_TWAIN_HELPER_ACTIVE`, `mode: 'disabled' | 'simulator' | 'ricoh_twain_helper'`, `transport: 'TWAIN_32_VERIFIED'`).
+- `tools/diwan-scanner-helper/DiwanScannerHelper.cs`, `build.ps1`, `README.md` — Outbound-only 32-bit `x86` remote Windows helper (`Allow/Cancel` local consent, DPAPI + ACL, pinned worker SHA-256).
+- `docs/pilot/T20/REMOTE-WINDOWS-HELPER-ARCHITECTURE.md` — Protocol v1 remote-helper bridge ADR, sequence/state diagrams, and threat model.
+- `src/modules/scanner/remote-bridge-contract.ts` — Protocol v1 constants, Base32 pairing codes, `computeRemotePairingLookupTag`, device-token HMAC/HKDF helpers, origin validator, and pixel-budget check.
+- `src/modules/scanner/types.ts` — Shared contracts (`RICOH_TWAIN_HELPER_ACTIVE`, `REMOTE_WINDOWS_HELPER_ACTIVE`, `mode: 'disabled' | 'simulator' | 'ricoh_twain_helper' | 'remote_windows_helper'`, `transport: 'TWAIN_32_VERIFIED' | 'REMOTE_WINDOWS_HELPER'`).
 - `src/modules/scanner/release-guard.ts` — Fail-closed 4-gate check for `ricoh_twain_helper` + simulator strictly restricted to runtime `NODE_ENV === 'test'`.
 - `src/modules/scanner/windows-twain-adapter.ts` — Hardened Node adapter with single-flight lock, sanitized env, temp-dir containment, SHA-256 verification, and external watchdog PID/tree kill.
 - `src/modules/scanner/disabled-adapter.ts` — Wires `createConfiguredScannerAdapter` to `WindowsTwainRicohAdapter` only when all 4 release-guard gates pass.

@@ -21,6 +21,7 @@ import {
   REMOTE_PAIRING_RATE_LIMIT_WINDOW_MS,
   RICOH_SP3500SF_MAX_ADF_SHEETS,
   ScannerAdapterError,
+  computeRemotePairingLookupTag,
   generateConfirmationCode,
   generatePairingSecretHash,
   generateRemotePairingCode,
@@ -75,6 +76,7 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const IDEM_KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/;
 const PAIR_HANDOFF_HKDF_INFO = 'diwan:scanner:pair-handoff:v1';
 const DEVICE_ROTATE_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000;
+const REMOTE_PAIRING_ORIGIN_RATE_LIMIT_MAX = 10;
 const SPLIT_BATCH_GUIDANCE_AR =
   'حجم الصفحات يتجاوز الحد الأقصى المسموح به للمستند (25 ميجابايت). يرجى تقسيم الملف الكبير (مثل 20 صفحة) إلى دفعات أصغر (من 5 إلى 10 صفحات لكل مستند PDF).';
 
@@ -275,6 +277,29 @@ function decryptPendingToken(
     decipher.final(),
   ]);
   return plain.toString('utf8');
+}
+
+function computePairingLookupTagOrThrow(normalizedCode: string): string {
+  try {
+    return computeRemotePairingLookupTag(normalizedCode);
+  } catch {
+    throw new ScannerRemoteHttpError(
+      503,
+      'PAIRING_CRYPTO_UNAVAILABLE',
+      'مفتاح التشفير غير متاح حالياً لمعالجة رمز الاقتران بأمان.'
+    );
+  }
+}
+
+function constantTimeHexMatch(candidateHex: string | undefined, expectedBuf: Buffer): boolean {
+  if (typeof candidateHex !== 'string' || !SHA256_HEX_RE.test(candidateHex)) {
+    return false;
+  }
+  const candidateBuf = Buffer.from(candidateHex, 'hex');
+  return (
+    candidateBuf.byteLength === expectedBuf.byteLength &&
+    crypto.timingSafeEqual(candidateBuf, expectedBuf)
+  );
 }
 
 export async function getDbRestoreEpoch(db: PrismaClient): Promise<string> {
@@ -492,6 +517,7 @@ export async function createRemotePairingChallenge(
     throw new ScannerRemoteHttpError(500, 'INTERNAL_ERROR', 'تعذر توليد رمز اقتران صالح.');
   }
   const { saltHex, hashHex } = generatePairingSecretHash(normalizedCode);
+  const pairingLookupHex = computePairingLookupTagOrThrow(normalizedCode);
   const challengeId = crypto.randomUUID();
   const expiresAt = new Date(now.getTime() + REMOTE_PAIRING_CHALLENGE_TTL_MS).toISOString();
 
@@ -501,6 +527,7 @@ export async function createRemotePairingChallenge(
     origin,
     pairingSaltHex: saltHex,
     pairingHashHex: hashHex,
+    pairingLookupHex,
     status: 'OPEN',
     attempts: 0,
     maxAttempts: REMOTE_PAIRING_MAX_ATTEMPTS,
@@ -535,24 +562,42 @@ export async function claimRemotePairingChallenge(
   expiresAt: string;
 }> {
   assertRemoteHelperPolicyEnabled(options);
-  assertNotRestoreMode();
-  const origin = assertRemoteOrigin(options.origin);
+  const db = getDb(options);
   const now = getNow(options);
+  await assertRemoteHelperWritesAllowed(db, now);
+  const origin = assertRemoteOrigin(options.origin);
   const storageOpts = { storageRoot: options.storageRoot };
 
-  const rate = await checkAndConsumeRemoteRateLimit(
+  // Enforce per-clientKey cap before origin cap so one noisy client cannot exhaust the origin budget.
+  const clientRate = await checkAndConsumeRemoteRateLimit(
     `pair-claim:${options.clientKey}`,
     REMOTE_PAIRING_RATE_LIMIT_MAX,
     REMOTE_PAIRING_RATE_LIMIT_WINDOW_MS,
     now.getTime(),
     storageOpts
   );
-  if (!rate.allowed) {
+  if (!clientRate.allowed) {
     throw new ScannerRemoteHttpError(
       429,
       'RATE_LIMITED',
       'تم تجاوز الحد الأقصى لمحاولات الاقتران. يرجى الانتظار قليلاً.',
-      { retryAfterSeconds: rate.retryAfterSeconds }
+      { retryAfterSeconds: clientRate.retryAfterSeconds }
+    );
+  }
+
+  const originRate = await checkAndConsumeRemoteRateLimit(
+    `origin:${origin}:pair-claim`,
+    REMOTE_PAIRING_ORIGIN_RATE_LIMIT_MAX,
+    REMOTE_PAIRING_RATE_LIMIT_WINDOW_MS,
+    now.getTime(),
+    storageOpts
+  );
+  if (!originRate.allowed) {
+    throw new ScannerRemoteHttpError(
+      429,
+      'RATE_LIMITED',
+      'تم تجاوز الحد الأقصى لمحاولات الاقتران لهذا الخادم مؤقتاً. يرجى الانتظار قليلاً.',
+      { retryAfterSeconds: originRate.retryAfterSeconds }
     );
   }
 
@@ -563,6 +608,14 @@ export async function claimRemotePairingChallenge(
       'INCOMPATIBLE_PROTOCOL',
       'إصدار بروتوكول برنامج كمبيوتر المكتب غير متوافق مع الخادم.'
     );
+  }
+
+  let targetedChallengeId: string | null = null;
+  if (body.challengeId !== undefined && body.challengeId !== null && body.challengeId !== '') {
+    if (typeof body.challengeId !== 'string' || !UUID_RE.test(body.challengeId.trim())) {
+      throw new ScannerRemoteHttpError(400, 'VALIDATION_ERROR', 'معرف طلب الاقتران غير صالح.');
+    }
+    targetedChallengeId = body.challengeId.trim().toLowerCase();
   }
 
   const normalizedCode = normalizeRemotePairingCode(
@@ -576,53 +629,29 @@ export async function claimRemotePairingChallenge(
   const helperVersion = assertNonEmptyString(body.helperVersion, 'إصدار برنامج المسح', 40);
   const workerSha256 = assertCleanOptionalSha256(body.workerSha256);
 
-  const challengeIds = await listRemoteChallengeIds(storageOpts);
+  const lookupTagBuf = Buffer.from(computePairingLookupTagOrThrow(normalizedCode), 'hex');
   const nowMs = now.getTime();
-  let matchedChallengeId: string | null = null;
-  const openIds: string[] = [];
+  let matchedChallengeId: string | null = targetedChallengeId;
 
-  for (const id of challengeIds) {
-    const ch = await readRemoteChallengeRecord(id, storageOpts);
-    if (!ch || ch.origin !== origin || ch.status !== 'OPEN') continue;
-    const expiresMs = Date.parse(ch.expiresAt);
-    if (!Number.isFinite(expiresMs) || expiresMs <= nowMs || ch.attempts >= ch.maxAttempts) {
-      continue;
-    }
-    openIds.push(id);
-    if (
-      ch.pairingSaltHex &&
-      ch.pairingHashHex &&
-      verifyPairingCode(normalizedCode, ch.pairingSaltHex, ch.pairingHashHex)
-    ) {
+  if (!matchedChallengeId) {
+    const challengeIds = await listRemoteChallengeIds(storageOpts);
+    for (const id of challengeIds) {
+      const ch = await readRemoteChallengeRecord(id, storageOpts);
+      if (!ch || ch.origin !== origin || ch.status !== 'OPEN') continue;
+      const expiresMs = Date.parse(ch.expiresAt);
+      if (!Number.isFinite(expiresMs) || expiresMs <= nowMs || ch.attempts >= ch.maxAttempts) {
+        continue;
+      }
+      // Skip legacy challenges lacking pairingLookupHex; never run scrypt or increment attempts across unrelated challenges.
+      if (!constantTimeHexMatch(ch.pairingLookupHex, lookupTagBuf)) {
+        continue;
+      }
       matchedChallengeId = id;
       break;
     }
   }
 
   if (!matchedChallengeId) {
-    for (const id of openIds) {
-      await withScannerFileLock(
-        `remote-challenge:${id}`,
-        async () => {
-          const ch = await readRemoteChallengeRecord(id, storageOpts);
-          if (!ch || ch.status !== 'OPEN') return;
-          const nextAttempts = ch.attempts + 1;
-          const exhausted = nextAttempts >= ch.maxAttempts;
-          await writeRemoteChallengeRecord(
-            {
-              ...ch,
-              attempts: nextAttempts,
-              status: exhausted ? 'EXPIRED' : 'OPEN',
-              pairingSaltHex: exhausted ? '' : ch.pairingSaltHex,
-              pairingHashHex: exhausted ? '' : ch.pairingHashHex,
-              updatedAt: now.toISOString(),
-            },
-            storageOpts
-          );
-        },
-        storageOpts
-      ).catch(() => {});
-    }
     throw new ScannerRemoteHttpError(
       403,
       'INVALID_PAIRING_CODE',
@@ -630,26 +659,55 @@ export async function claimRemotePairingChallenge(
     );
   }
 
+  const invalidChallengeError = () =>
+    new ScannerRemoteHttpError(
+      403,
+      'INVALID_PAIRING_CODE',
+      'رمز الاقتران غير صحيح أو منتهي الصلاحية أو مستخدم مسبقاً.'
+    );
+
   return await withScannerFileLock(
     `remote-challenge:${matchedChallengeId}`,
     async () => {
       const ch = await readRemoteChallengeRecord(matchedChallengeId!, storageOpts);
       if (!ch || ch.origin !== origin) {
-        throw new ScannerRemoteHttpError(404, 'PAIRING_NOT_FOUND', 'طلب الاقتران غير موجود.');
+        throw invalidChallengeError();
       }
       const expiresMs = Date.parse(ch.expiresAt);
       if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
-        throw new ScannerRemoteHttpError(410, 'PAIRING_EXPIRED', 'انتهت صلاحية رمز الاقتران.');
+        throw invalidChallengeError();
       }
       if (ch.status !== 'OPEN') {
-        throw new ScannerRemoteHttpError(
-          409,
-          'PAIRING_ALREADY_CLAIMED',
-          'تم استهلاك رمز الاقتران هذا من جهاز آخر بالفعل.'
-        );
+        throw invalidChallengeError();
       }
       if (ch.attempts >= ch.maxAttempts) {
-        throw new ScannerRemoteHttpError(403, 'PAIRING_LOCKED', 'تم قفل رمز الاقتران لكثرة المحاولات.');
+        throw invalidChallengeError();
+      }
+
+      const lookupMatches = ch.pairingLookupHex
+        ? constantTimeHexMatch(ch.pairingLookupHex, lookupTagBuf)
+        : targetedChallengeId !== null;
+      const scryptMatches =
+        lookupMatches &&
+        Boolean(ch.pairingSaltHex && ch.pairingHashHex) &&
+        verifyPairingCode(normalizedCode, ch.pairingSaltHex, ch.pairingHashHex);
+
+      if (!scryptMatches) {
+        const nextAttempts = ch.attempts + 1;
+        const exhausted = nextAttempts >= ch.maxAttempts;
+        await writeRemoteChallengeRecord(
+          {
+            ...ch,
+            attempts: nextAttempts,
+            status: exhausted ? 'EXPIRED' : 'OPEN',
+            pairingSaltHex: exhausted ? '' : ch.pairingSaltHex,
+            pairingHashHex: exhausted ? '' : ch.pairingHashHex,
+            pairingLookupHex: exhausted ? '' : ch.pairingLookupHex,
+            updatedAt: now.toISOString(),
+          },
+          storageOpts
+        );
+        throw invalidChallengeError();
       }
 
       const claimSecret = crypto.randomBytes(32).toString('base64url');
@@ -661,6 +719,7 @@ export async function claimRemotePairingChallenge(
         status: 'PENDING_OWNER_CONFIRMATION',
         pairingSaltHex: '',
         pairingHashHex: '',
+        pairingLookupHex: '',
         claimedByLabel: deviceLabel,
         claimedHelperVersion: helperVersion,
         claimedProtocolVersion: REMOTE_HELPER_PROTOCOL_VERSION,
@@ -738,6 +797,7 @@ export async function confirmRemotePairingChallenge(
             status: 'REJECTED',
             pairingSaltHex: '',
             pairingHashHex: '',
+            pairingLookupHex: '',
             claimSecretSaltHex: null,
             claimSecretHashHex: null,
             pendingTokenCiphertext: null,
@@ -853,10 +913,10 @@ export async function completeRemotePairingChallenge(
   | { pending: false; deviceId: string; deviceToken: string; origin: string; deviceLabel: string }
 > {
   assertRemoteHelperPolicyEnabled(options);
-  assertNotRestoreMode();
-  const origin = assertRemoteOrigin(options.origin);
   const db = getDb(options);
   const now = getNow(options);
+  await assertRemoteHelperWritesAllowed(db, now);
+  const origin = assertRemoteOrigin(options.origin);
   const storageOpts = { storageRoot: options.storageRoot };
 
   const rate = await checkAndConsumeRemoteRateLimit(
@@ -975,6 +1035,7 @@ export async function completeRemotePairingChallenge(
           status: 'CONSUMED',
           pairingSaltHex: '',
           pairingHashHex: '',
+          pairingLookupHex: '',
           claimSecretSaltHex: null,
           claimSecretHashHex: null,
           pendingTokenCiphertext: null,
@@ -1070,8 +1131,9 @@ export async function recordRemoteHelperHeartbeat(
   options?: RemoteServiceOptions
 ): Promise<{ serverTime: string; activeBatchId: string | null; rotateRecommended: boolean }> {
   assertRemoteHelperPolicyEnabled(options);
-  assertNotRestoreMode();
+  const db = getDb(options);
   const now = getNow(options);
+  await assertRemoteHelperWritesAllowed(db, now);
   const storageOpts = { storageRoot: options?.storageRoot };
 
   if (body.protocolVersion !== REMOTE_HELPER_PROTOCOL_VERSION) {
@@ -1779,9 +1841,10 @@ export async function reportRemoteBatchProgress(
         return { jobId: validJobId, batchId, state: 'READY_FOR_REVIEW', leaseExpiresAt: null };
       }
 
+      const nextPageNumberBase = Math.max(0, ...orderedExisting.map((p) => p.pageNumber));
       const appended: StoredScannerPageRecord[] = submitted.map((pg, i) => ({
         id: pg.pageId,
-        pageNumber: orderedExisting.length + i + 1,
+        pageNumber: nextPageNumberBase + i + 1,
         orderIndex: orderedExisting.length + i,
         mimeType: pg.mimeType,
         extension: pg.extension,
@@ -1936,6 +1999,14 @@ export async function uploadRemoteScannedPage(
       400,
       'CORRUPT_PAGE_BYTES',
       'محتوى الصفحة الفعلي لا يطابق صورة PNG أو JPEG صالحة.',
+      { faultCode: 'CORRUPT_PAGE_BYTES' }
+    );
+  }
+  if (detectedMime !== contentType) {
+    throw new ScannerRemoteHttpError(
+      400,
+      'CORRUPT_PAGE_BYTES',
+      'صيغة الصفحة المعلنة (Content-Type) لا تطابق توقيع الملف الفعلي.',
       { faultCode: 'CORRUPT_PAGE_BYTES' }
     );
   }

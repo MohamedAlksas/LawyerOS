@@ -34,6 +34,7 @@ Object.assign(process.env, {
   DOCUMENTS_STORAGE_ROOT: T11_E2E_STORAGE_ROOT,
   DOCUMENT_SCAN_POLICY_MODE: 'INITIAL_DEFERRED',
   SCANNER_ADAPTER_MODE: process.env.SCANNER_ADAPTER_MODE || 'simulator',
+  SCANNER_REMOTE_HELPER_ENABLED: process.env.SCANNER_REMOTE_HELPER_ENABLED || '',
 });
 
 export default defineConfig({
@@ -98,6 +99,7 @@ export default defineConfig({
       DOCUMENTS_STORAGE_ROOT: T11_E2E_STORAGE_ROOT,
       DOCUMENT_SCAN_POLICY_MODE: 'INITIAL_DEFERRED',
       SCANNER_ADAPTER_MODE: process.env.SCANNER_ADAPTER_MODE || 'simulator',
+      SCANNER_REMOTE_HELPER_ENABLED: process.env.SCANNER_REMOTE_HELPER_ENABLED || '',
     },
   },
 });
