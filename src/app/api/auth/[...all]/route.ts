@@ -879,12 +879,16 @@ export async function POST(request: NextRequest) {
         },
         { status: 200 }
       );
+      const maxAge = Math.max(
+        1,
+        Math.min(12 * 3600, Math.floor((fresh.expiresAt.getTime() - Date.now()) / 1000))
+      );
       res.cookies.set(activeSessionName, signedValue, {
         path: '/',
         httpOnly: true,
         sameSite: 'lax',
         secure: isHttpsAuthUrl(),
-        maxAge: 12 * 3600,
+        maxAge,
       });
       return res;
     } catch (err) {
@@ -985,12 +989,29 @@ export async function POST(request: NextRequest) {
     }
     const delRes = await auth.handler(boundedRequest);
     if (delRes.ok) {
-      await revokeAllRememberedBrowsersForUser(actorId, {
-        keepSessionId: actorSessionId,
-        actorId,
-        action: 'REVOKE_ALL_REMEMBERED_BROWSERS',
-        reason: 'PASSKEY_DELETED',
-      }).catch(() => {});
+      try {
+        await revokeAllRememberedBrowsersForUser(actorId, {
+          keepSessionId: actorSessionId,
+          actorId,
+          action: 'REVOKE_ALL_REMEMBERED_BROWSERS',
+          reason: 'PASSKEY_DELETED',
+        });
+      } catch (err) {
+        console.error(
+          '[Identity Audit] Failed to revoke remembered browsers after passkey deletion:',
+          redactErrorMessage(err)
+        );
+        const failRes = noStoreJson(
+          {
+            error:
+              'تم حذف مفتاح المرور لكن تعذر إنهاء المتصفحات المتذكَّرة. يرجى إلغاؤها من إعدادات الأمان فوراً أو تغيير كلمة المرور.',
+            code: 'REMEMBERED_BROWSER_REVOCATION_FAILED',
+          },
+          { status: 500 }
+        );
+        clearRememberedBrowserCookies(failRes);
+        return failRes;
+      }
       await auditIdentityOutcome(actorId, 'DELETE_PASSKEY', {
         changedFields: { passkeyId },
       });
@@ -1093,7 +1114,9 @@ export async function POST(request: NextRequest) {
       }
 
       const backupCodes = await regenerateRecoveryCodes(actor, password);
-      return noStoreJson({ backupCodes, status: true }, { status: 200 });
+      const res = noStoreJson({ backupCodes, status: true }, { status: 200 });
+      clearRememberedBrowserCookies(res);
+      return res;
     } catch (err) {
       if (err instanceof AuthenticationError) {
         if (err.code === 'RATE_LIMITED') {
@@ -1383,7 +1406,9 @@ export async function POST(request: NextRequest) {
       if (verifRecord.expiresAt && new Date(verifRecord.expiresAt).getTime() <= Date.now()) {
         const companionCandidates = [
           `2fa-cred-ver-${verifRecord.value}-${rawToken}`,
+          `${REMEMBERED_BROWSER_MFA_INTENT_PREFIX}${verifRecord.value}-${rawToken}`,
           ...candidateIdentifiers.map((id) => `2fa-cred-ver-${verifRecord.value}-${id}`),
+          ...candidateIdentifiers.map((id) => `${REMEMBERED_BROWSER_MFA_INTENT_PREFIX}${verifRecord.value}-${id}`),
         ];
         await prisma.verification.deleteMany({
           where: {
@@ -1791,7 +1816,12 @@ export async function POST(request: NextRequest) {
           actorId: passwordChangeUserId,
           action: 'REVOKE_ALL_REMEMBERED_BROWSERS',
           reason: 'PASSWORD_CHANGED',
-        }).catch(() => {});
+        }).catch((err) => {
+          console.error(
+            '[Identity Audit] Failed to revoke remembered browsers after password change:',
+            redactErrorMessage(err)
+          );
+        });
       }
     }
 

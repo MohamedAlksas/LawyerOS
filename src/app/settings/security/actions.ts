@@ -46,9 +46,12 @@ export type RegenerateBackupCodesResult =
       remainingAttempts?: number;
     };
 
-async function clearRememberedBrowserCookiesInAction(): Promise<void> {
+const SESSION_COOKIE_HTTP = 'better-auth.session_token';
+const SESSION_COOKIE_HTTPS = '__Secure-better-auth.session_token';
+
+async function clearCookiesInAction(names: readonly string[]): Promise<void> {
   const cookieStore = await cookies();
-  for (const name of [REMEMBERED_BROWSER_COOKIE_HTTP, REMEMBERED_BROWSER_COOKIE_HTTPS]) {
+  for (const name of names) {
     cookieStore.set(name, '', {
       path: '/',
       maxAge: 0,
@@ -57,6 +60,22 @@ async function clearRememberedBrowserCookiesInAction(): Promise<void> {
       secure: name.startsWith('__Secure-'),
     });
   }
+}
+
+async function clearRememberedBrowserCookiesInAction(): Promise<void> {
+  await clearCookiesInAction([
+    REMEMBERED_BROWSER_COOKIE_HTTP,
+    REMEMBERED_BROWSER_COOKIE_HTTPS,
+  ]);
+}
+
+async function clearSessionAndRememberedCookiesInAction(): Promise<void> {
+  await clearCookiesInAction([
+    SESSION_COOKIE_HTTP,
+    SESSION_COOKIE_HTTPS,
+    REMEMBERED_BROWSER_COOKIE_HTTP,
+    REMEMBERED_BROWSER_COOKIE_HTTPS,
+  ]);
 }
 
 export async function revokeSessionAction(
@@ -73,6 +92,9 @@ export async function revokeSessionAction(
 
     const actor = await verifyActionSecurity('MANAGE_SECURITY');
     await revokeSession(sessionId, actor);
+    if (sessionId === actor.sessionId) {
+      await clearSessionAndRememberedCookiesInAction();
+    }
     return { success: true };
   } catch (err: unknown) {
     if (err instanceof AuthenticationError) {
@@ -140,7 +162,7 @@ export async function revokeRememberedBrowserAction(
     const actor = await verifyActionSecurity('MANAGE_SECURITY');
     const result = await revokeRememberedBrowser(grantId, actor);
     if (result.revokedCurrent) {
-      await clearRememberedBrowserCookiesInAction();
+      await clearSessionAndRememberedCookiesInAction();
     }
     return { success: true, revokedCurrent: result.revokedCurrent };
   } catch (err: unknown) {
@@ -171,7 +193,7 @@ export async function revokeAllRememberedBrowsersAction(): Promise<RevokeAllReme
     const actor = await verifyActionSecurity('MANAGE_SECURITY');
     const result = await revokeAllRememberedBrowsers(actor);
     if (result.revokedCurrent) {
-      await clearRememberedBrowserCookiesInAction();
+      await clearSessionAndRememberedCookiesInAction();
     }
     return {
       success: true,
@@ -223,6 +245,7 @@ export async function regenerateBackupCodesAction(
 
     const actor = await verifyActionSecurity('MANAGE_SECURITY');
     const freshBackupCodes = await regenerateRecoveryCodes(actor, currentPassword);
+    await clearRememberedBrowserCookiesInAction();
 
     return {
       success: true,
