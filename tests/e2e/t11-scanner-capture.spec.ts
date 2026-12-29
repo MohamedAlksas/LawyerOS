@@ -55,7 +55,10 @@ async function openMatterScanner(page: Page, matterId: string): Promise<void> {
   await expectShellReady(page);
   const desktopTab = page.getByTestId('tab-authorizations');
   const mobileTabSelect = page.getByTestId('matter-tab-select');
-  await expect(desktopTab.or(mobileTabSelect)).toBeVisible();
+  const visibleNav = page.locator(
+    '[data-testid="tab-authorizations"]:visible, [data-testid="matter-tab-select"]:visible'
+  );
+  await expect(visibleNav).toBeVisible();
   if (await mobileTabSelect.isVisible()) {
     await mobileTabSelect.selectOption('authorizations');
   } else {
