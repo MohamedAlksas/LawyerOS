@@ -1,7 +1,13 @@
 import { NextResponse } from 'next/server';
 import { getTrustedOrigins, isTrustedHostHeader } from '@/lib/auth';
 import { getEnv } from '@/lib/env';
-import { ScannerAdapterError, type ScannerFaultCode } from '@/modules/scanner';
+import {
+  REMOTE_HELPER_PROTOCOL_HEADER,
+  REMOTE_HELPER_PROTOCOL_VERSION,
+  ScannerAdapterError,
+  type ScannerFaultCode,
+} from '@/modules/scanner';
+import { ScannerRemoteHttpError } from './scanner-remote-service';
 import {
   DOCUMENT_NO_STORE_HEADERS,
   documentHttpErrorResponse,
@@ -109,6 +115,23 @@ function statusAndCodeForFault(faultCode: ScannerFaultCode): {
 }
 
 export function scannerHttpErrorResponse(error: unknown): NextResponse {
+  if (error instanceof ScannerRemoteHttpError) {
+    const headers: Record<string, string> = { ...DOCUMENT_NO_STORE_HEADERS };
+    if (error.retryAfterSeconds !== undefined) {
+      headers['Retry-After'] = String(Math.max(1, error.retryAfterSeconds));
+    }
+    return NextResponse.json(
+      {
+        success: false,
+        code: error.code,
+        error: error.message,
+        ...(error.faultCode ? { faultCode: error.faultCode } : {}),
+        ...(error.retryable !== undefined ? { retryable: error.retryable } : {}),
+      },
+      { status: error.statusCode, headers }
+    );
+  }
+
   if (isMaintenanceWriteBlockedError(error)) {
     return NextResponse.json(
       { success: false, code: error.code, error: error.message },
@@ -195,4 +218,112 @@ export function scannerHttpErrorResponse(error: unknown): NextResponse {
   }
 
   return documentHttpErrorResponse(error);
+}
+
+export function assertRemoteHelperRequest(request: Request): {
+  origin: string;
+  protocolHeader: string;
+  authorizationHeader: string | null;
+  clientKey: string;
+} {
+  const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase();
+  if (secFetchSite !== undefined && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    throw new ScannerRemoteHttpError(403, 'FORBIDDEN', 'غير مصرح بالوصول من مصدر خارجي.');
+  }
+
+  const trustedOrigins = getTrustedOrigins();
+  const hostHeader = request.headers.get('host');
+  if (hostHeader !== null && !isTrustedHostHeader(hostHeader, trustedOrigins)) {
+    throw new ScannerRemoteHttpError(403, 'FORBIDDEN', 'غير مصرح بالوصول من هذا المضيف.');
+  }
+
+  const originHeader = request.headers.get('origin');
+  let resolvedOrigin: string | null = null;
+  if (originHeader !== null) {
+    const trimmed = originHeader.trim();
+    if (!trustedOrigins.has(trimmed)) {
+      throw new ScannerRemoteHttpError(403, 'FORBIDDEN', 'مصدر الطلب غير موثوق.');
+    }
+    resolvedOrigin = trimmed;
+  } else {
+    const authOrigin = getAuthUrlOriginSafely();
+    if (!authOrigin) {
+      throw new ScannerRemoteHttpError(503, 'ORIGIN_UNAVAILABLE', 'عنوان الخادم غير مضبوط.');
+    }
+    const authProtocol = new URL(authOrigin).protocol;
+    if (hostHeader !== null) {
+      try {
+        const candidate = new URL(`${authProtocol}//${hostHeader}`).origin;
+        if (trustedOrigins.has(candidate)) {
+          resolvedOrigin = candidate;
+        }
+      } catch {
+        resolvedOrigin = null;
+      }
+    } else if (trustedOrigins.has(authOrigin)) {
+      resolvedOrigin = authOrigin;
+    }
+  }
+
+  if (!resolvedOrigin) {
+    throw new ScannerRemoteHttpError(403, 'FORBIDDEN', 'تعذر التحقق من مصدر الطلب.');
+  }
+
+  const protocolHeader = request.headers.get(REMOTE_HELPER_PROTOCOL_HEADER)?.trim() ?? '';
+  if (protocolHeader !== String(REMOTE_HELPER_PROTOCOL_VERSION)) {
+    throw new ScannerRemoteHttpError(
+      426,
+      'INCOMPATIBLE_PROTOCOL',
+      'إصدار بروتوكول برنامج كمبيوتر المكتب غير متوافق مع الخادم.'
+    );
+  }
+
+  const rawIp =
+    request.headers.get('x-real-ip')?.trim() ||
+    request.headers.get('x-forwarded-for')?.split(',', 1)[0]?.trim() ||
+    'direct-client';
+  const clientKey = `${resolvedOrigin}:${rawIp.slice(0, 64)}`;
+
+  return {
+    origin: resolvedOrigin,
+    protocolHeader,
+    authorizationHeader: request.headers.get('authorization'),
+    clientKey,
+  };
+}
+
+export function remoteHelperErrorResponse(error: unknown): NextResponse {
+  if (error instanceof ScannerRemoteHttpError) {
+    const headers: Record<string, string> = { ...DOCUMENT_NO_STORE_HEADERS };
+    if (error.retryAfterSeconds !== undefined) {
+      headers['Retry-After'] = String(Math.max(1, error.retryAfterSeconds));
+    }
+    return NextResponse.json(
+      {
+        ok: false,
+        code: error.code,
+        error: error.message,
+        ...(error.faultCode ? { faultCode: error.faultCode } : {}),
+        ...(error.retryable !== undefined ? { retryable: error.retryable } : {}),
+      },
+      { status: error.statusCode, headers }
+    );
+  }
+
+  if (isMaintenanceWriteBlockedError(error)) {
+    return NextResponse.json(
+      { ok: false, code: error.code, error: error.message },
+      { status: 503, headers: DOCUMENT_NO_STORE_HEADERS }
+    );
+  }
+
+  if (error instanceof ScannerDisabledError) {
+    return NextResponse.json(
+      { ok: false, code: 'SCANNER_DISABLED', reasonCode: error.reasonCode, error: error.message },
+      { status: 503, headers: DOCUMENT_NO_STORE_HEADERS }
+    );
+  }
+
+  const fallback = scannerHttpErrorResponse(error);
+  return fallback;
 }

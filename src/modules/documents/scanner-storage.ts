@@ -19,6 +19,7 @@ import type {
   ScannerJobSettingsDTO,
   ScannerJobState,
   ScannerJobWarningDTO,
+  ScannerPaperSize,
   ScannerRotation,
   ScannerSource,
 } from './scanner-types';
@@ -67,6 +68,103 @@ export interface StoredScannerPageRecord {
   createdAt: string;
 }
 
+export type RemotePairingChallengeStatus =
+  | 'OPEN'
+  | 'PENDING_OWNER_CONFIRMATION'
+  | 'CONFIRMED'
+  | 'REJECTED'
+  | 'CONSUMED'
+  | 'EXPIRED';
+
+export interface StoredRemotePairingChallengeRecord {
+  challengeId: string;
+  actorId: string;
+  origin: string;
+  pairingSaltHex: string;
+  pairingHashHex: string;
+  status: RemotePairingChallengeStatus;
+  attempts: number;
+  maxAttempts: number;
+  claimedByLabel: string | null;
+  claimedHelperVersion: string | null;
+  claimedProtocolVersion: number | null;
+  claimedWorkerSha256: string | null;
+  claimSecretSaltHex: string | null;
+  claimSecretHashHex: string | null;
+  confirmationCode: string | null;
+  confirmedDeviceId: string | null;
+  pendingTokenCiphertext: string | null;
+  pendingTokenIv: string | null;
+  pendingTokenTag: string | null;
+  createdAt: string;
+  expiresAt: string;
+  updatedAt: string;
+  consumedAt: string | null;
+}
+
+export interface StoredRemoteDeviceRecord {
+  deviceId: string;
+  pairingId: string;
+  actorId: string;
+  origin: string;
+  displayName: string;
+  model: string;
+  helperVersion: string | null;
+  protocolVersion: number | null;
+  workerSha256: string | null;
+  status: 'ACTIVE' | 'REVOKED';
+  tokenSaltHex: string;
+  tokenVerifierHex: string;
+  dbRestoreEpoch: string;
+  scannerOnline: boolean;
+  driverAvailable: boolean;
+  supportsDuplex: false;
+  maxAdfSheets: number;
+  lastHeartbeatAt: string | null;
+  rotateAfter: string;
+  createdAt: string;
+  updatedAt: string;
+  revokedAt: string | null;
+}
+
+export interface StoredRemoteRateLimitRecord {
+  windowStartedAtMs: number;
+  count: number;
+}
+
+export interface StoredRemoteSubmittedPage {
+  pageId: string;
+  pageSeq: number;
+  idempotencyKey: string;
+  sha256: string;
+  mimeType: 'image/png' | 'image/jpeg';
+  extension: 'png' | 'jpg';
+  widthPx: number;
+  heightPx: number;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface StoredRemoteScanBatch {
+  batchId: string;
+  batchSeq: number;
+  leaseId: string | null;
+  leaseExpiresAt: string | null;
+  queuedAt: string;
+  claimedAt: string | null;
+  consentGrantedAt: string | null;
+  maxPages: number;
+  source: ScannerSource;
+  colorMode: ScannerColorMode;
+  dpi: number;
+  paperSize: ScannerPaperSize;
+  duplex: false;
+  capturedCount: number;
+  expectedCount: number;
+  submittedPages: Record<string, StoredRemoteSubmittedPage>;
+  targetPageId?: string | null;
+}
+
 export interface StoredScannerJobRecord {
   jobId: string;
   state: ScannerJobState;
@@ -78,6 +176,7 @@ export interface StoredScannerJobRecord {
   proceedingId: string | null;
   deviceId: string;
   pairingId: string;
+  transport?: ScannerDeviceCapabilities['transport'];
   isSynthetic: boolean;
   ephemeralGrantId: string;
   ephemeralGrantExpiresAt: string;
@@ -96,10 +195,16 @@ export interface StoredScannerJobRecord {
   expiresAt: string;
   createdAt: string;
   updatedAt: string;
+  remoteBatch?: StoredRemoteScanBatch | null;
 }
 
 export interface ScannerStorageOptions {
   storageRoot?: string;
+}
+
+export interface ScannerFileLockOptions extends ScannerStorageOptions {
+  waitTimeoutMs?: number;
+  staleMs?: number;
 }
 
 export interface SweepScannerStagingOptions extends ScannerStorageOptions {
@@ -112,6 +217,8 @@ export interface SweepScannerStagingResult {
   reason?: string;
   deletedJobCount: number;
   deletedPairingCount: number;
+  deletedChallengeCount?: number;
+  deletedLockCount?: number;
 }
 
 export interface OpenedScannerPagePreview {
@@ -146,6 +253,10 @@ export function resolveScannerStagingDirs(options?: ScannerStorageOptions): {
   stagingBase: string;
   pairingsDir: string;
   jobsDir: string;
+  locksDir: string;
+  remoteChallengesDir: string;
+  remoteDevicesDir: string;
+  remoteRateLimitsDir: string;
 } {
   const storageRoot = resolveSafeStorageRoot(options?.storageRoot);
   const stagingBase = path.join(storageRoot, SCANNER_STAGING_DIR_NAME);
@@ -154,6 +265,64 @@ export function resolveScannerStagingDirs(options?: ScannerStorageOptions): {
     stagingBase,
     pairingsDir: path.join(stagingBase, 'pairings'),
     jobsDir: path.join(stagingBase, 'jobs'),
+    locksDir: path.join(stagingBase, 'locks'),
+    remoteChallengesDir: path.join(stagingBase, 'remote-challenges'),
+    remoteDevicesDir: path.join(stagingBase, 'remote-devices'),
+    remoteRateLimitsDir: path.join(stagingBase, 'remote-rate-limits'),
+  };
+}
+
+function hashScopeKey(scopeKey: string): string {
+  return crypto.createHash('sha256').update(scopeKey, 'utf8').digest('hex');
+}
+
+function resolveLockFilePath(scopeKey: string, options?: ScannerStorageOptions): {
+  storageRoot: string;
+  filePath: string;
+} {
+  const { storageRoot, stagingBase } = resolveScannerStagingDirs(options);
+  return {
+    storageRoot,
+    filePath: resolveSafeKeyPath(stagingBase, `locks/${hashScopeKey(scopeKey)}.lock`, storageRoot),
+  };
+}
+
+function resolveRemoteChallengePath(challengeId: string, options?: ScannerStorageOptions): {
+  storageRoot: string;
+  filePath: string;
+} {
+  const validId = assertValidUuid(challengeId, 'طلب الاقتران');
+  const { storageRoot, stagingBase } = resolveScannerStagingDirs(options);
+  return {
+    storageRoot,
+    filePath: resolveSafeKeyPath(stagingBase, `remote-challenges/${validId}.json`, storageRoot),
+  };
+}
+
+function resolveRemoteDevicePath(deviceId: string, options?: ScannerStorageOptions): {
+  storageRoot: string;
+  filePath: string;
+} {
+  const validId = assertValidUuid(deviceId, 'الجهاز المقترن');
+  const { storageRoot, stagingBase } = resolveScannerStagingDirs(options);
+  return {
+    storageRoot,
+    filePath: resolveSafeKeyPath(stagingBase, `remote-devices/${validId}.json`, storageRoot),
+  };
+}
+
+function resolveRemoteRateLimitPath(scopeKey: string, options?: ScannerStorageOptions): {
+  storageRoot: string;
+  filePath: string;
+} {
+  const { storageRoot, stagingBase } = resolveScannerStagingDirs(options);
+  return {
+    storageRoot,
+    filePath: resolveSafeKeyPath(
+      stagingBase,
+      `remote-rate-limits/${hashScopeKey(scopeKey)}.json`,
+      storageRoot
+    ),
   };
 }
 
@@ -674,9 +843,321 @@ export async function sweepExpiredScannerStaging(
     }
   }
 
+  let deletedChallengeCount = 0;
+  const challengeIds = await listRemoteChallengeIds(options);
+  for (const challengeId of challengeIds) {
+    const record = await readRemoteChallengeRecord(challengeId, options);
+    if (!record) {
+      continue;
+    }
+    const expiresMs = Date.parse(record.expiresAt);
+    if (
+      !Number.isFinite(expiresMs) ||
+      expiresMs <= nowMs ||
+      record.status === 'CONSUMED' ||
+      record.status === 'REJECTED' ||
+      record.status === 'EXPIRED'
+    ) {
+      const deleted = await deleteRemoteChallengeRecord(challengeId, options);
+      if (deleted) deletedChallengeCount += 1;
+    }
+  }
+
+  let deletedLockCount = 0;
+  const { storageRoot, stagingBase } = resolveScannerStagingDirs(options);
+  const locksDir = resolveSafeKeyPath(stagingBase, 'locks', storageRoot);
+  let lockEntries: fs.Dirent[] = [];
+  try {
+    lockEntries = await fs.promises.readdir(locksDir, { withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw err;
+    }
+  }
+  for (const entry of lockEntries) {
+    if (entry.isSymbolicLink() || !entry.isFile() || !entry.name.endsWith('.lock')) continue;
+    const lockPath = resolveSafeKeyPath(stagingBase, `locks/${entry.name}`, storageRoot);
+    const lockPayload = await readJsonFileSafe<{ expiresAtMs?: unknown }>(lockPath);
+    if (
+      lockPayload &&
+      typeof lockPayload.expiresAtMs === 'number' &&
+      Number.isFinite(lockPayload.expiresAtMs) &&
+      lockPayload.expiresAtMs <= Date.now()
+    ) {
+      const deleted = await unlinkIfExists(lockPath).catch(() => false);
+      if (deleted) deletedLockCount += 1;
+    }
+  }
+
+  const rateLimitsDir = resolveSafeKeyPath(stagingBase, 'remote-rate-limits', storageRoot);
+  let rateEntries: fs.Dirent[] = [];
+  try {
+    rateEntries = await fs.promises.readdir(rateLimitsDir, { withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw err;
+    }
+  }
+  for (const entry of rateEntries) {
+    if (entry.isSymbolicLink() || !entry.isFile() || !entry.name.endsWith('.json')) continue;
+    const ratePath = resolveSafeKeyPath(stagingBase, `remote-rate-limits/${entry.name}`, storageRoot);
+    const ratePayload = await readJsonFileSafe<StoredRemoteRateLimitRecord>(ratePath);
+    if (
+      ratePayload &&
+      typeof ratePayload.windowStartedAtMs === 'number' &&
+      Number.isFinite(ratePayload.windowStartedAtMs) &&
+      nowMs - ratePayload.windowStartedAtMs >= 60 * 60 * 1000
+    ) {
+      await unlinkIfExists(ratePath).catch(() => false);
+    }
+  }
+
   return {
     skipped: false,
     deletedJobCount,
     deletedPairingCount,
+    deletedChallengeCount,
+    deletedLockCount,
   };
+}
+
+interface StoredFileLockPayload {
+  lockId: string;
+  pid: number;
+  acquiredAtMs: number;
+  expiresAtMs: number;
+}
+
+export async function withScannerFileLock<T>(
+  scopeKey: string,
+  fn: () => Promise<T>,
+  options?: ScannerFileLockOptions
+): Promise<T> {
+  const waitTimeoutMs = Math.max(200, options?.waitTimeoutMs ?? 5_000);
+  const staleMs = Math.max(1_000, options?.staleMs ?? 15_000);
+  const { storageRoot, filePath: lockPath } = resolveLockFilePath(scopeKey, options);
+  await ensurePrivateDir(path.dirname(lockPath), storageRoot);
+
+  const lockId = crypto.randomUUID();
+  const deadlineMs = Date.now() + waitTimeoutMs;
+  let acquired = false;
+
+  while (!acquired) {
+    const acquiredAtMs = Date.now();
+    const payload: StoredFileLockPayload = {
+      lockId,
+      pid: process.pid,
+      acquiredAtMs,
+      expiresAtMs: acquiredAtMs + staleMs,
+    };
+
+    let handle: fs.promises.FileHandle | null = null;
+    try {
+      handle = await fs.promises.open(lockPath, 'wx', 0o600);
+      if (process.platform !== 'win32') {
+        await handle.chmod(0o600).catch(() => {});
+      }
+      await writeAll(handle, Buffer.from(JSON.stringify(payload), 'utf8'));
+      await handle.sync();
+      await handle.close();
+      handle = null;
+      acquired = true;
+    } catch (err) {
+      if (handle) {
+        await handle.close().catch(() => {});
+        handle = null;
+        await unlinkIfExists(lockPath).catch(() => {});
+      }
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'EEXIST') {
+        throw err;
+      }
+
+      const existing = await readJsonFileSafe<StoredFileLockPayload>(lockPath);
+      const nowMs = Date.now();
+      if (
+        existing &&
+        typeof existing.expiresAtMs === 'number' &&
+        Number.isFinite(existing.expiresAtMs) &&
+        existing.expiresAtMs <= nowMs
+      ) {
+        await unlinkIfExists(lockPath).catch(() => {});
+        continue;
+      }
+
+      if (nowMs >= deadlineMs) {
+        throw new DocumentStoragePathError(
+          'تعذر الحصول على قفل عملية المسح الضوئي بسبب عملية متزامنة. يرجى المحاولة مجدداً.'
+        );
+      }
+
+      const jitterMs = 20 + crypto.randomInt(41);
+      await new Promise((resolve) => setTimeout(resolve, jitterMs));
+    }
+  }
+
+  try {
+    return await fn();
+  } finally {
+    const current = await readJsonFileSafe<StoredFileLockPayload>(lockPath);
+    if (current && current.lockId === lockId) {
+      await unlinkIfExists(lockPath).catch(() => {});
+    }
+  }
+}
+
+export async function writeRemoteChallengeRecord(
+  record: StoredRemotePairingChallengeRecord,
+  options?: ScannerStorageOptions
+): Promise<void> {
+  const { storageRoot, filePath } = resolveRemoteChallengePath(record.challengeId, options);
+  await writeAtomicFile(filePath, Buffer.from(JSON.stringify(record), 'utf8'), storageRoot);
+}
+
+export async function readRemoteChallengeRecord(
+  challengeId: string,
+  options?: ScannerStorageOptions
+): Promise<StoredRemotePairingChallengeRecord | null> {
+  const { filePath } = resolveRemoteChallengePath(challengeId, options);
+  return await readJsonFileSafe<StoredRemotePairingChallengeRecord>(filePath);
+}
+
+export async function listRemoteChallengeIds(
+  options?: ScannerStorageOptions
+): Promise<string[]> {
+  const { storageRoot, stagingBase } = resolveScannerStagingDirs(options);
+  const dir = resolveSafeKeyPath(stagingBase, 'remote-challenges', storageRoot);
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
+  }
+  const ids: string[] = [];
+  for (const entry of entries) {
+    if (entry.isSymbolicLink() || !entry.isFile() || !entry.name.endsWith('.json')) continue;
+    const base = entry.name.slice(0, -'.json'.length);
+    if (UUID_RE.test(base)) {
+      ids.push(base.toLowerCase());
+    }
+  }
+  ids.sort();
+  return ids;
+}
+
+export async function deleteRemoteChallengeRecord(
+  challengeId: string,
+  options?: ScannerStorageOptions
+): Promise<boolean> {
+  const { filePath } = resolveRemoteChallengePath(challengeId, options);
+  try {
+    const st = await fs.promises.lstat(filePath);
+    if (st.isSymbolicLink()) {
+      throw new DocumentStoragePathError('تم رفض حذف رابط رمزي داخل مجلد تحديات الاقتران.');
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
+  }
+  return await unlinkIfExists(filePath);
+}
+
+export async function writeRemoteDeviceRecord(
+  record: StoredRemoteDeviceRecord,
+  options?: ScannerStorageOptions
+): Promise<void> {
+  const { storageRoot, filePath } = resolveRemoteDevicePath(record.deviceId, options);
+  await writeAtomicFile(filePath, Buffer.from(JSON.stringify(record), 'utf8'), storageRoot);
+}
+
+export async function readRemoteDeviceRecord(
+  deviceId: string,
+  options?: ScannerStorageOptions
+): Promise<StoredRemoteDeviceRecord | null> {
+  const { filePath } = resolveRemoteDevicePath(deviceId, options);
+  return await readJsonFileSafe<StoredRemoteDeviceRecord>(filePath);
+}
+
+export async function listRemoteDeviceIds(options?: ScannerStorageOptions): Promise<string[]> {
+  const { storageRoot, stagingBase } = resolveScannerStagingDirs(options);
+  const dir = resolveSafeKeyPath(stagingBase, 'remote-devices', storageRoot);
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
+  }
+  const ids: string[] = [];
+  for (const entry of entries) {
+    if (entry.isSymbolicLink() || !entry.isFile() || !entry.name.endsWith('.json')) continue;
+    const base = entry.name.slice(0, -'.json'.length);
+    if (UUID_RE.test(base)) {
+      ids.push(base.toLowerCase());
+    }
+  }
+  ids.sort();
+  return ids;
+}
+
+export async function deleteRemoteDeviceRecord(
+  deviceId: string,
+  options?: ScannerStorageOptions
+): Promise<boolean> {
+  const { filePath } = resolveRemoteDevicePath(deviceId, options);
+  try {
+    const st = await fs.promises.lstat(filePath);
+    if (st.isSymbolicLink()) {
+      throw new DocumentStoragePathError('تم رفض حذف رابط رمزي داخل مجلد الأجهزة البعيدة.');
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
+  }
+  return await unlinkIfExists(filePath);
+}
+
+export async function checkAndConsumeRemoteRateLimit(
+  scopeKey: string,
+  maxCount: number,
+  windowMs: number,
+  nowMs: number,
+  options?: ScannerStorageOptions
+): Promise<{ allowed: boolean; count: number; retryAfterSeconds: number }> {
+  return await withScannerFileLock(
+    `rate-limit:${scopeKey}`,
+    async () => {
+      const { storageRoot, filePath } = resolveRemoteRateLimitPath(scopeKey, options);
+      const existing = await readJsonFileSafe<StoredRemoteRateLimitRecord>(filePath);
+      if (
+        !existing ||
+        typeof existing.windowStartedAtMs !== 'number' ||
+        !Number.isFinite(existing.windowStartedAtMs) ||
+        nowMs - existing.windowStartedAtMs >= windowMs ||
+        nowMs < existing.windowStartedAtMs
+      ) {
+        const next: StoredRemoteRateLimitRecord = { windowStartedAtMs: nowMs, count: 1 };
+        await writeAtomicFile(filePath, Buffer.from(JSON.stringify(next), 'utf8'), storageRoot);
+        return { allowed: true, count: 1, retryAfterSeconds: 0 };
+      }
+
+      if (existing.count >= maxCount) {
+        const retryAfterMs = Math.max(1_000, existing.windowStartedAtMs + windowMs - nowMs);
+        return {
+          allowed: false,
+          count: existing.count,
+          retryAfterSeconds: Math.ceil(retryAfterMs / 1_000),
+        };
+      }
+
+      const next: StoredRemoteRateLimitRecord = {
+        windowStartedAtMs: existing.windowStartedAtMs,
+        count: existing.count + 1,
+      };
+      await writeAtomicFile(filePath, Buffer.from(JSON.stringify(next), 'utf8'), storageRoot);
+      return { allowed: true, count: next.count, retryAfterSeconds: 0 };
+    },
+    options
+  );
 }

@@ -1,0 +1,1023 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { NextRequest } from 'next/server';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { getAuth, getPrismaClient } from '@/lib/auth';
+import { getEnv } from '@/lib/env';
+import { addProceeding, openMatter } from '@/modules/matters/matter-service';
+import {
+  REMOTE_HELPER_PROTOCOL_HEADER,
+  REMOTE_HELPER_PROTOCOL_VERSION,
+  inspectAssembledPdfStructure,
+  padValidPngToSize,
+  renderSyntheticSheetPng,
+} from '@/modules/scanner';
+import { MAX_DOCUMENT_BYTES } from '@/modules/documents/document-types';
+import {
+  readScannerJobRecord,
+  writeScannerJobRecord,
+} from '@/modules/documents/scanner-storage';
+import {
+  cancelScanJob,
+  captureScanBatch,
+  createScanJob,
+  finalizeScanJob,
+  getScanJob,
+  getScannerStatus,
+  mutateScanJobPages,
+} from '@/modules/documents/scanner-service';
+import {
+  claimRemoteScanBatch,
+  reconcileRemoteHelperJobs,
+  revokeRemoteDevice,
+} from '@/modules/documents/scanner-remote-service';
+import type { FinalizeScanJobResultDTO, ScannerStatusDTO } from '@/modules/documents/scanner-types';
+import { GET as getStatusRoute } from '@/app/api/documents/scanner/status/route';
+import { POST as postChallengeRoute } from '@/app/api/documents/scanner/remote/pairing/challenge/route';
+import { POST as postConfirmRoute } from '@/app/api/documents/scanner/remote/pairing/confirm/route';
+import { POST as postPairClaimRoute } from '@/app/api/documents/scanner/helper/pair/claim/route';
+import { POST as postPairCompleteRoute } from '@/app/api/documents/scanner/helper/pair/complete/route';
+import { POST as postHeartbeatRoute } from '@/app/api/documents/scanner/helper/heartbeat/route';
+import { POST as postJobClaimRoute } from '@/app/api/documents/scanner/helper/jobs/claim/route';
+import { POST as postJobProgressRoute } from '@/app/api/documents/scanner/helper/jobs/[jobId]/progress/route';
+import { POST as postJobPagesRoute } from '@/app/api/documents/scanner/helper/jobs/[jobId]/pages/route';
+import { GET as getDocumentContentRoute } from '@/app/api/documents/[id]/content/route';
+import {
+  cleanupPartyFixtures,
+  createSyntheticActor,
+  createSyntheticMaintainer,
+  setupTestEncryptionKeys,
+} from '../helpers/party-test-helper';
+import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
+import { deleteAuditEventsForTest } from '../helpers/test-db';
+import { makePngChunk } from '../helpers/synthetic-files';
+
+function signSessionTokenCookie(token: string, secret: string): string {
+  const sig = crypto.createHmac('sha256', secret).update(token).digest('base64');
+  return `better-auth.session_token=${encodeURIComponent(`${token}.${sig}`)}`;
+}
+
+function sha256Hex(buf: Buffer): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function buildOversizedHeaderPng(): Buffer {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(5000, 0);
+  ihdr.writeUInt32BE(5000, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const idat = Buffer.from([0x78, 0x9c, 0x63, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01]);
+  return Buffer.concat([sig, makePngChunk('IHDR', ihdr), makePngChunk('IDAT', idat), makePngChunk('IEND', Buffer.alloc(0))]);
+}
+
+describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasing, consent & restore epoch)', () => {
+  const prisma = getPrismaClient();
+  const runSuffix = crypto.randomUUID().slice(0, 8);
+
+  const owner = createSyntheticActor({
+    id: `t20r-owner-${runSuffix}`,
+    name: 'الأستاذ كريم المحامي اختبار عن بعد',
+    email: `t20r.owner.${runSuffix}@lawoffice.test`,
+    sessionId: `t20r-sess-owner-${runSuffix}`,
+  });
+  const ownerRefreshed = {
+    ...owner,
+    sessionId: `t20r-sess-owner-new-${runSuffix}`,
+  };
+  const owner2 = createSyntheticActor({
+    id: `t20r-owner2-${runSuffix}`,
+    name: 'محامٍ آخر اختبار عن بعد',
+    email: `t20r.owner2.${runSuffix}@lawoffice.test`,
+    sessionId: `t20r-sess-owner2-${runSuffix}`,
+  });
+  const maintainer = createSyntheticMaintainer({
+    id: `t20r-maint-${runSuffix}`,
+    email: `t20r.maint.${runSuffix}@lawoffice.test`,
+    sessionId: `t20r-sess-maint-${runSuffix}`,
+  });
+
+  let storageRoot: string;
+  let prevStorageRootEnv: string | undefined;
+  let prevScannerModeEnv: string | undefined;
+  let prevRemoteEnabledEnv: string | undefined;
+  let prevScanPolicyEnv: string | undefined;
+  let prevRestoreModeEnv: string | undefined;
+  let trustedOrigin: string;
+  let trustedHost: string;
+
+  let ownerCookie: string;
+  let owner2Cookie: string;
+  let maintainerCookie: string;
+
+  let courtId: string;
+  let partyId: string;
+  let matterAId: string;
+  let proceedingA1Id: string;
+
+  const createdUserIds: string[] = [];
+  const createdCourtIds: string[] = [];
+  const createdPartyIds: string[] = [];
+  const createdMatterIds: string[] = [];
+  const createdDocumentIds: string[] = [];
+  const createdRestoreIds: string[] = [];
+
+  function makeBrowserReq(
+    urlPath: string,
+    init: {
+      method?: string;
+      cookie?: string | null;
+      origin?: string | null;
+      host?: string | null;
+      body?: unknown;
+    } = {}
+  ): NextRequest {
+    const method = init.method ?? 'GET';
+    const headers = new Headers();
+    headers.set('host', init.host === undefined ? trustedHost : (init.host ?? ''));
+    if (init.cookie) headers.set('cookie', init.cookie);
+    if (init.origin === undefined && method !== 'GET') headers.set('origin', trustedOrigin);
+    else if (init.origin) headers.set('origin', init.origin);
+    let bodyStr: string | undefined;
+    if (init.body !== undefined) {
+      headers.set('content-type', 'application/json');
+      bodyStr = JSON.stringify(init.body);
+    }
+    return new NextRequest(`${trustedOrigin}${urlPath}`, { method, headers, body: bodyStr });
+  }
+
+  function makeHelperReq(
+    urlPath: string,
+    init: {
+      token?: string | null;
+      cookie?: string | null;
+      protocolVersion?: string | null;
+      origin?: string | null;
+      host?: string | null;
+      clientIp?: string;
+      jsonBody?: unknown;
+      binaryBody?: Buffer;
+      contentType?: string;
+      extraHeaders?: Record<string, string>;
+    } = {}
+  ): NextRequest {
+    const headers = new Headers();
+    headers.set('host', init.host === undefined ? trustedHost : (init.host ?? ''));
+    if (init.origin) headers.set('origin', init.origin);
+    if (init.protocolVersion !== null) {
+      headers.set(
+        REMOTE_HELPER_PROTOCOL_HEADER,
+        init.protocolVersion ?? String(REMOTE_HELPER_PROTOCOL_VERSION)
+      );
+    }
+    if (init.token) headers.set('authorization', `Bearer ${init.token}`);
+    if (init.cookie) headers.set('cookie', init.cookie);
+    if (init.clientIp) headers.set('x-real-ip', init.clientIp);
+    if (init.extraHeaders) {
+      for (const [k, v] of Object.entries(init.extraHeaders)) {
+        headers.set(k, v);
+      }
+    }
+
+    if (init.binaryBody !== undefined) {
+      headers.set('content-type', init.contentType ?? 'image/png');
+      return new NextRequest(`${trustedOrigin}${urlPath}`, {
+        method: 'POST',
+        headers,
+        body: new Uint8Array(init.binaryBody),
+      });
+    }
+    headers.set('content-type', init.contentType ?? 'application/json');
+    return new NextRequest(`${trustedOrigin}${urlPath}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(init.jsonBody ?? {}),
+    });
+  }
+
+  async function pairRemoteDeviceViaRoutes(actorObj = owner, cookieStr = ownerCookie, clientIp = `10.0.0.${Math.floor(Math.random() * 200) + 1}`) {
+    const chRes = await postChallengeRoute(
+      makeBrowserReq('/api/documents/scanner/remote/pairing/challenge', {
+        method: 'POST',
+        cookie: cookieStr,
+        body: { displayName: `كمبيوتر مكتب ${runSuffix}` },
+      })
+    );
+    expect(chRes.status).toBe(201);
+    const chData = ((await chRes.json()) as {
+      success: true;
+      data: { challengeId: string; pairingCode: string; expiresAt: string };
+    }).data;
+
+    const clRes = await postPairClaimRoute(
+      makeHelperReq('/api/documents/scanner/helper/pair/claim', {
+        clientIp,
+        jsonBody: {
+          pairingCode: chData.pairingCode,
+          deviceLabel: `Office Win11 ${runSuffix}`,
+          helperVersion: '1.0.0',
+          protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION,
+        },
+      })
+    );
+    expect(clRes.status).toBe(200);
+    const clData = ((await clRes.json()) as {
+      ok: true;
+      data: { challengeId: string; claimSecret: string; confirmationCode: string };
+    }).data;
+
+    // Pending confirmation returns 202 and cannot access helper routes yet
+    const pendingComp = await postPairCompleteRoute(
+      makeHelperReq('/api/documents/scanner/helper/pair/complete', {
+        clientIp,
+        jsonBody: { challengeId: clData.challengeId, claimSecret: clData.claimSecret },
+      })
+    );
+    expect(pendingComp.status).toBe(202);
+
+    const confRes = await postConfirmRoute(
+      makeBrowserReq('/api/documents/scanner/remote/pairing/confirm', {
+        method: 'POST',
+        cookie: cookieStr,
+        body: {
+          challengeId: clData.challengeId,
+          action: 'CONFIRM',
+          displayName: `كمبيوتر مكتب مؤكد ${runSuffix}`,
+        },
+      })
+    );
+    expect(confRes.status).toBe(200);
+    const confData = ((await confRes.json()) as {
+      success: true;
+      data: { status: 'CONFIRMED'; device: { deviceId: string } };
+    }).data;
+    expect(confData.status).toBe('CONFIRMED');
+
+    const compRes = await postPairCompleteRoute(
+      makeHelperReq('/api/documents/scanner/helper/pair/complete', {
+        clientIp,
+        jsonBody: { challengeId: clData.challengeId, claimSecret: clData.claimSecret },
+      })
+    );
+    expect(compRes.status).toBe(200);
+    const compData = ((await compRes.json()) as {
+      ok: true;
+      data: { deviceId: string; deviceToken: string; origin: string; deviceLabel: string };
+    }).data;
+
+    // One-time retrieval: replay MUST fail with 409
+    const replayRes = await postPairCompleteRoute(
+      makeHelperReq('/api/documents/scanner/helper/pair/complete', {
+        clientIp,
+        jsonBody: { challengeId: clData.challengeId, claimSecret: clData.claimSecret },
+      })
+    );
+    expect(replayRes.status).toBe(409);
+    expect(actorObj.id).toBeTruthy();
+
+    return {
+      pairingCode: chData.pairingCode,
+      claimSecret: clData.claimSecret,
+      confirmationCode: clData.confirmationCode,
+      challengeId: clData.challengeId,
+      deviceId: compData.deviceId,
+      deviceToken: compData.deviceToken,
+    };
+  }
+
+  async function resetRateLimitFiles(): Promise<void> {
+    const rlDir = path.join(storageRoot, 'scanner-staging', 'remote-rate-limits');
+    if (fs.existsSync(rlDir)) {
+      fs.rmSync(rlDir, { recursive: true, force: true });
+    }
+  }
+
+  beforeAll(async () => {
+    setupTestEncryptionKeys();
+    storageRoot = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-t20-remote-${runSuffix}-`));
+    prevStorageRootEnv = process.env.DOCUMENTS_STORAGE_ROOT;
+    prevScannerModeEnv = process.env.SCANNER_ADAPTER_MODE;
+    prevRemoteEnabledEnv = process.env.SCANNER_REMOTE_HELPER_ENABLED;
+    prevScanPolicyEnv = process.env.DOCUMENT_SCAN_POLICY_MODE;
+    prevRestoreModeEnv = process.env.RESTORE_MODE;
+
+    process.env.DOCUMENTS_STORAGE_ROOT = storageRoot;
+    process.env.SCANNER_ADAPTER_MODE = 'remote_windows_helper';
+    process.env.SCANNER_REMOTE_HELPER_ENABLED = 'true';
+    process.env.DOCUMENT_SCAN_POLICY_MODE = 'INITIAL_DEFERRED';
+    delete process.env.RESTORE_MODE;
+
+    getAuth();
+    const env = getEnv();
+    trustedOrigin = new URL(env.BETTER_AUTH_URL).origin;
+    trustedHost = new URL(trustedOrigin).host;
+
+    await prisma.user.createMany({
+      data: [
+        { id: owner.id, name: owner.name, email: owner.email, emailVerified: true, role: 'OWNER', twoFactorEnabled: true, credentialVersion: 1 },
+        { id: owner2.id, name: owner2.name, email: owner2.email, emailVerified: true, role: 'OWNER', twoFactorEnabled: true, credentialVersion: 1 },
+        { id: maintainer.id, name: maintainer.name, email: maintainer.email, emailVerified: true, role: 'MAINTAINER', twoFactorEnabled: false, credentialVersion: 1 },
+      ],
+    });
+    createdUserIds.push(owner.id, owner2.id, maintainer.id);
+
+    await prisma.twoFactor.createMany({
+      data: [
+        { id: crypto.randomUUID(), userId: owner.id, secret: 'SYNTH_T20R_TOTP_1', backupCodes: '[]', verified: true },
+        { id: crypto.randomUUID(), userId: owner2.id, secret: 'SYNTH_T20R_TOTP_2', backupCodes: '[]', verified: true },
+      ],
+    });
+
+    const ownerToken = crypto.randomBytes(24).toString('hex');
+    const ownerRefreshedToken = crypto.randomBytes(24).toString('hex');
+    const owner2Token = crypto.randomBytes(24).toString('hex');
+    const maintToken = crypto.randomBytes(24).toString('hex');
+    const futureExp = new Date(Date.now() + 6 * 60 * 60 * 1000);
+
+    await prisma.session.createMany({
+      data: [
+        { id: owner.sessionId, userId: owner.id, token: ownerToken, expiresAt: futureExp, credentialVersion: 1 },
+        { id: ownerRefreshed.sessionId, userId: owner.id, token: ownerRefreshedToken, expiresAt: futureExp, credentialVersion: 1 },
+        { id: owner2.sessionId, userId: owner2.id, token: owner2Token, expiresAt: futureExp, credentialVersion: 1 },
+        { id: maintainer.sessionId, userId: maintainer.id, token: maintToken, expiresAt: futureExp, credentialVersion: 1 },
+      ],
+    });
+    ownerCookie = signSessionTokenCookie(ownerToken, env.BETTER_AUTH_SECRET);
+    owner2Cookie = signSessionTokenCookie(owner2Token, env.BETTER_AUTH_SECRET);
+    maintainerCookie = signSessionTokenCookie(maintToken, env.BETTER_AUTH_SECRET);
+
+    const ts = Date.now();
+    const court = await prisma.court.create({
+      data: {
+        name: `محكمة اختبار الربط البعيد T20 ${ts}`,
+        code: `T20H-${ts.toString().slice(-4)}`,
+        isActive: true,
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    courtId = court.id;
+    createdCourtIds.push(courtId);
+
+    const party = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: `موكل سري للغاية لا يجب تسريبه ${ts}`,
+        nameNormalized: `موكل سري للغايه لا يجب تسريبه ${ts}`,
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    partyId = party.id;
+    createdPartyIds.push(partyId);
+
+    const mA = await openMatter(owner, {
+      title: `ملف سري لا يجب ظهوره للمساعد ${ts}`,
+      kind: 'LITIGATION',
+      initialClientId: partyId,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    matterAId = mA.matter.id;
+    createdMatterIds.push(matterAId);
+
+    const pA1 = await addProceeding(owner, {
+      matterId: matterAId,
+      courtId,
+      instance: 'FIRST_INSTANCE',
+      numberText: '7777',
+      yearLabel: '2026',
+      registerType: 'مدني كلي',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    proceedingA1Id = pA1.id;
+  });
+
+  afterAll(async () => {
+    if (prevStorageRootEnv === undefined) delete process.env.DOCUMENTS_STORAGE_ROOT;
+    else process.env.DOCUMENTS_STORAGE_ROOT = prevStorageRootEnv;
+    if (prevScannerModeEnv === undefined) delete process.env.SCANNER_ADAPTER_MODE;
+    else process.env.SCANNER_ADAPTER_MODE = prevScannerModeEnv;
+    if (prevRemoteEnabledEnv === undefined) delete process.env.SCANNER_REMOTE_HELPER_ENABLED;
+    else process.env.SCANNER_REMOTE_HELPER_ENABLED = prevRemoteEnabledEnv;
+    if (prevScanPolicyEnv === undefined) delete process.env.DOCUMENT_SCAN_POLICY_MODE;
+    else process.env.DOCUMENT_SCAN_POLICY_MODE = prevScanPolicyEnv;
+    if (prevRestoreModeEnv === undefined) delete process.env.RESTORE_MODE;
+    else process.env.RESTORE_MODE = prevRestoreModeEnv;
+
+    if (createdRestoreIds.length > 0) {
+      await prisma.restoreVerificationRecord.deleteMany({ where: { id: { in: createdRestoreIds } } });
+    }
+
+    const actorIds = [owner.id, owner2.id, maintainer.id];
+    const ownedDocs = await prisma.document.findMany({
+      where: {
+        OR: [
+          ...(createdDocumentIds.length > 0 ? [{ id: { in: createdDocumentIds } }] : []),
+          { createdById: { in: actorIds } },
+        ],
+      },
+      select: { id: true },
+    });
+    const allDocIds = ownedDocs.map((d) => d.id);
+    if (allDocIds.length > 0) {
+      await prisma.backupFilePin.deleteMany({ where: { documentVersion: { documentId: { in: allDocIds } } } });
+    }
+    await prisma.uploadAttempt.deleteMany({
+      where: {
+        OR: [
+          ...(allDocIds.length > 0 ? [{ documentId: { in: allDocIds } }] : []),
+          { actorId: { in: actorIds } },
+        ],
+      },
+    });
+    if (allDocIds.length > 0) {
+      await prisma.document.updateMany({ where: { id: { in: allDocIds } }, data: { currentVersionId: null } });
+      await prisma.documentVersion.deleteMany({ where: { documentId: { in: allDocIds } } });
+      await prisma.document.deleteMany({ where: { id: { in: allDocIds } } });
+    }
+    await deleteAuditEventsForTest(prisma, { userId: { in: actorIds } });
+    await prisma.idempotencyRecord.deleteMany({ where: { actorId: { in: actorIds } } });
+    await cleanupMatterFixtures(prisma, createdMatterIds);
+    await cleanupPartyFixtures(prisma, createdPartyIds);
+    await cleanupReferenceFixtures(prisma, { courtIds: createdCourtIds });
+    if (createdUserIds.length > 0) {
+      await prisma.session.deleteMany({ where: { userId: { in: createdUserIds } } });
+      await prisma.twoFactor.deleteMany({ where: { userId: { in: createdUserIds } } });
+      await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
+    }
+    if (storageRoot && fs.existsSync(storageRoot)) {
+      fs.rmSync(storageRoot, { recursive: true, force: true });
+    }
+  });
+  it('enforces two-step pairing, rate limit, 5-attempt lockout, hijack rejection, REJECT wipe, and auth/protocol boundaries', async () => {
+    await resetRateLimitFiles();
+
+    // 403 MAINTAINER & 401 cookie-only / 426 missing protocol / 403 wrong origin/host
+    expect(
+      (await postChallengeRoute(makeBrowserReq('/api/documents/scanner/remote/pairing/challenge', { method: 'POST', cookie: maintainerCookie, body: {} }))).status
+    ).toBe(403);
+    expect(
+      (await postHeartbeatRoute(makeHelperReq('/api/documents/scanner/helper/heartbeat', { protocolVersion: null, cookie: ownerCookie }))).status
+    ).toBe(426);
+    expect(
+      (await postHeartbeatRoute(makeHelperReq('/api/documents/scanner/helper/heartbeat', { protocolVersion: '99', cookie: ownerCookie }))).status
+    ).toBe(426);
+    expect(
+      (await postHeartbeatRoute(makeHelperReq('/api/documents/scanner/helper/heartbeat', { cookie: ownerCookie }))).status
+    ).toBe(401);
+    expect(
+      (await postHeartbeatRoute(makeHelperReq('/api/documents/scanner/helper/heartbeat', { origin: 'https://evil.example', cookie: ownerCookie }))).status
+    ).toBe(403);
+    const badHostReq = makeHelperReq('/api/documents/scanner/helper/heartbeat', { host: 'evil.example' });
+    expect(badHostReq.headers.get('host')).toBe('evil.example');
+    expect((await postHeartbeatRoute(badHostReq)).status).toBe(403);
+
+    // Rate limit challenge creation (5 per 10 minutes -> 6th returns 429)
+    let lastCode = '';
+    for (let i = 0; i < 5; i++) {
+      const r = await postChallengeRoute(
+        makeBrowserReq('/api/documents/scanner/remote/pairing/challenge', {
+          method: 'POST',
+          cookie: ownerCookie,
+          body: { displayName: `PC-${i}` },
+        })
+      );
+      expect(r.status).toBe(201);
+      lastCode = ((await r.json()) as { success: true; data: { pairingCode: string } }).data.pairingCode;
+    }
+    const r6 = await postChallengeRoute(
+      makeBrowserReq('/api/documents/scanner/remote/pairing/challenge', {
+        method: 'POST',
+        cookie: ownerCookie,
+        body: { displayName: 'PC-6' },
+      })
+    );
+    expect(r6.status).toBe(429);
+
+    // 5-attempt lockout on wrong pairing code (distinct client IP per attempt avoids tripping IP rate limit before lockout)
+    for (let i = 0; i < 5; i++) {
+      const bad = await postPairClaimRoute(
+        makeHelperReq('/api/documents/scanner/helper/pair/claim', {
+          clientIp: `198.51.100.${i + 1}`,
+          jsonBody: {
+            pairingCode: 'AAAA-BBBB-CCCC',
+            deviceLabel: 'Attacker PC',
+            helperVersion: '1.0.0',
+            protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION,
+          },
+        })
+      );
+      expect(bad.status).toBe(403);
+    }
+    // Locked code now fails even with the real code
+    const lockedRes = await postPairClaimRoute(
+      makeHelperReq('/api/documents/scanner/helper/pair/claim', {
+        clientIp: '198.51.100.99',
+        jsonBody: {
+          pairingCode: lastCode,
+          deviceLabel: 'Late PC',
+          helperVersion: '1.0.0',
+          protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION,
+        },
+      })
+    );
+    expect(lockedRes.status).toBe(403);
+
+    // Reset rate limit to verify REJECT wipe & wrong-owner confirm 403
+    await resetRateLimitFiles();
+    const rejCh = ((await (await postChallengeRoute(
+      makeBrowserReq('/api/documents/scanner/remote/pairing/challenge', {
+        method: 'POST',
+        cookie: ownerCookie,
+        body: { displayName: 'Reject PC' },
+      })
+    )).json()) as { success: true; data: { challengeId: string; pairingCode: string } }).data;
+    const rejClaim = ((await (await postPairClaimRoute(
+      makeHelperReq('/api/documents/scanner/helper/pair/claim', {
+        clientIp: '203.0.113.10',
+        jsonBody: {
+          pairingCode: rejCh.pairingCode,
+          deviceLabel: 'Reject PC',
+          helperVersion: '1.0.0',
+          protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION,
+        },
+      })
+    )).json()) as { ok: true; data: { challengeId: string; claimSecret: string } }).data;
+
+    // Wrong owner cannot confirm/reject
+    expect(
+      (await postConfirmRoute(
+        makeBrowserReq('/api/documents/scanner/remote/pairing/confirm', {
+          method: 'POST',
+          cookie: owner2Cookie,
+          body: { challengeId: rejClaim.challengeId, action: 'CONFIRM' },
+        })
+      )).status
+    ).toBe(403);
+
+    // Owner REJECT wipes claim
+    const rejRes = await postConfirmRoute(
+      makeBrowserReq('/api/documents/scanner/remote/pairing/confirm', {
+        method: 'POST',
+        cookie: ownerCookie,
+        body: { challengeId: rejClaim.challengeId, action: 'REJECT' },
+      })
+    );
+    expect(rejRes.status).toBe(200);
+    const afterRejComp = await postPairCompleteRoute(
+      makeHelperReq('/api/documents/scanner/helper/pair/complete', {
+        clientIp: '203.0.113.10',
+        jsonBody: { challengeId: rejClaim.challengeId, claimSecret: rejClaim.claimSecret },
+      })
+    );
+    expect(afterRejComp.status).toBe(403);
+
+    // Full confirmed pairing + one-time token delivery + replay 409
+    await resetRateLimitFiles();
+    const paired = await pairRemoteDeviceViaRoutes(owner, ownerCookie, '203.0.113.50');
+
+    // Before heartbeat: helperOnline false
+    const stBefore = ((await (await getStatusRoute(
+      makeBrowserReq('/api/documents/scanner/status', { cookie: ownerCookie })
+    )).json()) as { success: true; data: ScannerStatusDTO }).data;
+    expect(stBefore.remoteDevice?.helperOnline).toBe(false);
+    expect(stBefore.remoteDevice?.requiresWindowsPcOnline).toBe(true);
+
+    // Heartbeat with scanner offline distinguishes helperOnline vs scannerOnline
+    const hbOff = await postHeartbeatRoute(
+      makeHelperReq('/api/documents/scanner/helper/heartbeat', {
+        token: paired.deviceToken,
+        jsonBody: { helperVersion: '1.0.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: false, driverAvailable: true },
+      })
+    );
+    expect(hbOff.status).toBe(200);
+    const stOff = await getScannerStatus(owner, { storageRoot, origin: trustedOrigin });
+    expect(stOff.remoteDevice?.helperOnline).toBe(true);
+    expect(stOff.remoteDevice?.scannerOnline).toBe(false);
+    expect(stOff.remoteDevice?.driverAvailable).toBe(true);
+
+    // Heartbeat with scanner online
+    await postHeartbeatRoute(
+      makeHelperReq('/api/documents/scanner/helper/heartbeat', {
+        token: paired.deviceToken,
+        jsonBody: { helperVersion: '1.0.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true },
+      })
+    );
+    const stOn = await getScannerStatus(owner, { storageRoot, origin: trustedOrigin });
+    expect(stOn.remoteDevice?.helperOnline).toBe(true);
+    expect(stOn.remoteDevice?.scannerOnline).toBe(true);
+
+    // Revoked device gets 401
+    await revokeRemoteDevice(owner, paired.deviceId, { storageRoot, origin: trustedOrigin });
+    const revHb = await postHeartbeatRoute(
+      makeHelperReq('/api/documents/scanner/helper/heartbeat', {
+        token: paired.deviceToken,
+        jsonBody: { helperVersion: '1.0.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true },
+      })
+    );
+    expect(revHb.status).toBe(401);
+  });
+
+  it('runs atomic single-device claim (zero PII), consent deny/approve, out-of-order idempotent upload, session refresh, finalize, and audit redaction', async () => {
+    await resetRateLimitFiles();
+    const paired = await pairRemoteDeviceViaRoutes(owner, ownerCookie, '203.0.113.60');
+    const svcOpts = { storageRoot, origin: trustedOrigin };
+
+    const jobA = await createScanJob(
+      owner,
+      { pairingId: paired.deviceId, matterId: matterAId, proceedingId: proceedingA1Id, source: 'ADF', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', duplex: false },
+      svcOpts
+    );
+    const jobB = await createScanJob(
+      owner,
+      { pairingId: paired.deviceId, matterId: matterAId, proceedingId: proceedingA1Id, source: 'FLATBED', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', duplex: false },
+      svcOpts
+    );
+    const qA = await captureScanBatch(owner, jobA.jobId, { expectedJobVersion: jobA.version, expectedMatterId: matterAId, expectedProceedingId: proceedingA1Id, pageCount: 2 }, svcOpts);
+    await captureScanBatch(owner, jobB.jobId, { expectedJobVersion: jobB.version, expectedMatterId: matterAId, expectedProceedingId: proceedingA1Id, pageCount: 1 }, svcOpts);
+    expect(qA.state).toBe('QUEUED_FOR_HELPER');
+
+    // Concurrent single-device claims -> exactly 1 wins
+    const devRec = { deviceId: paired.deviceId } as Parameters<typeof claimRemoteScanBatch>[0];
+    const [c1, c2] = await Promise.all([
+      claimRemoteScanBatch(devRec, { helperVersion: '1.0.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true }, svcOpts),
+      claimRemoteScanBatch(devRec, { helperVersion: '1.0.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true }, svcOpts),
+    ]);
+    const won = [c1, c2].filter((x): x is NonNullable<typeof x> => x !== null);
+    expect(won).toHaveLength(1);
+    const claimed = won[0]!;
+    expect(claimed.jobId).toBe(jobA.jobId);
+
+    // HTTP claim while lease active returns 204
+    const secondHttpClaim = await postJobClaimRoute(
+      makeHelperReq('/api/documents/scanner/helper/jobs/claim', {
+        token: paired.deviceToken,
+        jsonBody: { helperVersion: '1.0.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true },
+      })
+    );
+    expect(secondHttpClaim.status).toBe(204);
+
+    // Zero PII / matter / path leak in claimed batch DTO
+    const claimedJson = JSON.stringify(claimed);
+    expect(claimedJson).not.toContain(matterAId);
+    expect(claimedJson).not.toContain(proceedingA1Id);
+    expect(claimedJson).not.toContain('ملف سري');
+    expect(claimedJson).not.toContain('موكل سري');
+    expect(claimedJson).not.toContain(storageRoot);
+    expect(claimedJson).not.toContain('matterId');
+    expect(claimedJson).not.toContain('proceedingId');
+    expect(claimedJson).not.toContain('title');
+
+    // CONSENT_DENIED -> INTERRUPTED (retryable)
+    const denyRes = await postJobProgressRoute(
+      makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/progress`, {
+        token: paired.deviceToken,
+        jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'CONSENT_DENIED', capturedCount: 0, expectedCount: 2 },
+      }),
+      { params: Promise.resolve({ jobId: claimed.jobId }) }
+    );
+    expect(denyRes.status).toBe(200);
+    const afterDeny = await getScanJob(owner, jobA.jobId, svcOpts);
+    expect(afterDeny.state).toBe('INTERRUPTED');
+    expect(afterDeny.lastError?.retryable).toBe(true);
+
+    // Re-queue jobA and cancel jobB so only jobA is claimed next
+    await cancelScanJob(owner, jobB.jobId, { expectedMatterId: matterAId }, svcOpts);
+    await captureScanBatch(owner, jobA.jobId, { expectedJobVersion: afterDeny.version, expectedMatterId: matterAId, expectedProceedingId: proceedingA1Id, pageCount: 2 }, svcOpts);
+
+    const claim2Res = await postJobClaimRoute(
+      makeHelperReq('/api/documents/scanner/helper/jobs/claim', {
+        token: paired.deviceToken,
+        jsonBody: { helperVersion: '1.0.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true },
+      })
+    );
+    expect(claim2Res.status).toBe(200);
+    const cl2 = ((await claim2Res.json()) as { ok: true; data: typeof claimed }).data;
+
+    // CONSENT_GRANTED -> CAPTURING
+    expect(
+      (await postJobProgressRoute(
+        makeHelperReq(`/api/documents/scanner/helper/jobs/${cl2.jobId}/progress`, {
+          token: paired.deviceToken,
+          jsonBody: { batchId: cl2.batchId, leaseId: cl2.leaseId, event: 'CONSENT_GRANTED', capturedCount: 0, expectedCount: 2 },
+        }),
+        { params: Promise.resolve({ jobId: cl2.jobId }) }
+      )).status
+    ).toBe(200);
+
+    const png1 = renderSyntheticSheetPng({ pageNumber: 1, totalPages: 2, colorMode: 'GRAYSCALE', source: 'ADF', dpi: 300, paperSize: 'A4' });
+    const png2 = renderSyntheticSheetPng({ pageNumber: 2, totalPages: 2, colorMode: 'GRAYSCALE', source: 'ADF', dpi: 300, paperSize: 'A4' });
+    const sha1 = sha256Hex(png1);
+    const sha2 = sha256Hex(png2);
+
+    // Reject corrupt/fake MIME & pixel-budget-exceeded PNG
+    const badMimeRes = await postJobPagesRoute(
+      makeHelperReq(`/api/documents/scanner/helper/jobs/${cl2.jobId}/pages`, {
+        token: paired.deviceToken,
+        binaryBody: Buffer.from('not-an-image'),
+        contentType: 'text/plain',
+      }),
+      { params: Promise.resolve({ jobId: cl2.jobId }) }
+    );
+    expect(badMimeRes.status).toBe(400);
+
+    const badPixPng = buildOversizedHeaderPng();
+    const badPixRes = await postJobPagesRoute(
+      makeHelperReq(`/api/documents/scanner/helper/jobs/${cl2.jobId}/pages`, {
+        token: paired.deviceToken,
+        binaryBody: badPixPng,
+        contentType: 'image/png',
+        extraHeaders: {
+          'x-diwan-lease-id': cl2.leaseId,
+          'x-diwan-batch-id': cl2.batchId,
+          'x-diwan-page-seq': '1',
+          'x-diwan-idempotency-key': `badpix-${runSuffix}`,
+          'x-diwan-page-sha256': sha256Hex(badPixPng),
+        },
+      }),
+      { params: Promise.resolve({ jobId: cl2.jobId }) }
+    );
+    expect([400, 413]).toContain(badPixRes.status);
+
+    // Upload pageSeq 2 first, then pageSeq 1 (out of order)
+    const up2 = await postJobPagesRoute(
+      makeHelperReq(`/api/documents/scanner/helper/jobs/${cl2.jobId}/pages`, {
+        token: paired.deviceToken,
+        binaryBody: png2,
+        contentType: 'image/png',
+        extraHeaders: {
+          'x-diwan-lease-id': cl2.leaseId,
+          'x-diwan-batch-id': cl2.batchId,
+          'x-diwan-page-seq': '2',
+          'x-diwan-idempotency-key': `page-2-${runSuffix}`,
+          'x-diwan-page-sha256': sha2,
+        },
+      }),
+      { params: Promise.resolve({ jobId: cl2.jobId }) }
+    );
+    expect(up2.status).toBe(200);
+
+    const up1 = await postJobPagesRoute(
+      makeHelperReq(`/api/documents/scanner/helper/jobs/${cl2.jobId}/pages`, {
+        token: paired.deviceToken,
+        binaryBody: png1,
+        contentType: 'image/png',
+        extraHeaders: {
+          'x-diwan-lease-id': cl2.leaseId,
+          'x-diwan-batch-id': cl2.batchId,
+          'x-diwan-page-seq': '1',
+          'x-diwan-idempotency-key': `page-1-${runSuffix}`,
+          'x-diwan-page-sha256': sha1,
+        },
+      }),
+      { params: Promise.resolve({ jobId: cl2.jobId }) }
+    );
+    expect(up1.status).toBe(200);
+    const up1Data = ((await up1.json()) as { ok: true; data: { pageId: string; duplicate: boolean } }).data;
+    expect(up1Data.duplicate).toBe(false);
+
+    // Idempotent retry -> duplicate: true with same pageId
+    const up1Retry = await postJobPagesRoute(
+      makeHelperReq(`/api/documents/scanner/helper/jobs/${cl2.jobId}/pages`, {
+        token: paired.deviceToken,
+        binaryBody: png1,
+        contentType: 'image/png',
+        extraHeaders: {
+          'x-diwan-lease-id': cl2.leaseId,
+          'x-diwan-batch-id': cl2.batchId,
+          'x-diwan-page-seq': '1',
+          'x-diwan-idempotency-key': `page-1-${runSuffix}`,
+          'x-diwan-page-sha256': sha1,
+        },
+      }),
+      { params: Promise.resolve({ jobId: cl2.jobId }) }
+    );
+    expect(up1Retry.status).toBe(200);
+    expect(((await up1Retry.json()) as { ok: true; data: { pageId: string; duplicate: boolean } }).data).toEqual({
+      pageId: up1Data.pageId,
+      duplicate: true,
+    });
+
+    // Conflicting same idempotencyKey with different SHA -> 409
+    const conflictRes = await postJobPagesRoute(
+      makeHelperReq(`/api/documents/scanner/helper/jobs/${cl2.jobId}/pages`, {
+        token: paired.deviceToken,
+        binaryBody: png2,
+        contentType: 'image/png',
+        extraHeaders: {
+          'x-diwan-lease-id': cl2.leaseId,
+          'x-diwan-batch-id': cl2.batchId,
+          'x-diwan-page-seq': '1',
+          'x-diwan-idempotency-key': `page-1-${runSuffix}`,
+          'x-diwan-page-sha256': sha2,
+        },
+      }),
+      { params: Promise.resolve({ jobId: cl2.jobId }) }
+    );
+    expect(conflictRes.status).toBe(409);
+
+    // COMPLETED sorts pages [1, 2] cleanly into READY_FOR_REVIEW
+    expect(
+      (await postJobProgressRoute(
+        makeHelperReq(`/api/documents/scanner/helper/jobs/${cl2.jobId}/progress`, {
+          token: paired.deviceToken,
+          jsonBody: { batchId: cl2.batchId, leaseId: cl2.leaseId, event: 'COMPLETED', capturedCount: 2, expectedCount: 2 },
+        }),
+        { params: Promise.resolve({ jobId: cl2.jobId }) }
+      )).status
+    ).toBe(200);
+
+    // Session refresh continuity: SAME owner with NEW sessionId can view, rotate, and finalize; other owner gets 403
+    const refreshedView = await getScanJob(ownerRefreshed, jobA.jobId, svcOpts);
+    expect(refreshedView.state).toBe('READY_FOR_REVIEW');
+    expect(refreshedView.pages.map((p) => p.pageNumber)).toEqual([1, 2]);
+    expect(refreshedView.pages.map((p) => p.sha256)).toEqual([sha1, sha2]);
+    await expect(getScanJob(owner2, jobA.jobId, svcOpts)).rejects.toMatchObject({ statusCode: 403 });
+
+    const rotated = await mutateScanJobPages(
+      ownerRefreshed,
+      jobA.jobId,
+      { action: 'ROTATE', expectedJobVersion: refreshedView.version, expectedPageCount: 2, expectedMatterId: matterAId, expectedProceedingId: proceedingA1Id, pageId: refreshedView.pages[0]!.id, deltaDegrees: 90 },
+      svcOpts
+    );
+
+    const finalized: FinalizeScanJobResultDTO = await finalizeScanJob(
+      ownerRefreshed,
+      jobA.jobId,
+      {
+        expectedJobVersion: rotated.version,
+        expectedPageCount: 2,
+        expectedMatterId: matterAId,
+        expectedProceedingId: proceedingA1Id,
+        title: `مستند بعيد مؤكد remote-${runSuffix}`,
+        documentType: 'EVIDENCE',
+        tags: [],
+        originalPresent: 'UNKNOWN',
+        sensitivity: 'CONFIDENTIAL',
+        confirmed: true,
+        confirmDuplicate: false,
+        idempotencyKey: `remote-fin-${runSuffix}`,
+      },
+      svcOpts
+    );
+    createdDocumentIds.push(finalized.document.id);
+    expect(finalized.document.matterId).toBe(matterAId);
+    expect(finalized.document.proceedingId).toBe(proceedingA1Id);
+    expect(finalized.document.currentVersion?.uploadStatus).toBe('READY');
+    expect(finalized.document.currentVersion?.scanStatus).toBe('NOT_SCANNED_POLICY');
+
+    const dlRes = await getDocumentContentRoute(
+      makeBrowserReq(`/api/documents/${finalized.document.id}/content?disposition=attachment`, { cookie: ownerCookie }),
+      { params: Promise.resolve({ id: finalized.document.id }) }
+    );
+    expect(dlRes.status).toBe(200);
+    const pdfBuf = Buffer.from(await dlRes.arrayBuffer());
+    expect(sha256Hex(pdfBuf)).toBe(finalized.document.currentVersion?.sha256);
+    expect(inspectAssembledPdfStructure(pdfBuf)).toMatchObject({
+      pageCount: 2,
+      pageMarkers: [1, 2],
+      rotations: [90, 0],
+    });
+
+    // Redacted audit payload check
+    const audits = await prisma.auditEvent.findMany({
+      where: { userId: owner.id, action: { in: ['SCANNER_DEVICE_PAIRED', 'SCANNER_DEVICE_UNPAIRED', 'SCAN_JOB_FINALIZED'] } },
+    });
+    for (const ev of audits) {
+      const s = JSON.stringify(ev.changedFields ?? {});
+      expect(s).not.toContain(paired.pairingCode);
+      expect(s).not.toContain(paired.claimSecret);
+      expect(s).not.toContain(paired.deviceToken);
+      expect(s).not.toContain('tokenVerifierHex');
+      expect(s).not.toContain('%PDF-');
+    }
+  });
+
+  it('rejects oversized >25MiB batch with split guidance, handles lease timeout & late upload, RESTORE_MODE=true 503, and restore-epoch invalidation', async () => {
+    await resetRateLimitFiles();
+    const paired = await pairRemoteDeviceViaRoutes(owner, ownerCookie, '203.0.113.70');
+    const svcOpts = { storageRoot, origin: trustedOrigin };
+
+    const job = await createScanJob(
+      owner,
+      { pairingId: paired.deviceId, matterId: matterAId, proceedingId: null, source: 'ADF', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', duplex: false },
+      svcOpts
+    );
+    await captureScanBatch(owner, job.jobId, { expectedJobVersion: job.version, expectedMatterId: matterAId, expectedProceedingId: null, pageCount: 2 }, svcOpts);
+    const claimed = (await claimRemoteScanBatch(
+      { deviceId: paired.deviceId } as Parameters<typeof claimRemoteScanBatch>[0],
+      { helperVersion: '1.0.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true },
+      svcOpts
+    ))!;
+    await postJobProgressRoute(
+      makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/progress`, {
+        token: paired.deviceToken,
+        jsonBody: { batchId: claimed.batchId, leaseId: claimed.leaseId, event: 'CONSENT_GRANTED', capturedCount: 0, expectedCount: 2 },
+      }),
+      { params: Promise.resolve({ jobId: claimed.jobId }) }
+    );
+
+    // Oversized > MAX_DOCUMENT_BYTES returns 413 with Arabic split-batch guidance (تقسيم)
+    const basePng = renderSyntheticSheetPng({ pageNumber: 1, totalPages: 2, colorMode: 'GRAYSCALE', source: 'ADF', dpi: 300, paperSize: 'A4' });
+    const hugePng = padValidPngToSize(basePng, MAX_DOCUMENT_BYTES + 1024);
+    const oversizedRes = await postJobPagesRoute(
+      makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/pages`, {
+        token: paired.deviceToken,
+        binaryBody: hugePng,
+        contentType: 'image/png',
+        extraHeaders: {
+          'x-diwan-lease-id': claimed.leaseId,
+          'x-diwan-batch-id': claimed.batchId,
+          'x-diwan-page-seq': '1',
+          'x-diwan-idempotency-key': `huge-1-${runSuffix}`,
+          'x-diwan-page-sha256': sha256Hex(hugePng),
+        },
+      }),
+      { params: Promise.resolve({ jobId: claimed.jobId }) }
+    );
+    expect(oversizedRes.status).toBe(413);
+    const oversizedBody = (await oversizedRes.json()) as { code: string; error: string };
+    expect(oversizedBody.code).toBe('PAYLOAD_TOO_LARGE');
+    expect(oversizedBody.error).toContain('تقسيم');
+
+    // Lease timeout moves job to INTERRUPTED without auto-requeue; late upload rejected with 409
+    const stored = (await readScannerJobRecord(job.jobId, { storageRoot }))!;
+    await writeScannerJobRecord(
+      {
+        ...stored,
+        remoteBatch: {
+          ...stored.remoteBatch!,
+          leaseExpiresAt: new Date(Date.now() - 10_000).toISOString(),
+        },
+      },
+      { storageRoot }
+    );
+    const rec = await reconcileRemoteHelperJobs({ storageRoot, db: prisma, onlyJobId: job.jobId });
+    expect(rec.interruptedCount).toBe(1);
+    const afterTimeout = await readScannerJobRecord(job.jobId, { storageRoot });
+    expect(afterTimeout?.state).toBe('INTERRUPTED');
+    expect(afterTimeout?.remoteBatch).toBeNull();
+
+    const lateUp = await postJobPagesRoute(
+      makeHelperReq(`/api/documents/scanner/helper/jobs/${claimed.jobId}/pages`, {
+        token: paired.deviceToken,
+        binaryBody: basePng,
+        contentType: 'image/png',
+        extraHeaders: {
+          'x-diwan-lease-id': claimed.leaseId,
+          'x-diwan-batch-id': claimed.batchId,
+          'x-diwan-page-seq': '1',
+          'x-diwan-idempotency-key': `late-1-${runSuffix}`,
+          'x-diwan-page-sha256': sha256Hex(basePng),
+        },
+      }),
+      { params: Promise.resolve({ jobId: claimed.jobId }) }
+    );
+    expect(lateUp.status).toBe(409);
+
+    // Re-queue a fresh batch so restore epoch test also verifies queued job reconciliation
+    await captureScanBatch(owner, job.jobId, { expectedJobVersion: afterTimeout!.version, expectedMatterId: matterAId, expectedProceedingId: null, pageCount: 1 }, svcOpts);
+
+    // RESTORE_MODE=true -> 503 RESTORE_MODE_ACTIVE
+    process.env.RESTORE_MODE = 'true';
+    try {
+      const rmHb = await postHeartbeatRoute(
+        makeHelperReq('/api/documents/scanner/helper/heartbeat', {
+          token: paired.deviceToken,
+          jsonBody: { helperVersion: '1.0.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true },
+        })
+      );
+      expect(rmHb.status).toBe(503);
+      expect(((await rmHb.json()) as { code: string }).code).toBe('RESTORE_MODE_ACTIVE');
+    } finally {
+      delete process.env.RESTORE_MODE;
+    }
+
+    // Changing dbRestoreEpoch via a new restore_verification_record invalidates device token (401 DEVICE_INVALIDATED_BY_RESTORE)
+    const restoreId = crypto.randomUUID();
+    createdRestoreIds.push(restoreId);
+    await prisma.restoreVerificationRecord.create({
+      data: {
+        id: restoreId,
+        drillId: `t20r-epoch-${runSuffix}`,
+        backupId: `t20r-bkp-${runSuffix}`,
+      },
+    });
+
+    const postRestoreHb = await postHeartbeatRoute(
+      makeHelperReq('/api/documents/scanner/helper/heartbeat', {
+        token: paired.deviceToken,
+        jsonBody: { helperVersion: '1.0.0', protocolVersion: REMOTE_HELPER_PROTOCOL_VERSION, scannerOnline: true, driverAvailable: true },
+      })
+    );
+    expect(postRestoreHb.status).toBe(401);
+    expect(((await postRestoreHb.json()) as { code: string }).code).toBe('DEVICE_INVALIDATED_BY_RESTORE');
+
+    const postRestoreRec = await reconcileRemoteHelperJobs({ storageRoot, db: prisma, onlyJobId: job.jobId });
+    expect(postRestoreRec.interruptedCount).toBe(1);
+    expect((await readScannerJobRecord(job.jobId, { storageRoot }))?.state).toBe('INTERRUPTED');
+  });
+});

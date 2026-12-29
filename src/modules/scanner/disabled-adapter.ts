@@ -54,6 +54,49 @@ export class DisabledScannerAdapter implements ScannerDeviceAdapter {
   }
 }
 
+export class RemoteWindowsHelperStubAdapter implements ScannerDeviceAdapter {
+  private readonly messageAr: string;
+
+  constructor(
+    messageAr = 'يُنفّذ المسح عبر برنامج كمبيوتر المكتب (Windows) المقترن بشكل غير متزامن. يجب أن يكون كمبيوتر المكتب مفتوحاً ومتصلاً.'
+  ) {
+    this.messageAr = messageAr;
+  }
+
+  async getCapabilities(): Promise<ScannerDeviceCapabilities> {
+    return {
+      deviceId: 'remote-windows-helper-ricoh-sp3500sf',
+      displayName: 'Ricoh Aficio SP 3500SF (عبر برنامج كمبيوتر المكتب — Windows)',
+      model: 'Ricoh Aficio SP 3500SF',
+      transport: 'REMOTE_WINDOWS_HELPER',
+      isSynthetic: false,
+      online: false,
+      driverAvailable: false,
+      supportedSources: ['FLATBED', 'ADF'],
+      supportedColorModes: ['GRAYSCALE', 'COLOR', 'MONOCHROME'],
+      supportedDpis: [150, 200, 300],
+      supportedPaperSizes: ['A4'],
+      supportsDuplex: false,
+      maxAdfSheets: RICOH_SP3500SF_MAX_ADF_SHEETS,
+      defaultSource: 'FLATBED',
+      defaultColorMode: 'GRAYSCALE',
+      defaultDpi: SCANNER_DEFAULT_DPI,
+      defaultPaperSize: SCANNER_DEFAULT_PAPER_SIZE,
+      helperOnline: false,
+      helperLabel: null,
+      helperLastHeartbeatAt: null,
+      helperVersion: null,
+      protocolVersion: null,
+      requiresWindowsPcOnline: true,
+    };
+  }
+
+  async capture(request: ScannerCaptureRequest): Promise<ScannerCaptureResult> {
+    void request;
+    throw new ScannerAdapterError('UNSUPPORTED_CAPABILITY', this.messageAr, false);
+  }
+}
+
 export function createConfiguredScannerAdapter(
   policy?: ScannerRuntimePolicy,
   options?: ScannerRuntimePolicyOptions & { batchLabel?: string }
@@ -87,6 +130,14 @@ export function createConfiguredScannerAdapter(
       platform: options?.platformOverride,
       env: envMap,
     });
+  }
+
+  if (
+    effectivePolicy.enabled &&
+    effectivePolicy.mode === 'remote_windows_helper' &&
+    !effectivePolicy.isSyntheticSimulator
+  ) {
+    return new RemoteWindowsHelperStubAdapter(effectivePolicy.messageAr);
   }
 
   return new DisabledScannerAdapter(effectivePolicy.messageAr);

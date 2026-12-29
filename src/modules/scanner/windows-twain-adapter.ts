@@ -742,8 +742,9 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
     }
 
     locks.add(this.workerLockKey);
-    const tempDir = fs.mkdtempSync(path.join(this.tempBaseDir, 'diwan-twain-'));
+    let tempDir: string | null = null;
     try {
+      tempDir = fs.mkdtempSync(path.join(this.tempBaseDir, 'diwan-twain-'));
       if (this.platform !== 'win32') {
         try {
           fs.chmodSync(tempDir, 0o700);
@@ -1007,10 +1008,14 @@ export class WindowsTwainRicohAdapter implements ScannerDeviceAdapter {
       };
     } finally {
       locks.delete(this.workerLockKey);
-      try {
-        fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-      } catch {
-        console.warn('[scanner] Failed to clean up temporary TWAIN capture directory after retries.');
+      if (tempDir) {
+        try {
+          fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch {
+          console.warn(
+            '[scanner] Failed to clean up temporary TWAIN capture directory after retries.'
+          );
+        }
       }
     }
   }

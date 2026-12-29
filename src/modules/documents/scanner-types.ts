@@ -41,6 +41,8 @@ export const SCANNER_DEFAULT_STALE_MS = 60 * 1000; // 60 seconds
 
 export type ScannerJobState =
   | 'OPEN'
+  | 'QUEUED_FOR_HELPER'
+  | 'AWAITING_LOCAL_CONSENT'
   | 'CAPTURING'
   | 'READY_FOR_REVIEW'
   | 'INTERRUPTED'
@@ -98,11 +100,42 @@ export interface ScannerPairingDTO {
   expiresAt: string;
 }
 
+export interface ScannerRemoteBatchDTO {
+  batchId: string;
+  maxPages: number;
+  capturedCount: number;
+  expectedCount: number;
+  leaseExpiresAt: string | null;
+}
+
+export interface ScannerPendingRemoteChallengeDTO {
+  challengeId: string;
+  status: 'OPEN' | 'PENDING_OWNER_CONFIRMATION';
+  confirmationCode: string | null;
+  claimedByLabel: string | null;
+  claimedHelperVersion: string | null;
+  expiresAt: string;
+}
+
+export interface ScannerRemoteDeviceSummaryDTO {
+  deviceId: string;
+  displayName: string;
+  helperOnline: boolean;
+  scannerOnline: boolean;
+  driverAvailable: boolean;
+  lastHeartbeatAt: string | null;
+  helperVersion: string | null;
+  protocolVersion: number | null;
+  requiresWindowsPcOnline: true;
+}
+
 export interface ScannerStatusDTO {
   policy: ScannerRuntimePolicy;
   device: ScannerDeviceCapabilities;
   activePairing: ScannerPairingDTO | null;
   pairingRequired: boolean;
+  pendingRemoteChallenge?: ScannerPendingRemoteChallengeDTO | null;
+  remoteDevice?: ScannerRemoteDeviceSummaryDTO | null;
 }
 
 export interface ScannerJobDTO {
@@ -131,6 +164,7 @@ export interface ScannerJobDTO {
   expiresAt: string;
   createdAt: string;
   updatedAt: string;
+  remoteBatch?: ScannerRemoteBatchDTO | null;
 }
 
 export interface FinalizeScanJobResultDTO {
@@ -140,7 +174,7 @@ export interface FinalizeScanJobResultDTO {
 
 export interface ScannerUiConfig {
   enabled: boolean;
-  mode: 'disabled' | 'simulator' | 'ricoh_twain_helper';
+  mode: 'disabled' | 'simulator' | 'ricoh_twain_helper' | 'remote_windows_helper';
   isSyntheticSimulator: boolean;
   reasonCode: ScannerRuntimeReasonCode;
   messageAr: string;
@@ -435,9 +469,37 @@ export const cancelScanJobSchema = z
   })
   .strict();
 
+export const createRemotePairingChallengeSchema = z
+  .object({
+    displayName: z
+      .string()
+      .trim()
+      .min(1, 'اسم الجهاز لا يمكن أن يكون فارغاً.')
+      .max(120, 'اسم الجهاز طويل جداً.')
+      .optional(),
+  })
+  .strict();
+
+export const confirmRemotePairingChallengeSchema = z
+  .object({
+    challengeId: z.string().uuid('معرف طلب الاقتران غير صالح.'),
+    action: z.enum(['CONFIRM', 'REJECT'], {
+      message: 'إجراء التأكيد غير صالح (المسموح: CONFIRM أو REJECT).',
+    }),
+    displayName: z
+      .string()
+      .trim()
+      .min(1, 'اسم الجهاز لا يمكن أن يكون فارغاً.')
+      .max(120, 'اسم الجهاز طويل جداً.')
+      .optional(),
+  })
+  .strict();
+
 export type PairScannerInput = z.infer<typeof pairScannerSchema>;
 export type CreateScanJobInput = z.infer<typeof createScanJobSchema>;
 export type CaptureScanBatchInput = z.infer<typeof captureScanBatchSchema>;
 export type MutateScanPagesInput = z.infer<typeof mutateScanPagesSchema>;
 export type FinalizeScanJobInput = z.infer<typeof finalizeScanJobSchema>;
 export type CancelScanJobInput = z.infer<typeof cancelScanJobSchema>;
+export type CreateRemotePairingChallengeInput = z.infer<typeof createRemotePairingChallengeSchema>;
+export type ConfirmRemotePairingChallengeInput = z.infer<typeof confirmRemotePairingChallengeSchema>;

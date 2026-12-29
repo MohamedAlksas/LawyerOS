@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { validateRemoteBridgeOrigin } from './remote-bridge-contract';
 import { ScannerAdapterError, type ScannerRuntimePolicy } from './types';
 
 const WORKER_SHA256_RE = /^[0-9a-f]{64}$/i;
@@ -136,6 +137,45 @@ export function resolveScannerRuntimePolicy(
     (options?.env ? options.env.SCANNER_ADAPTER_MODE : readRuntimeEnv('SCANNER_ADAPTER_MODE')) ??
     'disabled';
   const requestedMode = rawRequestedMode.trim().toLowerCase() || 'disabled';
+
+  if (requestedMode === 'remote_windows_helper') {
+    const remoteEnabled = (
+      (options?.env
+        ? options.env.SCANNER_REMOTE_HELPER_ENABLED
+        : readRuntimeEnv('SCANNER_REMOTE_HELPER_ENABLED')) ?? ''
+    )
+      .trim()
+      .toLowerCase();
+    const rawOrigin =
+      (options?.env ? options.env.BETTER_AUTH_URL : readRuntimeEnv('BETTER_AUTH_URL')) ?? '';
+
+    if (
+      remoteEnabled === 'true' &&
+      validateRemoteBridgeOrigin(rawOrigin, isReleaseRuntime(effectiveNodeEnv)) !== null
+    ) {
+      return {
+        enabled: true,
+        mode: 'remote_windows_helper',
+        requestedMode,
+        isSyntheticSimulator: false,
+        simulatorForbidden: false,
+        reasonCode: 'REMOTE_WINDOWS_HELPER_ACTIVE',
+        messageAr:
+          'وضع ربط برنامج المسح على كمبيوتر المكتب (Windows) مفعّل — يجب أن يكون الكمبيوتر المقترن مفتوحاً ومتصلاً لإجراء المسح.',
+      };
+    }
+
+    return {
+      enabled: false,
+      mode: 'disabled',
+      requestedMode,
+      isSyntheticSimulator: false,
+      simulatorForbidden: false,
+      reasonCode: 'HARDWARE_UNVERIFIED',
+      messageAr:
+        'تم إبقاء ربط برنامج المسح البعيد على Windows متوقفاً لعدم تفعيله صراحة أو لعدم أمان عنوان الخادم.',
+    };
+  }
 
   if (requestedMode === 'ricoh_twain_helper') {
     const effectivePlatform = options?.platformOverride ?? process.platform;

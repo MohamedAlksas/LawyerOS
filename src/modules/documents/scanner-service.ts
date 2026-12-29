@@ -58,22 +58,35 @@ import {
   deleteScannerJobOwnedFiles,
   deleteScannerJobPayloadFiles,
   deleteScannerPageFile,
+  listRemoteDeviceIds,
   listScannerJobIds,
   listScannerPairingIds,
   openScannerPagePreview,
+  readRemoteDeviceRecord,
   readScannerJobRecord,
   readScannerPairingRecord,
   resolveScannerAssembledPdfPath,
   resolveScannerPageFilePath,
   sweepExpiredScannerStaging,
+  withScannerFileLock,
   writeScannerJobRecord,
   writeScannerPageBytes,
   writeScannerPairingRecord,
   type OpenedScannerPagePreview,
+  type StoredRemoteDeviceRecord,
   type StoredScannerJobRecord,
   type StoredScannerPageRecord,
   type StoredScannerPairingRecord,
 } from './scanner-storage';
+import {
+  findActiveRemoteDeviceForActor,
+  findPendingRemoteChallengeForActor,
+  isRemoteHelperOnline,
+  mapRemoteDeviceSummary,
+  mapRemoteDeviceToPairingDTO,
+  reconcileRemoteHelperJobs,
+  revokeRemoteDevice,
+} from './scanner-remote-service';
 import {
   SCANNER_DEFAULT_STALE_MS,
   SCANNER_JOB_TTL_MS,
@@ -120,7 +133,11 @@ function getJobLockSet(): Set<string> {
   return globalThis.__diwan_scanner_job_locks;
 }
 
-async function withJobLock<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
+async function withJobLock<T>(
+  jobId: string,
+  fn: () => Promise<T>,
+  storageOpts?: { storageRoot?: string }
+): Promise<T> {
   const locks = getJobLockSet();
   if (locks.has(jobId)) {
     throw new IdempotencyConcurrentConflictError(
@@ -129,7 +146,7 @@ async function withJobLock<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
   }
   locks.add(jobId);
   try {
-    return await fn();
+    return await withScannerFileLock(`job:${jobId}`, fn, storageOpts);
   } finally {
     locks.delete(jobId);
   }
@@ -280,7 +297,7 @@ function isPolicyModeEnabled(policy: ScannerRuntimePolicy): boolean {
   if (policy.mode === 'simulator') {
     return policy.isSyntheticSimulator;
   }
-  if (policy.mode === 'ricoh_twain_helper') {
+  if (policy.mode === 'ricoh_twain_helper' || policy.mode === 'remote_windows_helper') {
     return !policy.isSyntheticSimulator;
   }
   return false;
@@ -309,7 +326,11 @@ async function resolvePolicyAndAdapter(options?: ScannerServiceOptions): Promise
       if (!policy.enabled || policy.mode !== 'simulator' || !policy.isSyntheticSimulator) {
         throw new ScannerDisabledError(policy.messageAr, policy.reasonCode);
       }
-    } else if (policy.enabled && policy.mode === 'ricoh_twain_helper' && policy.isSyntheticSimulator) {
+    } else if (
+      policy.enabled &&
+      (policy.mode === 'ricoh_twain_helper' || policy.mode === 'remote_windows_helper') &&
+      policy.isSyntheticSimulator
+    ) {
       throw new ScannerDisabledError(policy.messageAr, policy.reasonCode);
     }
     return { policy, adapter: options.adapter, device };
@@ -511,6 +532,15 @@ async function mapJobToDTO(
     expiresAt: record.expiresAt,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
+    remoteBatch: record.remoteBatch
+      ? {
+          batchId: record.remoteBatch.batchId,
+          maxPages: record.remoteBatch.maxPages,
+          capturedCount: record.remoteBatch.capturedCount,
+          expectedCount: record.remoteBatch.expectedCount,
+          leaseExpiresAt: record.remoteBatch.leaseExpiresAt,
+        }
+      : null,
   };
 }
 
@@ -547,7 +577,15 @@ function assertJobOwned(
       403
     );
   }
-  if (job.sessionId !== actor.sessionId) {
+  if (job.transport === 'REMOTE_WINDOWS_HELPER') {
+    if (actor.role !== 'OWNER') {
+      throw new ScannerJobBindingMismatchError(
+        'غير مصرح بالوصول إلى جلسة المسح البعيد.',
+        'FORBIDDEN',
+        403
+      );
+    }
+  } else if (job.sessionId !== actor.sessionId) {
     throw new ScannerJobBindingMismatchError(
       'جلسة المسح الضوئي مرتبطة بجلسة دخول أخرى. يرجى بدء جلسة مسح جديدة.',
       'FORBIDDEN',
@@ -1064,8 +1102,49 @@ export async function getScannerStatus(
 ): Promise<ScannerStatusDTO> {
   assertActorAuthorized(actor, 'READ_DOCUMENTS');
   const now = getNow(options);
+  const db = getDb(options);
   const { policy, device } = await resolvePolicyAndAdapter(options);
   const origin = options?.origin;
+  const storageOpts = { storageRoot: options?.storageRoot };
+
+  if (policy.enabled && policy.mode === 'remote_windows_helper' && !policy.isSyntheticSimulator) {
+    const remoteDev = await findActiveRemoteDeviceForActor(actor, origin, db, storageOpts);
+    const pendingRemoteChallenge = await findPendingRemoteChallengeForActor(
+      actor,
+      origin,
+      now.getTime(),
+      storageOpts
+    );
+    const helperOnline = remoteDev ? isRemoteHelperOnline(remoteDev, now.getTime()) : false;
+    const enrichedDevice: ScannerDeviceCapabilities = remoteDev
+      ? {
+          ...device,
+          deviceId: remoteDev.deviceId,
+          displayName: remoteDev.displayName,
+          online: helperOnline && remoteDev.scannerOnline,
+          driverAvailable: helperOnline && remoteDev.driverAvailable,
+          helperOnline,
+          helperLabel: remoteDev.displayName,
+          helperLastHeartbeatAt: remoteDev.lastHeartbeatAt,
+          helperVersion: remoteDev.helperVersion,
+          protocolVersion: remoteDev.protocolVersion,
+          requiresWindowsPcOnline: true,
+        }
+      : {
+          ...device,
+          helperOnline: false,
+          requiresWindowsPcOnline: true,
+        };
+    const activePairing = remoteDev ? mapRemoteDeviceToPairingDTO(remoteDev) : null;
+    return {
+      policy,
+      device: enrichedDevice,
+      activePairing,
+      pairingRequired: activePairing === null,
+      pendingRemoteChallenge,
+      remoteDevice: remoteDev ? mapRemoteDeviceSummary(remoteDev, now.getTime()) : null,
+    };
+  }
 
   let activePairing: ScannerPairingDTO | null = null;
   if (isPolicyModeEnabled(policy)) {
@@ -1074,7 +1153,7 @@ export async function getScannerStatus(
       origin,
       device.deviceId,
       now.getTime(),
-      { storageRoot: options?.storageRoot }
+      storageOpts
     );
     activePairing = found ? mapPairingToDTO(found) : null;
   }
@@ -1101,6 +1180,14 @@ export async function pairScannerDevice(
   const parsed = parseOrThrow(pairScannerSchema, input, 'بيانات إقران الماسح الضوئي غير صالحة.');
   const { policy, device } = await resolvePolicyAndAdapter(options);
   assertPolicyEnabled(policy);
+
+  if (policy.mode === 'remote_windows_helper') {
+    throw new ScannerDeviceError(
+      'UNSUPPORTED_CAPABILITY',
+      'يجب إقران برنامج كمبيوتر المكتب عبر رمز الاقتران من خطوتين داخل لوحة التحكم.',
+      false
+    );
+  }
 
   if (parsed.deviceId !== device.deviceId) {
     throw new ScannerDeviceError(
@@ -1183,6 +1270,25 @@ export async function unpairScannerDevice(
 
   const existing = await readScannerPairingRecord(validPairingId, storageOpts);
   if (!existing) {
+    const remoteIds = await listRemoteDeviceIds(storageOpts);
+    for (const devId of remoteIds) {
+      const dev: StoredRemoteDeviceRecord | null = await readRemoteDeviceRecord(devId, storageOpts);
+      if (dev && (dev.pairingId === validPairingId || dev.deviceId === validPairingId)) {
+        const revoked = await revokeRemoteDevice(actor, dev.deviceId, {
+          storageRoot: options?.storageRoot,
+          db,
+          now,
+          origin,
+        });
+        return mapRemoteDeviceToPairingDTO({
+          ...dev,
+          status: 'REVOKED',
+          scannerOnline: revoked.scannerOnline,
+          driverAvailable: revoked.driverAvailable,
+          revokedAt: now.toISOString(),
+        });
+      }
+    }
     throw new DocumentNotFoundError('سجل اقتران الماسح الضوئي غير موجود.');
   }
   assertPairingOwned(existing, actor, origin);
@@ -1230,7 +1336,25 @@ export async function createScanJob(
   assertPolicyEnabled(policy);
 
   const storageOpts = { storageRoot: options?.storageRoot };
-  await requireActivePairing(parsed.pairingId, actor, origin, device.deviceId, now.getTime(), storageOpts);
+  let jobDeviceId = device.deviceId;
+  let jobTransport: ScannerDeviceCapabilities['transport'] = device.transport;
+  let jobIsSynthetic = device.isSynthetic;
+  if (policy.mode === 'remote_windows_helper') {
+    const remoteDev = await findActiveRemoteDeviceForActor(actor, origin, db, storageOpts);
+    if (
+      !remoteDev ||
+      (remoteDev.pairingId !== parsed.pairingId && remoteDev.deviceId !== parsed.pairingId)
+    ) {
+      throw new ScannerPairingRequiredError(
+        'برنامج كمبيوتر المكتب غير مقترن أو تم إلغاء اقترانه. يرجى إقران الجهاز أولاً.'
+      );
+    }
+    jobDeviceId = remoteDev.deviceId;
+    jobTransport = 'REMOTE_WINDOWS_HELPER';
+    jobIsSynthetic = false;
+  } else {
+    await requireActivePairing(parsed.pairingId, actor, origin, device.deviceId, now.getTime(), storageOpts);
+  }
 
   const proceedingId = parsed.proceedingId ?? null;
   await assertLiveMatterAndProceeding(db, parsed.matterId, proceedingId);
@@ -1257,9 +1381,10 @@ export async function createScanJob(
     origin,
     matterId: parsed.matterId,
     proceedingId,
-    deviceId: device.deviceId,
+    deviceId: jobDeviceId,
     pairingId: parsed.pairingId,
-    isSynthetic: device.isSynthetic,
+    transport: jobTransport,
+    isSynthetic: jobIsSynthetic,
     ephemeralGrantId: crypto.randomUUID(),
     ephemeralGrantExpiresAt: new Date(grantExpiresAtMs).toISOString(),
     settings,
@@ -1277,6 +1402,7 @@ export async function createScanJob(
     expiresAt: new Date(expiresAtMs).toISOString(),
     createdAt: now.toISOString(),
     updatedAt: now.toISOString(),
+    remoteBatch: null,
   };
 
   await writeScannerJobRecord(record, storageOpts);
@@ -1300,7 +1426,24 @@ export async function getScanJob(
   assertJobOwned(record, actor, options?.origin);
 
   const canMutate = await canMutateStagingFiles(db, now);
-  if (canMutate && (record.state === 'CAPTURING' || record.state === 'FINALIZING')) {
+  if (
+    canMutate &&
+    record.transport === 'REMOTE_WINDOWS_HELPER' &&
+    (record.state === 'QUEUED_FOR_HELPER' ||
+      record.state === 'AWAITING_LOCAL_CONSENT' ||
+      record.state === 'CAPTURING')
+  ) {
+    await reconcileRemoteHelperJobs({
+      storageRoot: options?.storageRoot,
+      db,
+      now,
+      onlyJobId: record.jobId,
+    });
+    const refreshed = await readScannerJobRecord(validJobId, storageOpts);
+    if (refreshed) {
+      record = refreshed;
+    }
+  } else if (canMutate && (record.state === 'CAPTURING' || record.state === 'FINALIZING')) {
     const rec = await reconcileSingleJobIfStale(
       db,
       record,
@@ -1406,8 +1549,71 @@ export async function captureScanBatch(
     if (job.state === 'FINALIZING') {
       throw new IdempotencyConcurrentConflictError('جلسة المسح قيد الاعتماد حالياً.');
     }
-    if (job.state === 'CAPTURING') {
-      throw new IdempotencyConcurrentConflictError('توجد عملية سحب صفحات جارية بالفعل على هذه الجلسة.');
+    if (
+      job.state === 'CAPTURING' ||
+      job.state === 'QUEUED_FOR_HELPER' ||
+      job.state === 'AWAITING_LOCAL_CONSENT'
+    ) {
+      throw new IdempotencyConcurrentConflictError('توجد عملية سحب صفحات جارية أو في انتظار جهاز المكتب بالفعل.');
+    }
+
+    if (policy.mode === 'remote_windows_helper') {
+      const remoteDev = await findActiveRemoteDeviceForActor(actor, origin, db, storageOpts);
+      if (
+        !remoteDev ||
+        remoteDev.deviceId !== job.deviceId ||
+        (remoteDev.pairingId !== job.pairingId && remoteDev.deviceId !== job.pairingId)
+      ) {
+        throw new ScannerPairingRequiredError(
+          'تم إلغاء اقتران برنامج كمبيوتر المكتب أو تغيّر بعد إعادة الاستعادة.'
+        );
+      }
+      await assertLiveMatterAndProceeding(db, job.matterId, job.proceedingId);
+
+      const effectiveSettings: ScannerJobSettingsDTO = {
+        source: parsed.source ?? job.settings.source,
+        colorMode: parsed.colorMode ?? job.settings.colorMode,
+        dpi: parsed.dpi ?? job.settings.dpi,
+        paperSize: parsed.paperSize ?? job.settings.paperSize,
+        duplex: parsed.duplex ?? job.settings.duplex,
+      };
+      validateSettingsAgainstDevice(effectiveSettings, device, parsed.pageCount);
+      if (job.pages.length + parsed.pageCount > SCANNER_MAX_PAGES_PER_JOB) {
+        throw new DocumentValidationError(
+          `إجمالي صفحات الجلسة يتجاوز الحد الأقصى المسموح به (${SCANNER_MAX_PAGES_PER_JOB} صفحة).`
+        );
+      }
+
+      const batchSeq = (job.remoteBatch?.batchSeq ?? 0) + 1;
+      const queuedJob: StoredScannerJobRecord = {
+        ...job,
+        state: 'QUEUED_FOR_HELPER',
+        version: job.version + 1,
+        settings: effectiveSettings,
+        lastError: null,
+        remoteBatch: {
+          batchId: crypto.randomUUID(),
+          batchSeq,
+          leaseId: null,
+          leaseExpiresAt: null,
+          queuedAt: now.toISOString(),
+          claimedAt: null,
+          consentGrantedAt: null,
+          maxPages: parsed.pageCount,
+          source: effectiveSettings.source,
+          colorMode: effectiveSettings.colorMode,
+          dpi: effectiveSettings.dpi,
+          paperSize: effectiveSettings.paperSize,
+          duplex: false,
+          capturedCount: 0,
+          expectedCount: parsed.pageCount,
+          submittedPages: {},
+          targetPageId: null,
+        },
+        updatedAt: now.toISOString(),
+      };
+      await writeScannerJobRecord(queuedJob, storageOpts);
+      return await mapJobToDTO(db, queuedJob, null);
     }
 
     await requireActivePairing(job.pairingId, actor, origin, device.deviceId, now.getTime(), storageOpts);
@@ -1579,7 +1785,7 @@ export async function captureScanBatch(
       ).catch(() => {});
       throw err;
     }
-  });
+  }, storageOpts);
 }
 
 function normalizePageOrder(pages: StoredScannerPageRecord[]): StoredScannerPageRecord[] {
@@ -1644,7 +1850,9 @@ export async function mutateScanJobPages(
       job.state === 'CANCELLED' ||
       job.state === 'EXPIRED' ||
       job.state === 'FINALIZING' ||
-      job.state === 'CAPTURING'
+      job.state === 'CAPTURING' ||
+      job.state === 'QUEUED_FOR_HELPER' ||
+      job.state === 'AWAITING_LOCAL_CONSENT'
     ) {
       throw new ConcurrencyConflictError('لا يمكن تعديل الصفحات في الحالة الحالية لجلسة المسح.');
     }
@@ -1746,6 +1954,58 @@ export async function mutateScanJobPages(
     const oldPage = ordered[idx]!;
     const { policy, adapter, device } = await resolvePolicyAndAdapter(options);
     assertPolicyEnabled(policy);
+
+    if (policy.mode === 'remote_windows_helper') {
+      const remoteDev = await findActiveRemoteDeviceForActor(actor, origin, db, storageOpts);
+      if (
+        !remoteDev ||
+        remoteDev.deviceId !== job.deviceId ||
+        (remoteDev.pairingId !== job.pairingId && remoteDev.deviceId !== job.pairingId)
+      ) {
+        throw new ScannerPairingRequiredError(
+          'تم إلغاء اقتران برنامج كمبيوتر المكتب أو تغيّر بعد إعادة الاستعادة.'
+        );
+      }
+      const effectiveSettings: ScannerJobSettingsDTO = {
+        source: parsed.source ?? oldPage.source,
+        colorMode: parsed.colorMode ?? oldPage.colorMode,
+        dpi: parsed.dpi ?? oldPage.dpi,
+        paperSize: parsed.paperSize ?? job.settings.paperSize,
+        duplex: false,
+      };
+      validateSettingsAgainstDevice(effectiveSettings, device, 1);
+
+      const batchSeq = (job.remoteBatch?.batchSeq ?? 0) + 1;
+      const queuedJob: StoredScannerJobRecord = {
+        ...job,
+        state: 'QUEUED_FOR_HELPER',
+        version: job.version + 1,
+        lastError: null,
+        remoteBatch: {
+          batchId: crypto.randomUUID(),
+          batchSeq,
+          leaseId: null,
+          leaseExpiresAt: null,
+          queuedAt: now.toISOString(),
+          claimedAt: null,
+          consentGrantedAt: null,
+          maxPages: 1,
+          source: effectiveSettings.source,
+          colorMode: effectiveSettings.colorMode,
+          dpi: effectiveSettings.dpi,
+          paperSize: effectiveSettings.paperSize,
+          duplex: false,
+          capturedCount: 0,
+          expectedCount: 1,
+          submittedPages: {},
+          targetPageId: oldPage.id,
+        },
+        updatedAt: now.toISOString(),
+      };
+      await writeScannerJobRecord(queuedJob, storageOpts);
+      return await mapJobToDTO(db, queuedJob, null);
+    }
+
     await requireActivePairing(job.pairingId, actor, origin, device.deviceId, now.getTime(), storageOpts);
 
     const effectiveSettings: ScannerJobSettingsDTO = {
@@ -1892,7 +2152,7 @@ export async function mutateScanJobPages(
       await deleteScannerPageFile(validJobId, newPageId, newArtifact.extension, storageOpts).catch(() => {});
       throw err;
     }
-  });
+  }, storageOpts);
 }
 
 export async function getScanJobPagePreview(
@@ -2010,14 +2270,34 @@ export async function cancelScanJob(
       },
     });
 
-    await deleteScannerJobOwnedFiles(validJobId, storageOpts);
+    if (job.transport === 'REMOTE_WINDOWS_HELPER') {
+      await deleteScannerJobPayloadFiles(validJobId, storageOpts);
+      await writeScannerJobRecord(
+        {
+          ...job,
+          state: 'CANCELLED',
+          version: job.version + 1,
+          pages: [],
+          totalPageBytes: 0,
+          remoteBatch: null,
+          finalizeAttemptId: null,
+          finalizeIdempotencyKey: null,
+          finalizeRequestHash: null,
+          finalizeStartedAt: null,
+          updatedAt: now.toISOString(),
+        },
+        storageOpts
+      );
+    } else {
+      await deleteScannerJobOwnedFiles(validJobId, storageOpts);
+    }
 
     return {
       jobId: validJobId,
       cancelled: true,
       discardedPageCount,
     };
-  });
+  }, storageOpts);
 }
 
 async function finishFinalizedJobReceipt(
@@ -2201,9 +2481,13 @@ export async function finalizeScanJob(
         'جلسة المسح قيد الاعتماد حالياً. يرجى الانتظار أو إعادة المحاولة بعد لحظات.'
       );
     }
-    if (job.state === 'CAPTURING') {
+    if (
+      job.state === 'CAPTURING' ||
+      job.state === 'QUEUED_FOR_HELPER' ||
+      job.state === 'AWAITING_LOCAL_CONSENT'
+    ) {
       throw new IdempotencyConcurrentConflictError(
-        'توجد عملية سحب صفحات جارية حالياً. يرجى انتظار اكتمالها.'
+        'توجد عملية سحب صفحات جارية أو منتظرة حالياً. يرجى انتظار اكتمالها.'
       );
     }
 
@@ -2442,7 +2726,7 @@ export async function finalizeScanJob(
       }
       await deleteScannerAssembledPdfFiles(validJobId, storageOpts);
     }
-  });
+  }, storageOpts);
 }
 
 export async function recoverScannerJobsAfterRestart(
@@ -2495,10 +2779,23 @@ export async function recoverScannerJobsAfterRestart(
   let finalizedRecoveredCount = 0;
   let revertedFinalizingCount = 0;
 
+  const remoteRec = await reconcileRemoteHelperJobs({
+    storageRoot: options?.storageRoot,
+    db,
+    now,
+  });
+  interruptedCount += remoteRec.interruptedCount;
+
   const jobIds = await listScannerJobIds(storageOpts);
   for (const jobId of jobIds) {
     const job = await readScannerJobRecord(jobId, storageOpts);
     if (!job) continue;
+    if (
+      job.transport === 'REMOTE_WINDOWS_HELPER' &&
+      job.state !== 'FINALIZING'
+    ) {
+      continue;
+    }
     if (job.state === 'CAPTURING' || job.state === 'FINALIZING') {
       const rec = await reconcileSingleJobIfStale(db, job, now, staleMs, storageOpts);
       if (rec.outcome === 'INTERRUPTED') interruptedCount += 1;

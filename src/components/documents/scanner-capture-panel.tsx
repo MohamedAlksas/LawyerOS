@@ -48,8 +48,12 @@ import {
   DOCUMENT_TYPE_OPTIONS,
   ORIGINAL_PRESENCE_OPTIONS,
   SENSITIVITY_OPTIONS,
+  formatCairoInstantArabic,
 } from './document-ui-helpers';
 import {
+  LIVE_SCANNER_JOB_STATES,
+  REMOTE_ACTIVE_JOB_STATES,
+  REMOTE_PC_REQUIRED_NOTE_AR,
   SCANNER_CARD_CLASS,
   SCANNER_COLOR_MODE_LABELS_AR,
   SCANNER_DANGER_BUTTON_CLASS,
@@ -62,6 +66,8 @@ import {
   SCANNER_SOURCE_LABELS_AR,
   formatBytesLtr,
   getFaultGuidanceAr,
+  getRemoteHelperStatusMeta,
+  getRemoteProgressMessageAr,
   isLikelyAuthExpired,
   toArabicDigits,
 } from './scanner-ui-helpers';
@@ -105,16 +111,22 @@ interface PanelErrorState {
   needsJobRefresh?: boolean;
   isAuthExpired?: boolean;
   isUncertainFinalize?: boolean;
-  lastFailedOperation?: 'status' | 'pair' | 'unpair' | 'capture' | 'mutate' | 'finalize';
+  lastFailedOperation?:
+    | 'status'
+    | 'pair'
+    | 'unpair'
+    | 'remote_challenge'
+    | 'remote_confirm'
+    | 'capture'
+    | 'mutate'
+    | 'finalize';
 }
 
-const LIVE_JOB_STATES = new Set<ScannerJobDTO['state']>([
-  'OPEN',
-  'CAPTURING',
-  'READY_FOR_REVIEW',
-  'INTERRUPTED',
-  'FINALIZING',
-]);
+interface RemoteChallengeCreatedDTO {
+  challengeId: string;
+  pairingCode: string;
+  expiresAt: string;
+}
 
 const emptySubscribe = () => () => {};
 const getClientBrowserSupport = () =>
@@ -203,6 +215,10 @@ export function ScannerCapturePanel({
   const [statusError, setStatusError] = useState<PanelErrorState | null>(null);
   const [pairingCode, setPairingCode] = useState<string>('');
   const [isPairing, setIsPairing] = useState<boolean>(false);
+  const [remoteOneTimePairingCode, setRemoteOneTimePairingCode] = useState<string | null>(null);
+  const [remoteChallengeExpiresAt, setRemoteChallengeExpiresAt] = useState<string | null>(null);
+  const [remoteDeviceLabelInput, setRemoteDeviceLabelInput] = useState<string>('');
+  const [isRemotePairingAction, setIsRemotePairingAction] = useState<boolean>(false);
 
   const [selectedProceedingId, setSelectedProceedingId] = useState<string>(
     defaultProceedingId && proceedings.some((p) => p.id === defaultProceedingId)
@@ -241,6 +257,8 @@ export function ScannerCapturePanel({
   const mountedRef = useRef<boolean>(false);
   const statusAbortRef = useRef<AbortController | null>(null);
   const captureAbortRef = useRef<AbortController | null>(null);
+  const remotePollAbortRef = useRef<AbortController | null>(null);
+  const challengePollAbortRef = useRef<AbortController | null>(null);
   const captureAbortReasonRef = useRef<'user' | 'unmount' | null>(null);
   const cancelRequestedRef = useRef<boolean>(false);
   const defaultsAppliedRef = useRef<boolean>(false);
@@ -248,9 +266,31 @@ export function ScannerCapturePanel({
   const finalizeIdempotencyKeyRef = useRef<string | null>(null);
   const lastCaptureModeRef = useRef<'start' | 'append'>('start');
 
+  const isRemoteHelperMode = scannerUiConfig.mode === 'remote_windows_helper';
   const device = status?.device ?? null;
   const activePairing = status?.activePairing ?? null;
-  const hasLiveJob = Boolean(activeJob && LIVE_JOB_STATES.has(activeJob.state));
+  const pendingRemoteChallenge = status?.pendingRemoteChallenge ?? null;
+  const remoteDevice = status?.remoteDevice ?? null;
+  const remoteHelperMeta = useMemo(
+    () => getRemoteHelperStatusMeta(remoteDevice),
+    [remoteDevice]
+  );
+  const canCaptureFromDevice = useMemo(() => {
+    if (!device || !activePairing) return false;
+    if (isRemoteHelperMode) {
+      return Boolean(
+        remoteDevice &&
+          remoteDevice.helperOnline &&
+          remoteDevice.scannerOnline &&
+          remoteDevice.driverAvailable
+      );
+    }
+    return Boolean(device.online && device.driverAvailable);
+  }, [activePairing, device, isRemoteHelperMode, remoteDevice]);
+  const isRemoteJobPolling = Boolean(
+    isRemoteHelperMode && activeJob && REMOTE_ACTIVE_JOB_STATES.has(activeJob.state)
+  );
+  const hasLiveJob = Boolean(activeJob && LIVE_SCANNER_JOB_STATES.has(activeJob.state));
   const sortedPages = useMemo<ScannerPageDTO[]>(
     () =>
       [...(activeJob?.pages ?? [])].sort((a, b) => a.orderIndex - b.orderIndex),
@@ -281,7 +321,13 @@ export function ScannerCapturePanel({
       ? 1
       : Math.min(effectiveMaxBatch, Math.max(1, Math.trunc(batchPageCount) || 1));
 
-  const isBusy = isPairing || isCapturing || isMutatingPages || isFinalizing;
+  const isBusy =
+    isPairing ||
+    isRemotePairingAction ||
+    isCapturing ||
+    isRemoteJobPolling ||
+    isMutatingPages ||
+    isFinalizing;
   const metadataLocked =
     isBusy || duplicateMatches.length > 0 || isUncertainFinalize;
   const hasUnsavedPages = Boolean(
@@ -291,7 +337,7 @@ export function ScannerCapturePanel({
       !finalizedDocument
   );
 
-  useLeaveGuard(hasUnsavedPages, isCapturing || isFinalizing);
+  useLeaveGuard(hasUnsavedPages, isCapturing || isRemoteJobPolling || isFinalizing);
 
   const applyDeviceDefaults = useCallback((nextDevice: ScannerDeviceCapabilities) => {
     const initialSource = nextDevice.supportedSources.includes(nextDevice.defaultSource)
@@ -372,6 +418,19 @@ export function ScannerCapturePanel({
         };
       }
 
+      if (httpStatus === 413 || code === 'PAYLOAD_TOO_LARGE' || faultCode === 'OVERSIZED_PAGE') {
+        return {
+          code: code ?? 'PAYLOAD_TOO_LARGE',
+          faultCode: faultCode ?? 'OVERSIZED_PAGE',
+          messageAr:
+            body?.error ?? 'حجم الصفحات يتجاوز الحد الأقصى المسموح به (25 ميجابايت).',
+          guidanceAr:
+            'جرّب تقسيم المسح الكبير (مثل 20 صفحة) إلى دفعات أصغر من 5 إلى 10 صفحات لكل ملف PDF، أو خفّض الدقة إلى 200 DPI أو بدّل إلى التدرج الرمادي.',
+          retryable: true,
+          lastFailedOperation: operation,
+        };
+      }
+
       if (code === 'SCAN_POLICY_UNAVAILABLE') {
         return {
           code,
@@ -379,6 +438,17 @@ export function ScannerCapturePanel({
           messageAr:
             body?.error ??
             'خدمة فحص الملفات غير متاحة حالياً. يمكنك إعادة المحاولة بنفس الطلب دون فقدان الصفحات.',
+          retryable: true,
+          lastFailedOperation: operation,
+        };
+      }
+
+      if (isRemoteHelperMode && (faultCode === 'DEVICE_OFFLINE' || code === 'DEVICE_OFFLINE')) {
+        return {
+          code,
+          faultCode: 'DEVICE_OFFLINE',
+          messageAr: body?.error ?? 'برنامج المسح على الكمبيوتر غير متصل.',
+          guidanceAr: REMOTE_PC_REQUIRED_NOTE_AR,
           retryable: true,
           lastFailedOperation: operation,
         };
@@ -393,7 +463,7 @@ export function ScannerCapturePanel({
         lastFailedOperation: operation,
       };
     },
-    []
+    [isRemoteHelperMode]
   );
 
   const assertJobMatchesMatter = useCallback(
@@ -552,10 +622,386 @@ export function ScannerCapturePanel({
       cancelled = true;
       mountedRef.current = false;
       controller.abort();
+      challengePollAbortRef.current?.abort();
+      remotePollAbortRef.current?.abort();
       captureAbortReasonRef.current = 'unmount';
       captureAbortRef.current?.abort();
     };
   }, [applyDeviceDefaults, canInitializeHardware, fetchScannerStatus]);
+
+  const fetchJobById = useCallback(
+    async (
+      jobId: string,
+      signal?: AbortSignal
+    ): Promise<
+      | { kind: 'ok'; data: ScannerJobDTO }
+      | { kind: 'auth_expired' }
+      | { kind: 'not_found' }
+      | { kind: 'error'; messageAr: string }
+      | { kind: 'aborted' }
+    > => {
+      try {
+        const res = await fetch(
+          `/api/documents/scanner/jobs/${encodeURIComponent(jobId)}`,
+          { method: 'GET', cache: 'no-store', signal }
+        );
+        const body = (await res.json().catch(() => null)) as
+          | ScannerApiResponse<ScannerJobDTO>
+          | null;
+        if (signal?.aborted) return { kind: 'aborted' };
+        if (isLikelyAuthExpired(res.status, body && !body.success ? body.code : null)) {
+          return { kind: 'auth_expired' };
+        }
+        if (res.status === 404) return { kind: 'not_found' };
+        if (!res.ok || !body || !body.success) {
+          return {
+            kind: 'error',
+            messageAr:
+              (body && !body.success && body.error) || 'تعذر تحديث حالة طلب المسح.',
+          };
+        }
+        return { kind: 'ok', data: body.data };
+      } catch (err) {
+        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          return { kind: 'aborted' };
+        }
+        return { kind: 'error', messageAr: 'انقطع الاتصال بالخادم أثناء متابعة المسح.' };
+      }
+    },
+    []
+  );
+
+  const remoteChallengePollingKey =
+    canInitializeHardware &&
+    isRemoteHelperMode &&
+    pendingRemoteChallenge &&
+    (pendingRemoteChallenge.status === 'OPEN' ||
+      pendingRemoteChallenge.status === 'PENDING_OWNER_CONFIRMATION')
+      ? `${pendingRemoteChallenge.challengeId}:${pendingRemoteChallenge.status}`
+      : null;
+
+  // Poll /status every 2s while a remote pairing challenge is OPEN or awaiting owner confirmation.
+  useEffect(() => {
+    if (!remoteChallengePollingKey) return;
+    let cancelled = false;
+    let timerId: number | null = null;
+    const wasOpen = remoteChallengePollingKey.endsWith(':OPEN');
+
+    const scheduleNext = () => {
+      if (cancelled || !mountedRef.current) return;
+      timerId = window.setTimeout(() => {
+        if (cancelled || !mountedRef.current) return;
+        const controller = new AbortController();
+        challengePollAbortRef.current = controller;
+        void fetchScannerStatus(controller.signal).then((result) => {
+          if (cancelled || controller.signal.aborted || !mountedRef.current) return;
+          if (result.kind === 'ok') {
+            setStatus(result.data);
+            setStatusError(null);
+            const nextChallenge = result.data.pendingRemoteChallenge ?? null;
+            if (!nextChallenge || nextChallenge.status !== 'OPEN') {
+              setRemoteOneTimePairingCode(null);
+              setRemoteChallengeExpiresAt(null);
+            }
+            if (nextChallenge && nextChallenge.status === 'PENDING_OWNER_CONFIRMATION') {
+              setStatusBanner(
+                'تم استلام طلب الاقتران من كمبيوتر المكتب. طابق رمز التأكيد قبل الموافقة.'
+              );
+              scheduleNext();
+              return;
+            }
+            if (nextChallenge && nextChallenge.status === 'OPEN') {
+              scheduleNext();
+              return;
+            }
+            if (wasOpen && !result.data.activePairing) {
+              setStatusBanner('انتهت مهلة رمز الاقتران أو تم إلغاؤه. يمكنك إنشاء رمز جديد.');
+            }
+            return;
+          }
+          if (result.kind === 'error' && result.error.isAuthExpired) {
+            setStatusError(result.error);
+            return;
+          }
+          scheduleNext();
+        });
+      }, 2000);
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      challengePollAbortRef.current?.abort();
+    };
+  }, [fetchScannerStatus, remoteChallengePollingKey]);
+
+  const remotePollingJobId =
+    canInitializeHardware &&
+    isRemoteHelperMode &&
+    activeJob &&
+    REMOTE_ACTIVE_JOB_STATES.has(activeJob.state)
+      ? activeJob.jobId
+      : null;
+
+  // Poll /jobs/[jobId] every 1.5s while remote Windows helper owns capture or consent.
+  useEffect(() => {
+    if (!remotePollingJobId) return;
+    let cancelled = false;
+    let timerId: number | null = null;
+    let consecutiveErrors = 0;
+
+    const scheduleNext = () => {
+      if (cancelled || !mountedRef.current) return;
+      timerId = window.setTimeout(() => {
+        if (cancelled || !mountedRef.current) return;
+        const controller = new AbortController();
+        remotePollAbortRef.current = controller;
+        void fetchJobById(remotePollingJobId, controller.signal).then((result) => {
+          if (cancelled || controller.signal.aborted || !mountedRef.current) return;
+          if (result.kind === 'aborted') return;
+          if (result.kind === 'auth_expired') {
+            notifyAuthExpired();
+            setStatusBanner(null);
+            setPanelError({
+              messageAr:
+                'انتهت جلستك الحالية أثناء متابعة المسح. أعد تسجيل الدخول ثم اضغط «تحديث الحالة».',
+              retryable: true,
+              isAuthExpired: true,
+              needsJobRefresh: true,
+              lastFailedOperation: 'capture',
+            });
+            return;
+          }
+          if (result.kind === 'not_found') {
+            setActiveJob(null);
+            setStatusBanner(null);
+            setPanelError({
+              code: 'NOT_FOUND',
+              messageAr: 'جلسة المسح لم تعد متاحة على الخادم (قد تكون أُلغيت أو انتهت مهلتها).',
+              retryable: false,
+            });
+            return;
+          }
+          if (result.kind === 'error') {
+            consecutiveErrors += 1;
+            if (consecutiveErrors >= 5) {
+              setStatusBanner(null);
+              setPanelError({
+                messageAr: result.messageAr,
+                guidanceAr: 'اضغط «تحديث الحالة» للتحقق من تقدم كمبيوتر المكتب.',
+                retryable: true,
+                needsJobRefresh: true,
+                lastFailedOperation: 'capture',
+              });
+              return;
+            }
+            scheduleNext();
+            return;
+          }
+
+          consecutiveErrors = 0;
+          const job = result.data;
+          if (!assertJobMatchesMatter(job)) {
+            setActiveJob(null);
+            return;
+          }
+          setActiveJob(job);
+
+          if (REMOTE_ACTIVE_JOB_STATES.has(job.state)) {
+            setStatusBanner(getRemoteProgressMessageAr(job));
+            scheduleNext();
+            return;
+          }
+          if (job.state === 'READY_FOR_REVIEW') {
+            finalizeIdempotencyKeyRef.current = null;
+            setDuplicateMatches([]);
+            setIsUncertainFinalize(false);
+            setConfirmedReview(false);
+            setPanelError(null);
+            setStatusBanner(
+              `تم استقبال الصفحات بنجاح (الإجمالي: ${toArabicDigits(job.pages.length)}). راجع الصفحات قبل الحفظ.`
+            );
+            return;
+          }
+          if (job.state === 'INTERRUPTED') {
+            setStatusBanner(null);
+            const err = job.lastError;
+            const guidance = getFaultGuidanceAr(err?.code);
+            setPanelError({
+              code: err?.code,
+              faultCode: err?.code,
+              messageAr: err?.messageAr ?? 'توقف المسح على كمبيوتر المكتب قبل اكتماله.',
+              guidanceAr:
+                guidance?.guidanceAr ??
+                'تحقق من كمبيوتر المكتب والماسح ثم اضغط إعادة المحاولة.',
+              retryable: err?.retryable ?? true,
+              lastFailedOperation: 'capture',
+            });
+            return;
+          }
+          if (job.state === 'FINALIZED' && job.finalizedDocument) {
+            setFinalizedDocument(job.finalizedDocument);
+            setStatusBanner('تم حفظ المستند الممسوح ضوئياً وربطه بالملف بنجاح.');
+            return;
+          }
+          setStatusBanner(null);
+        });
+      }, 1500);
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      remotePollAbortRef.current?.abort();
+    };
+  }, [assertJobMatchesMatter, fetchJobById, remotePollingJobId]);
+
+  const refreshStatusSilently = useCallback(async () => {
+    statusAbortRef.current?.abort();
+    const controller = new AbortController();
+    statusAbortRef.current = controller;
+    const result = await fetchScannerStatus(controller.signal);
+    if (controller.signal.aborted || !mountedRef.current || result.kind === 'aborted') return;
+    if (result.kind === 'error') {
+      setStatusError(result.error);
+      return;
+    }
+    setStatus(result.data);
+    setStatusError(null);
+    if ((result.data.pendingRemoteChallenge?.status ?? null) !== 'OPEN') {
+      setRemoteOneTimePairingCode(null);
+      setRemoteChallengeExpiresAt(null);
+    }
+    if (!defaultsAppliedRef.current) {
+      applyDeviceDefaults(result.data.device);
+    }
+  }, [applyDeviceDefaults, fetchScannerStatus]);
+
+  const handleCreateRemoteChallenge = async (event?: React.FormEvent) => {
+    event?.preventDefault();
+    if (isBusy) return;
+    setIsRemotePairingAction(true);
+    setPanelError(null);
+    setStatusBanner('جارٍ إنشاء رمز اقتران جديد لكمبيوتر المكتب...');
+
+    try {
+      const trimmedLabel = remoteDeviceLabelInput.trim();
+      const payload: { displayName?: string } = trimmedLabel
+        ? { displayName: trimmedLabel }
+        : {};
+      const res = await fetch('/api/documents/scanner/remote/pairing/challenge', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const body = (await res.json().catch(() => null)) as
+        | ScannerApiResponse<RemoteChallengeCreatedDTO>
+        | null;
+
+      if (!mountedRef.current) return;
+      if (!res.ok || !body || !body.success) {
+        setStatusBanner(null);
+        setPanelError(
+          buildErrorFromFailure(
+            res.status,
+            body && !body.success ? body : null,
+            'تعذر إنشاء رمز الاقتران حالياً.',
+            'remote_challenge'
+          )
+        );
+        return;
+      }
+
+      setRemoteOneTimePairingCode(body.data.pairingCode);
+      setRemoteChallengeExpiresAt(body.data.expiresAt);
+      setStatusBanner('تم إنشاء رمز الاقتران — أدخله في برنامج المسح على كمبيوتر المكتب.');
+      await refreshStatusSilently();
+    } catch {
+      if (!mountedRef.current) return;
+      setStatusBanner(null);
+      setPanelError({
+        messageAr: 'تعذر الاتصال بالخادم أثناء إنشاء رمز الاقتران.',
+        retryable: true,
+        lastFailedOperation: 'remote_challenge',
+      });
+    } finally {
+      if (mountedRef.current) setIsRemotePairingAction(false);
+    }
+  };
+
+  const handleConfirmRemoteChallenge = async (action: 'CONFIRM' | 'REJECT') => {
+    if (!pendingRemoteChallenge || isBusy) return;
+    setIsRemotePairingAction(true);
+    setPanelError(null);
+    setStatusBanner(
+      action === 'CONFIRM'
+        ? 'جارٍ تأكيد اقتران كمبيوتر المكتب...'
+        : 'جارٍ رفض طلب الاقتران...'
+    );
+
+    try {
+      const trimmedLabel = remoteDeviceLabelInput.trim();
+      const payload: {
+        challengeId: string;
+        action: 'CONFIRM' | 'REJECT';
+        displayName?: string;
+      } = {
+        challengeId: pendingRemoteChallenge.challengeId,
+        action,
+      };
+      if (action === 'CONFIRM' && trimmedLabel.length > 0) {
+        payload.displayName = trimmedLabel;
+      }
+      const res = await fetch('/api/documents/scanner/remote/pairing/confirm', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const body = (await res.json().catch(() => null)) as
+        | ScannerApiResponse<unknown>
+        | null;
+
+      if (!mountedRef.current) return;
+      if (!res.ok || !body || !body.success) {
+        setStatusBanner(null);
+        setPanelError(
+          buildErrorFromFailure(
+            res.status,
+            body && !body.success ? body : null,
+            action === 'CONFIRM'
+              ? 'تعذر تأكيد اقتران الكمبيوتر.'
+              : 'تعذر رفض طلب الاقتران.',
+            'remote_confirm'
+          )
+        );
+        return;
+      }
+
+      setRemoteOneTimePairingCode(null);
+      setRemoteChallengeExpiresAt(null);
+      if (action === 'CONFIRM') {
+        setRemoteDeviceLabelInput('');
+        setStatusBanner('تم تأكيد اقتران كمبيوتر المكتب بنجاح.');
+      } else {
+        setStatusBanner('تم رفض طلب الاقتران وإلغاؤه.');
+      }
+      await refreshStatusSilently();
+    } catch {
+      if (!mountedRef.current) return;
+      setStatusBanner(null);
+      setPanelError({
+        messageAr: 'تعذر الاتصال بالخادم أثناء تنفيذ قرار الاقتران.',
+        retryable: true,
+        lastFailedOperation: 'remote_confirm',
+      });
+    } finally {
+      if (mountedRef.current) setIsRemotePairingAction(false);
+    }
+  };
 
   const handleRefreshStatus = async () => {
     statusAbortRef.current?.abort();
@@ -573,6 +1019,10 @@ export function ScannerCapturePanel({
     setStatus(result.data);
     setStatusError(null);
     setStatusLoading(false);
+    if ((result.data.pendingRemoteChallenge?.status ?? null) !== 'OPEN') {
+      setRemoteOneTimePairingCode(null);
+      setRemoteChallengeExpiresAt(null);
+    }
     if (!defaultsAppliedRef.current) {
       applyDeviceDefaults(result.data.device);
     }
@@ -671,6 +1121,8 @@ export function ScannerCapturePanel({
         return;
       }
 
+      setRemoteOneTimePairingCode(null);
+      setRemoteChallengeExpiresAt(null);
       setStatusBanner('تم إلغاء إقران الاسكانر من هذه الجلسة.');
       await handleRefreshStatus();
     } catch {
@@ -728,14 +1180,23 @@ export function ScannerCapturePanel({
     cancelRequestedRef.current = true;
     const jobToCancel = activeJob;
 
+    if (remotePollAbortRef.current) {
+      remotePollAbortRef.current.abort();
+      remotePollAbortRef.current = null;
+    }
+
     if (isCapturing && captureAbortRef.current) {
       captureAbortReasonRef.current = 'user';
       captureAbortRef.current.abort();
     }
 
-    if (jobToCancel && LIVE_JOB_STATES.has(jobToCancel.state)) {
+    if (jobToCancel && LIVE_SCANNER_JOB_STATES.has(jobToCancel.state)) {
       if (!assertJobMatchesMatter(jobToCancel)) return;
-      setStatusBanner('جارٍ إلغاء جلسة المسح وحذف الصفحات المؤقتة...');
+      setStatusBanner(
+        REMOTE_ACTIVE_JOB_STATES.has(jobToCancel.state)
+          ? 'جارٍ إلغاء طلب المسح على كمبيوتر المكتب...'
+          : 'جارٍ إلغاء جلسة المسح وحذف الصفحات المؤقتة...'
+      );
       const cancelled = await cancelServerJobBestEffort(
         jobToCancel.jobId,
         jobToCancel.matterId
@@ -773,7 +1234,28 @@ export function ScannerCapturePanel({
   };
   const handleCapture = async (mode: 'start' | 'append') => {
     if (!device || !activePairing || isBusy) return;
-    if (!device.online || !device.driverAvailable) {
+    if (isRemoteHelperMode) {
+      if (!remoteDevice || !remoteDevice.helperOnline) {
+        setPanelError({
+          faultCode: 'DEVICE_OFFLINE',
+          messageAr: 'برنامج المسح على الكمبيوتر غير متصل.',
+          guidanceAr: REMOTE_PC_REQUIRED_NOTE_AR,
+          retryable: true,
+        });
+        return;
+      }
+      if (!remoteDevice.scannerOnline || !remoteDevice.driverAvailable) {
+        setPanelError({
+          faultCode: !remoteDevice.driverAvailable ? 'MISSING_DRIVER' : 'DEVICE_OFFLINE',
+          messageAr: 'الماسح غير متاح.',
+          guidanceAr: !remoteDevice.driverAvailable
+            ? 'تعريف جهاز المسح غير متاح على كمبيوتر المكتب.'
+            : 'تأكد من تشغيل جهاز Ricoh Aficio SP 3500SF وتوصيله بكمبيوتر المكتب.',
+          retryable: Boolean(remoteDevice.driverAvailable),
+        });
+        return;
+      }
+    } else if (!device.online || !device.driverAvailable) {
       setPanelError({
         faultCode: !device.online ? 'DEVICE_OFFLINE' : 'MISSING_DRIVER',
         messageAr: !device.online
@@ -804,9 +1286,9 @@ export function ScannerCapturePanel({
 
     try {
       let targetJob =
-        mode === 'append' && activeJob && LIVE_JOB_STATES.has(activeJob.state)
+        mode === 'append' && activeJob && LIVE_SCANNER_JOB_STATES.has(activeJob.state)
           ? activeJob
-          : activeJob && LIVE_JOB_STATES.has(activeJob.state)
+          : activeJob && LIVE_SCANNER_JOB_STATES.has(activeJob.state)
             ? activeJob
             : null;
 
@@ -911,6 +1393,10 @@ export function ScannerCapturePanel({
       if (!assertJobMatchesMatter(captureBody.data)) return;
 
       setActiveJob(captureBody.data);
+      if (isRemoteHelperMode && REMOTE_ACTIVE_JOB_STATES.has(captureBody.data.state)) {
+        setStatusBanner(getRemoteProgressMessageAr(captureBody.data));
+        return;
+      }
       resetFinalizeIntentOnContentChange();
       setStatusBanner(
         `تم استقبال الصفحات بنجاح (الإجمالي: ${toArabicDigits(captureBody.data.pages.length)}). راجع الصفحات قبل الحفظ.`
@@ -997,6 +1483,10 @@ export function ScannerCapturePanel({
       if (!assertJobMatchesMatter(body.data)) return;
 
       setActiveJob(body.data);
+      if (isRemoteHelperMode && REMOTE_ACTIVE_JOB_STATES.has(body.data.state)) {
+        setStatusBanner(getRemoteProgressMessageAr(body.data));
+        return;
+      }
       resetFinalizeIntentOnContentChange();
       setStatusBanner(successMessageAr);
     } catch {
@@ -1388,32 +1878,93 @@ export function ScannerCapturePanel({
                     >
                       <bdi dir="ltr">{device.model}</bdi>
                     </span>
-                    <span
-                      data-testid="scanner-device-connection-status"
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[9px] border text-xs font-semibold ${
-                        !device.driverAvailable || !device.online
-                          ? 'bg-red-50 text-[#A4262C] border-red-200'
-                          : 'bg-emerald-50 text-[#15594B] border-emerald-200'
-                      }`}
-                    >
-                      {!device.driverAvailable ? (
-                        <>
-                          <IconWarning className="w-3.5 h-3.5 shrink-0" />
-                          <span>التعريف غير متاح</span>
-                        </>
-                      ) : !device.online ? (
-                        <>
-                          <IconWarning className="w-3.5 h-3.5 shrink-0" />
-                          <span>غير متصل</span>
-                        </>
-                      ) : (
-                        <>
+                    {isRemoteHelperMode ? (
+                      <span
+                        data-testid="scanner-remote-helper-status"
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[9px] border text-xs font-semibold ${remoteHelperMeta.badgeClass}`}
+                      >
+                        {remoteHelperMeta.kind === 'ready' ? (
                           <IconCheck className="w-3.5 h-3.5 shrink-0" />
-                          <span>متصل وجاهز</span>
-                        </>
-                      )}
-                    </span>
+                        ) : (
+                          <IconWarning className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span>{remoteHelperMeta.labelAr}</span>
+                      </span>
+                    ) : (
+                      <span
+                        data-testid="scanner-device-connection-status"
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[9px] border text-xs font-semibold ${
+                          !device.driverAvailable || !device.online
+                            ? 'bg-red-50 text-[#A4262C] border-red-200'
+                            : 'bg-emerald-50 text-[#15594B] border-emerald-200'
+                        }`}
+                      >
+                        {!device.driverAvailable ? (
+                          <>
+                            <IconWarning className="w-3.5 h-3.5 shrink-0" />
+                            <span>التعريف غير متاح</span>
+                          </>
+                        ) : !device.online ? (
+                          <>
+                            <IconWarning className="w-3.5 h-3.5 shrink-0" />
+                            <span>غير متصل</span>
+                          </>
+                        ) : (
+                          <>
+                            <IconCheck className="w-3.5 h-3.5 shrink-0" />
+                            <span>متصل وجاهز</span>
+                          </>
+                        )}
+                      </span>
+                    )}
                   </div>
+                  {isRemoteHelperMode && (
+                    <p
+                      data-testid="scanner-remote-pc-required-note"
+                      className={`text-xs font-semibold text-[#805C24] bg-[#FBF3DF] border border-[#EACA88] rounded-[9px] px-2.5 py-1.5 ${SCANNER_MESSAGE_CLASS}`}
+                    >
+                      {REMOTE_PC_REQUIRED_NOTE_AR}
+                    </p>
+                  )}
+                  {isRemoteHelperMode && remoteDevice && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#586B65]">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] border border-[#E1E5DF] bg-white">
+                        <span>برنامج الكمبيوتر:</span>
+                        <strong
+                          className={
+                            remoteDevice.helperOnline ? 'text-[#15594B]' : 'text-[#A4262C]'
+                          }
+                        >
+                          {remoteDevice.helperOnline ? 'متصل' : 'غير متصل'}
+                        </strong>
+                      </span>
+                      <span
+                        data-testid="scanner-device-connection-status"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] border border-[#E1E5DF] bg-white"
+                      >
+                        <span>الماسح:</span>
+                        <strong
+                          className={
+                            remoteDevice.scannerOnline && remoteDevice.driverAvailable
+                              ? 'text-[#15594B]'
+                              : 'text-[#805C24]'
+                          }
+                        >
+                          {remoteDevice.scannerOnline && remoteDevice.driverAvailable
+                            ? 'جاهز'
+                            : 'غير متاح'}
+                        </strong>
+                      </span>
+                      <span className="text-[11px] text-[#586B65]">
+                        آخر إشارة اتصال:{' '}
+                        <bdi>
+                          {remoteDevice.lastHeartbeatAt
+                            ? formatCairoInstantArabic(remoteDevice.lastHeartbeatAt)
+                            : 'لم تُسجّل إشارة بعد'}
+                        </bdi>
+                      </span>
+                    </div>
+                  )}
                   <p className="text-xs text-[#586B65] leading-relaxed">
                     الأوضاع المدعومة:{' '}
                     {device.supportedColorModes
@@ -1451,7 +2002,191 @@ export function ScannerCapturePanel({
               </div>
 
               {/* Pairing Section */}
-              {status.pairingRequired || !activePairing ? (
+              {isRemoteHelperMode ? (
+                status.pairingRequired || !activePairing ? (
+                  <div className="pt-3 border-t border-[#E1E5DF] space-y-3">
+                    {pendingRemoteChallenge?.status === 'PENDING_OWNER_CONFIRMATION' ? (
+                      <div className="rounded-[10px] bg-white border border-[#15594B]/40 p-3.5 space-y-3">
+                        <div className="space-y-1">
+                          <p className="text-sm font-bold text-[#162E2A]">
+                            طلب اقتران جديد من كمبيوتر المكتب
+                          </p>
+                          <p className={`text-xs text-[#586B65] ${SCANNER_MESSAGE_CLASS}`}>
+                            الجهاز الطالب:{' '}
+                            <strong className="text-[#162E2A]">
+                              {pendingRemoteChallenge.claimedByLabel || 'كمبيوتر غير مسمى'}
+                            </strong>
+                            {pendingRemoteChallenge.claimedHelperVersion ? (
+                              <>
+                                {' • '}الإصدار:{' '}
+                                <bdi dir="ltr">
+                                  {pendingRemoteChallenge.claimedHelperVersion}
+                                </bdi>
+                              </>
+                            ) : null}
+                          </p>
+                          <p className="text-xs text-[#586B65]">
+                            تحقق أن رمز التأكيد التالي يطابق تماماً ما يظهر على شاشة الكمبيوتر:
+                          </p>
+                          <div
+                            data-testid="scanner-remote-confirmation-code"
+                            className="inline-flex items-center px-3.5 py-2 rounded-[9px] bg-[#E8F2ED] border border-[#15594B]/30 text-lg font-bold tracking-widest text-[#15594B]"
+                          >
+                            <bdi dir="ltr">
+                              {pendingRemoteChallenge.confirmationCode ?? '—'}
+                            </bdi>
+                          </div>
+                        </div>
+
+                        <div className="min-w-0">
+                          <label
+                            htmlFor={`scanner-remote-label-${matterId}`}
+                            className="block text-xs font-semibold text-[#586B65] mb-1"
+                          >
+                            اسم تعريفي للكمبيوتر (اختياري)
+                          </label>
+                          <input
+                            id={`scanner-remote-label-${matterId}`}
+                            type="text"
+                            maxLength={120}
+                            value={remoteDeviceLabelInput}
+                            onChange={(e) => setRemoteDeviceLabelInput(e.target.value)}
+                            placeholder="مثال: كمبيوتر مكتب المحامي"
+                            className={SCANNER_INPUT_CLASS}
+                            disabled={isBusy}
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid="scanner-remote-confirm-button"
+                            disabled={isBusy}
+                            onClick={() => void handleConfirmRemoteChallenge('CONFIRM')}
+                            className={SCANNER_PRIMARY_BUTTON_CLASS}
+                          >
+                            <IconCheck className="w-4 h-4 shrink-0" />
+                            <span>تأكيد اقتران هذا الكمبيوتر</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="scanner-remote-reject-button"
+                            disabled={isBusy}
+                            onClick={() => void handleConfirmRemoteChallenge('REJECT')}
+                            className={SCANNER_DANGER_BUTTON_CLASS}
+                          >
+                            <span>رفض</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : pendingRemoteChallenge?.status === 'OPEN' ? (
+                      <div className="rounded-[10px] bg-white border border-[#E1E5DF] p-3.5 space-y-3">
+                        <p className="text-sm font-bold text-[#162E2A]">
+                          بانتظار إدخال رمز الاقتران على كمبيوتر المكتب
+                        </p>
+                        {remoteOneTimePairingCode ? (
+                          <div className="space-y-1.5">
+                            <p className="text-xs text-[#586B65]">
+                              يُعرض هذا الرمز مرة واحدة فقط في ذاكرة الصفحة الحالية — لا يُحفظ في المتصفح:
+                            </p>
+                            <div
+                              data-testid="scanner-remote-pairing-code"
+                              className="inline-flex items-center px-4 py-2 rounded-[9px] bg-[#E8F2ED] border border-[#15594B]/30 text-lg font-bold tracking-widest text-[#15594B] select-all"
+                            >
+                              <bdi dir="ltr">{remoteOneTimePairingCode}</bdi>
+                            </div>
+                          </div>
+                        ) : (
+                          <p
+                            data-testid="scanner-remote-pairing-code-hidden"
+                            className="text-xs text-[#805C24] bg-[#FBF3DF] border border-[#EACA88] rounded-[9px] px-3 py-2"
+                          >
+                            الرمز يُعرض مرة واحدة فقط عند الإنشاء. أدخل الرمز في برنامج المسح على كمبيوتر المكتب أو أنشئ رمزاً جديداً.
+                          </p>
+                        )}
+                        <p className="text-xs text-[#586B65]">
+                          تنتهي صلاحية الطلب في:{' '}
+                          <bdi>
+                            {formatCairoInstantArabic(
+                              remoteChallengeExpiresAt ?? pendingRemoteChallenge.expiresAt
+                            )}
+                          </bdi>
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs text-[#15594B] font-medium inline-flex items-center gap-1.5">
+                            <IconRefresh className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" />
+                            <span>جارٍ انتظار استجابة برنامج المسح...</span>
+                          </span>
+                          <button
+                            type="button"
+                            data-testid="scanner-remote-create-challenge-button"
+                            disabled={isBusy}
+                            onClick={() => void handleCreateRemoteChallenge()}
+                            className={SCANNER_SECONDARY_BUTTON_CLASS}
+                          >
+                            إنشاء رمز اقتران جديد
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <form
+                        onSubmit={(e) => void handleCreateRemoteChallenge(e)}
+                        className="flex flex-col sm:flex-row sm:items-end gap-2.5"
+                      >
+                        <div className="flex-1 min-w-0">
+                          <label
+                            htmlFor={`scanner-remote-label-${matterId}`}
+                            className="block text-xs font-semibold text-[#586B65] mb-1"
+                          >
+                            اسم كمبيوتر المكتب (اختياري)
+                          </label>
+                          <input
+                            id={`scanner-remote-label-${matterId}`}
+                            type="text"
+                            maxLength={120}
+                            value={remoteDeviceLabelInput}
+                            onChange={(e) => setRemoteDeviceLabelInput(e.target.value)}
+                            placeholder="مثال: كمبيوتر مكتب المحامي"
+                            className={SCANNER_INPUT_CLASS}
+                            disabled={isBusy}
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          data-testid="scanner-remote-create-challenge-button"
+                          disabled={isBusy}
+                          className={SCANNER_PRIMARY_BUTTON_CLASS}
+                        >
+                          {isRemotePairingAction
+                            ? 'جارٍ إنشاء الرمز...'
+                            : 'إنشاء رمز اقتران للكمبيوتر'}
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                ) : (
+                  <div className="pt-3 border-t border-[#E1E5DF] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-[#15594B] font-semibold inline-flex items-center gap-1.5 min-w-0">
+                      <IconCheck className="w-4 h-4 shrink-0" />
+                      <span className={SCANNER_MESSAGE_CLASS}>
+                        كمبيوتر المكتب المقترن:{' '}
+                        <strong>
+                          <bdi>{remoteDevice?.displayName ?? activePairing.displayName}</bdi>
+                        </strong>
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="scanner-unpair-button"
+                      disabled={isBusy}
+                      onClick={() => void handleUnpairDevice()}
+                      className={SCANNER_SECONDARY_BUTTON_CLASS}
+                    >
+                      إلغاء الاقتران
+                    </button>
+                  </div>
+                )
+              ) : status.pairingRequired || !activePairing ? (
                 <form
                   onSubmit={(e) => void handlePairDevice(e)}
                   className="pt-3 border-t border-[#E1E5DF] flex flex-col sm:flex-row sm:items-end gap-2.5"
@@ -1517,7 +2252,12 @@ export function ScannerCapturePanel({
               aria-live="polite"
               className="rounded-[9px] bg-[#E8F2ED] border border-[#B6C7BF] px-4 py-3 text-sm text-[#15594B] flex items-center gap-2 font-medium"
             >
-              {(isCapturing || isFinalizing || isMutatingPages || isPairing) && (
+              {(isCapturing ||
+                isRemoteJobPolling ||
+                isFinalizing ||
+                isMutatingPages ||
+                isPairing ||
+                isRemotePairingAction) && (
                 <IconRefresh className="w-4 h-4 animate-spin motion-reduce:animate-none shrink-0" />
               )}
               <span className={SCANNER_MESSAGE_CLASS}>{statusBanner}</span>
@@ -1865,16 +2605,16 @@ export function ScannerCapturePanel({
                     data-testid="scanner-start-capture-button"
                     disabled={
                       isBusy ||
-                      !activePairing ||
-                      !device.online ||
-                      !device.driverAvailable ||
+                      !canCaptureFromDevice ||
                       metadataLocked
                     }
                     onClick={() => void handleCapture('start')}
                     className={SCANNER_PRIMARY_BUTTON_CLASS}
                   >
                     <ScannerDeviceIcon className="w-4 h-4" />
-                    <span>{isCapturing ? 'جارٍ المسح...' : 'ابدأ المسح الضوئي'}</span>
+                    <span>
+                      {isCapturing || isRemoteJobPolling ? 'جارٍ المسح...' : 'ابدأ المسح الضوئي'}
+                    </span>
                   </button>
                 ) : (
                   <button
@@ -1882,9 +2622,7 @@ export function ScannerCapturePanel({
                     data-testid="scanner-add-pages-button"
                     disabled={
                       isBusy ||
-                      !activePairing ||
-                      !device.online ||
-                      !device.driverAvailable ||
+                      !canCaptureFromDevice ||
                       remainingPages === 0 ||
                       metadataLocked
                     }
@@ -1892,11 +2630,13 @@ export function ScannerCapturePanel({
                     className={SCANNER_PRIMARY_BUTTON_CLASS}
                   >
                     <ScannerDeviceIcon className="w-4 h-4" />
-                    <span>{isCapturing ? 'جارٍ المسح...' : 'إضافة صفحات أخرى'}</span>
+                    <span>
+                      {isCapturing || isRemoteJobPolling ? 'جارٍ المسح...' : 'إضافة صفحات أخرى'}
+                    </span>
                   </button>
                 )}
 
-                {(isCapturing || hasLiveJob) && (
+                {(isCapturing || isRemoteJobPolling || hasLiveJob) && (
                   <button
                     type="button"
                     data-testid="scanner-cancel-job-button"
@@ -1905,7 +2645,11 @@ export function ScannerCapturePanel({
                     className={SCANNER_DANGER_BUTTON_CLASS}
                   >
                     <IconTrash className="w-4 h-4" />
-                    <span>{isCapturing ? 'إيقاف / إلغاء المسح' : 'إلغاء جلسة المسح'}</span>
+                    <span>
+                      {isCapturing || isRemoteJobPolling
+                        ? 'إيقاف / إلغاء المسح'
+                        : 'إلغاء جلسة المسح'}
+                    </span>
                   </button>
                 )}
 
@@ -2043,12 +2787,7 @@ export function ScannerCapturePanel({
                         type="button"
                         data-testid={`scanner-page-rescan-${page.id}`}
                         aria-label={`إعادة مسح الورقة رقم ${page.pageNumber}`}
-                        disabled={
-                          metadataLocked ||
-                          !activePairing ||
-                          !device?.online ||
-                          !device?.driverAvailable
-                        }
+                        disabled={metadataLocked || !canCaptureFromDevice}
                         onClick={() => handleRescanPage(page)}
                         className={`${SCANNER_SECONDARY_BUTTON_CLASS} text-xs px-2.5 flex-1 min-w-[96px]`}
                       >

@@ -11,13 +11,15 @@ export type ScannerAdapterMode =
   | 'simulator'
   | 'hardware_unverified'
   | 'ricoh_lan'
-  | 'ricoh_twain_helper';
+  | 'ricoh_twain_helper'
+  | 'remote_windows_helper';
 
 export type ScannerRuntimeReasonCode =
   | 'HARDWARE_UNVERIFIED'
   | 'SIMULATOR_FORBIDDEN_IN_RELEASE'
   | 'SIMULATOR_ACTIVE'
   | 'RICOH_TWAIN_HELPER_ACTIVE'
+  | 'REMOTE_WINDOWS_HELPER_ACTIVE'
   | 'ADAPTER_DISABLED';
 
 export type ScannerFaultCode =
@@ -35,7 +37,7 @@ export type ScannerFaultCode =
 
 export interface ScannerRuntimePolicy {
   enabled: boolean;
-  mode: 'disabled' | 'simulator' | 'ricoh_twain_helper';
+  mode: 'disabled' | 'simulator' | 'ricoh_twain_helper' | 'remote_windows_helper';
   requestedMode: string;
   isSyntheticSimulator: boolean;
   simulatorForbidden: boolean;
@@ -47,7 +49,13 @@ export interface ScannerDeviceCapabilities {
   deviceId: string;
   displayName: string;
   model: string;
-  transport: 'SIMULATOR' | 'NONE' | 'LAN_UNVERIFIED' | 'TWAIN_32_UNVERIFIED' | 'TWAIN_32_VERIFIED';
+  transport:
+    | 'SIMULATOR'
+    | 'NONE'
+    | 'LAN_UNVERIFIED'
+    | 'TWAIN_32_UNVERIFIED'
+    | 'TWAIN_32_VERIFIED'
+    | 'REMOTE_WINDOWS_HELPER';
   isSynthetic: boolean;
   online: boolean;
   driverAvailable: boolean;
@@ -61,6 +69,12 @@ export interface ScannerDeviceCapabilities {
   defaultColorMode: ScannerColorMode;
   defaultDpi: number;
   defaultPaperSize: ScannerPaperSize;
+  helperOnline?: boolean;
+  helperLabel?: string | null;
+  helperLastHeartbeatAt?: string | null;
+  helperVersion?: string | null;
+  protocolVersion?: number | null;
+  requiresWindowsPcOnline?: boolean;
 }
 
 export interface ScannerCaptureProgress {

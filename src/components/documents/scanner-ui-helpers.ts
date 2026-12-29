@@ -3,8 +3,10 @@ import { getScanStatusLabel } from '@/modules/documents/document-types';
 import type {
   ScannerColorMode,
   ScannerFaultCode,
+  ScannerJobDTO,
   ScannerJobState,
   ScannerPaperSize,
+  ScannerRemoteDeviceSummaryDTO,
   ScannerSource,
 } from '@/modules/documents/scanner-types';
 import type { LinkableDocumentSummary } from '@/modules/scheduling/deadline-types';
@@ -46,6 +48,8 @@ export const SCANNER_PAPER_SIZE_LABELS_AR: Record<ScannerPaperSize, string> = {
 
 export const SCANNER_JOB_STATE_LABELS_AR: Record<ScannerJobState, string> = {
   OPEN: 'جلسة مسح جاهزة',
+  QUEUED_FOR_HELPER: 'بانتظار استلام كمبيوتر المكتب...',
+  AWAITING_LOCAL_CONSENT: 'بانتظار موافقتك على شاشة كمبيوتر المكتب...',
   CAPTURING: 'جارٍ المسح الضوئي...',
   READY_FOR_REVIEW: 'جاهز للمراجعة والاعتماد',
   INTERRUPTED: 'توقف أثناء المسح — يحتاج متابعة',
@@ -54,6 +58,69 @@ export const SCANNER_JOB_STATE_LABELS_AR: Record<ScannerJobState, string> = {
   CANCELLED: 'تم إلغاء جلسة المسح',
   EXPIRED: 'انتهت مهلة جلسة المسح',
 };
+
+export const LIVE_SCANNER_JOB_STATES = new Set<ScannerJobState>([
+  'OPEN',
+  'QUEUED_FOR_HELPER',
+  'AWAITING_LOCAL_CONSENT',
+  'CAPTURING',
+  'READY_FOR_REVIEW',
+  'INTERRUPTED',
+  'FINALIZING',
+]);
+
+export const REMOTE_ACTIVE_JOB_STATES = new Set<ScannerJobState>([
+  'QUEUED_FOR_HELPER',
+  'AWAITING_LOCAL_CONSENT',
+  'CAPTURING',
+]);
+
+export const REMOTE_PC_REQUIRED_NOTE_AR =
+  'يجب أن يكون كمبيوتر المكتب المقترن مفتوحاً لتشغيل المسح.';
+
+export interface RemoteHelperStatusMeta {
+  kind: 'unpaired' | 'offline' | 'scanner_unavailable' | 'ready';
+  labelAr: string;
+  detailAr: string;
+  badgeClass: string;
+}
+
+export function getRemoteHelperStatusMeta(
+  remoteDevice: ScannerRemoteDeviceSummaryDTO | null
+): RemoteHelperStatusMeta {
+  if (!remoteDevice) {
+    return {
+      kind: 'unpaired',
+      labelAr: 'لا يوجد كمبيوتر مقترن',
+      detailAr: REMOTE_PC_REQUIRED_NOTE_AR,
+      badgeClass: 'bg-slate-100 text-[#182E2A] border-slate-300',
+    };
+  }
+  if (!remoteDevice.helperOnline) {
+    return {
+      kind: 'offline',
+      labelAr: 'برنامج المسح على الكمبيوتر غير متصل',
+      detailAr: REMOTE_PC_REQUIRED_NOTE_AR,
+      badgeClass: 'bg-red-50 text-[#A4262C] border-red-200',
+    };
+  }
+  if (!remoteDevice.scannerOnline || !remoteDevice.driverAvailable) {
+    return {
+      kind: 'scanner_unavailable',
+      labelAr: 'الماسح غير متاح',
+      detailAr: !remoteDevice.driverAvailable
+        ? 'تعريف جهاز المسح غير متاح على كمبيوتر المكتب.'
+        : 'تأكد من تشغيل جهاز Ricoh Aficio SP 3500SF وتوصيله بكمبيوتر المكتب.',
+      badgeClass: 'bg-[#FBF3DF] text-[#805C24] border-[#EACA88]',
+    };
+  }
+  return {
+    kind: 'ready',
+    labelAr: 'جاهز للمسح',
+    detailAr: 'كمبيوتر المكتب والماسح متصلان وجاهزان لاستقبال طلب المسح.',
+    badgeClass: 'bg-emerald-50 text-[#15594B] border-emerald-200',
+  };
+}
 
 export interface ScannerFaultGuidanceAr {
   titleAr: string;
@@ -94,7 +161,8 @@ export const SCANNER_FAULT_GUIDANCE_AR: Record<ScannerFaultCode, ScannerFaultGui
   },
   OVERSIZED_PAGE: {
     titleAr: 'حجم الصفحة يتجاوز الحد المسموح',
-    guidanceAr: 'جرّب خفض الدقة إلى 200 أو 300 DPI أو التبديل إلى التدرج الرمادي، ثم أعد المسح.',
+    guidanceAr:
+      'جرّب تقسيم المسح الكبير (مثل 20 صفحة) إلى دفعات أصغر من 5 إلى 10 صفحات لكل ملف PDF، أو خفض الدقة إلى 200 أو 300 DPI والتبديل إلى التدرج الرمادي.',
     retryable: true,
   },
   CORRUPT_PAGE_BYTES: {
@@ -170,4 +238,19 @@ export function getFaultGuidanceAr(code?: string | null): ScannerFaultGuidanceAr
     return SCANNER_FAULT_GUIDANCE_AR[code];
   }
   return null;
+}
+
+export function getRemoteProgressMessageAr(job: ScannerJobDTO): string {
+  if (job.state === 'QUEUED_FOR_HELPER') {
+    return 'بانتظار استلام كمبيوتر المكتب...';
+  }
+  if (job.state === 'AWAITING_LOCAL_CONSENT') {
+    return 'بانتظار موافقتك على شاشة كمبيوتر المكتب (اضغط السماح بالمسح)...';
+  }
+  const captured = job.remoteBatch?.capturedCount ?? job.pages.length;
+  const expected = job.remoteBatch?.expectedCount ?? 0;
+  if (expected > 0) {
+    return `جارٍ نقل الصفحات (${toArabicDigits(captured)} من ${toArabicDigits(expected)})...`;
+  }
+  return 'جارٍ نقل الصفحات...';
 }
