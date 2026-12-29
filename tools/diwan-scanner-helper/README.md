@@ -43,6 +43,45 @@ Match the printed `confirmationCode` visually in Diwan before clicking confirm.
 .\work\t20-scanner\bin\DiwanScannerHelper.exe --mode unpair
 ```
 
+## Capture and completion acknowledgements (1.0.1)
+
+Rebuild the helper before testing this revision. The consent window closes when the claim expires.
+Capture requires a matching server acknowledgement for the job and batch in `CAPTURING`
+with a live lease. The helper sends `PROGRESS` about every 20 seconds during a long
+capture. It reports zero pages until the worker returns. A rejected renewal stops that
+worker. The server still limits a lease to 90 seconds and a batch to 180 seconds
+from claim, including consent and transfer. The worker timeout defaults to 135 seconds
+for multiple ADF sheets and 90 seconds otherwise. An explicit `--timeout-sec` is honored.
+
+Only a matching `READY_FOR_REVIEW` reply produces `JOB_COMPLETED`. On
+`PROGRESS_UNCONFIRMED`, check the job in Diwan before feeding paper again.
+The helper never automatically repeats an uncertain batch. Exit codes for a single
+attempt are 2 for unconfirmed work and 4 for rejected device authentication.
+
+### Isolated Windows verification
+
+Run from the repository root after building the helper. These checks use a temporary
+loopback server, synthetic bytes and a sleeping test process. No scanner is required.
+The watchdog test takes about two minutes. The shipping build excludes TestWatchdog.cs.
+
+```powershell
+node --test tools/diwan-scanner-helper/test-protocol.mjs
+Push-Location tools/diwan-scanner-helper
+try {
+    $exe = [IO.Path]::GetFullPath((Join-Path (Get-Location) '..\..\work\t20-scanner\bin\TestWatchdog.exe'))
+    & "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe" /nologo /platform:x86 /r:System.dll /r:System.Drawing.dll /r:System.Security.dll /r:System.Windows.Forms.dll /main:DiwanScannerHelper.TestWatchdog "/out:$exe" DiwanScannerHelper.cs TestWatchdog.cs
+    if ($LASTEXITCODE) { throw 'Test build failed' }
+    & $exe
+    if ($LASTEXITCODE) { throw 'Watchdog test failed' }
+} finally {
+    Pop-Location
+}
+```
+
+The T11 CI shard also runs the remote Playwright suite separately with the helper enabled.
+This browser run exercises the HTTP protocol and the UI using synthetic requests.
+Keep the physical Ricoh and 20-sheet acceptance checks separate.
+
 ## Uninstall
 
 1. Stop any running `DiwanScannerHelper.exe` window (`Ctrl+C`).

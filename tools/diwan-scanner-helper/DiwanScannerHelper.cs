@@ -19,7 +19,7 @@ namespace DiwanScannerHelper
 {
     static class Program
     {
-        const string HelperVersion = "1.0.0";
+        const string HelperVersion = "1.0.1";
         const int ProtocolVersion = 1;
         const string ProtocolHeader = "X-Diwan-Helper-Protocol";
         const int DefaultPollIdleMs = 5000;
@@ -56,7 +56,7 @@ namespace DiwanScannerHelper
             public int PollIntervalMs = 0;
             public string TestSyntheticDir = "";
             public string TestConsent = "";
-            public int CaptureTimeoutSec = DefaultWorkerTimeoutSec;
+            public int CaptureTimeoutSec = 0; // unset: allow extra time for a multi-sheet feeder
         }
 
         sealed class StoredCredential
@@ -773,7 +773,7 @@ namespace DiwanScannerHelper
             }
         }
 
-        static string RunWorkerWithWatchdog(string workerPath, string workerSha256, string arguments, int timeoutSec, out int exitCode, out bool timedOut)
+        internal static string RunWorkerWithWatchdog(string workerPath, string workerSha256, string arguments, int timeoutSec, out int exitCode, out bool timedOut, Func<bool> renewLease = null, Func<bool> leaseLive = null)
         {
             exitCode = -1;
             timedOut = false;
@@ -842,7 +842,37 @@ namespace DiwanScannerHelper
                 proc.BeginErrorReadLine();
 
                 int waitMs = Math.Max(5000, (timeoutSec + 5) * 1000);
-                bool exited = proc.WaitForExit(waitMs);
+                bool exited = false;
+                try
+                {
+                    // Keep a single bounded wait loop. No timer may renew a finished batch.
+                    Stopwatch elapsed = Stopwatch.StartNew();
+                    Stopwatch sinceRenewal = Stopwatch.StartNew();
+                    while (elapsed.ElapsedMilliseconds < waitMs)
+                    {
+                        int remaining = Math.Max(1, waitMs - (int)elapsed.ElapsedMilliseconds);
+                        if (proc.WaitForExit(renewLease == null ? remaining : Math.Min(1000, remaining)))
+                        {
+                            exited = true;
+                            break;
+                        }
+                        if (leaseLive != null && !leaseLive()) break;
+                        if (renewLease != null && sinceRenewal.ElapsedMilliseconds >= 20000)
+                        {
+                            // Leave room for the bounded HTTP request inside the watchdog.
+                            if (waitMs - elapsed.ElapsedMilliseconds <= 15000) continue;
+                            if (!renewLease()) break;
+                            sinceRenewal.Restart();
+                        }
+                    }
+                }
+                finally
+                {
+                    if (!exited && Interlocked.Exchange(ref killIssued, 1) == 0)
+                    {
+                        KillProcessTreeExact(proc);
+                    }
+                }
                 bool didOverflow;
                 lock (stdoutLock)
                 {
@@ -921,7 +951,15 @@ namespace DiwanScannerHelper
 
                 dialog.AcceptButton = btnAllow;
                 dialog.CancelButton = btnCancel;
-                return dialog.ShowDialog() == DialogResult.OK;
+                using (var timer = new System.Windows.Forms.Timer { Interval = 500 })
+                {
+                    timer.Tick += delegate
+                    {
+                        if (StopRequested || !LeaseIsLive(job)) dialog.DialogResult = DialogResult.Cancel;
+                    };
+                    timer.Start();
+                    return dialog.ShowDialog() == DialogResult.OK;
+                }
             }
         }
         static void DeleteDirWithRetries(string dirPath)
@@ -1023,7 +1061,7 @@ namespace DiwanScannerHelper
             return pages;
         }
 
-        static List<CapturedPage> CaptureWithWorker(HelperConfig cfg, ClaimedJob job, out string faultCode, out string messageAr)
+        static List<CapturedPage> CaptureWithWorker(HelperConfig cfg, ClaimedJob job, Func<bool> renewLease, out string faultCode, out string messageAr)
         {
             faultCode = null;
             messageAr = null;
@@ -1041,6 +1079,8 @@ namespace DiwanScannerHelper
             try
             {
                 string workerSource = job.Source == "ADF" ? "adf" : "flatbed";
+                int timeoutSec = cfg.CaptureTimeoutSec > 0 ? cfg.CaptureTimeoutSec
+                    : (job.Source == "ADF" && job.MaxPages > 1 ? 135 : DefaultWorkerTimeoutSec);
                 string workerColor = job.ColorMode == "COLOR" ? "color" : (job.ColorMode == "MONOCHROME" ? "bw" : "gray");
                 string args = string.Format(
                     CultureInfo.InvariantCulture,
@@ -1049,12 +1089,13 @@ namespace DiwanScannerHelper
                     job.Dpi,
                     workerColor,
                     job.MaxPages,
-                    cfg.CaptureTimeoutSec,
+                    timeoutSec,
                     tempDir);
 
                 int exitCode;
                 bool timedOut;
-                string stdout = RunWorkerWithWatchdog(cfg.WorkerPath, cfg.WorkerSha256, args, cfg.CaptureTimeoutSec, out exitCode, out timedOut);
+                string stdout = RunWorkerWithWatchdog(cfg.WorkerPath, cfg.WorkerSha256, args, timeoutSec,
+                    out exitCode, out timedOut, renewLease, () => !StopRequested && LeaseIsLive(job));
                 if (timedOut || exitCode == 124)
                 {
                     faultCode = "DEVICE_OFFLINE";
@@ -1153,6 +1194,39 @@ namespace DiwanScannerHelper
                 JsonStr(messageAr));
             return PostJson(origin, "/api/documents/scanner/helper/jobs/" + Uri.EscapeDataString(job.JobId) + "/progress", token, body, 15000);
         }
+        static bool LeaseIsLive(ClaimedJob job)
+        {
+            DateTimeOffset expires;
+            return DateTimeOffset.TryParse(job.LeaseExpiresAt, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal, out expires) && expires > DateTimeOffset.UtcNow;
+        }
+
+        // Only the server can authorize capture or confirm the final transition.
+        // Return the daemon's exit code, including its existing 401 stop convention.
+        static int ConfirmProgress(string origin, string token, ClaimedJob job, string action, int count, int total)
+        {
+            HttpResult reply = ReportProgress(origin, token, job, action, count, total, null, null);
+            if (reply.StatusCode == 401)
+            {
+                EmitEvent("{\"event\":\"UNAUTHORIZED_STOP\"}");
+                return 4;
+            }
+            var root = !reply.NetworkError && reply.StatusCode == 200 ? TryParseJsonObject(reply.Body) : null;
+            var data = GetObj(root, "data");
+            bool final = action == "COMPLETED";
+            if (GetBool(root, "ok", false) && GetStr(data, "jobId") == job.JobId &&
+                GetStr(data, "batchId") == job.BatchId &&
+                GetStr(data, "state") == (final ? "READY_FOR_REVIEW" : "CAPTURING"))
+            {
+                if (final) return 0;
+                job.LeaseExpiresAt = GetStr(data, "leaseExpiresAt");
+                if (LeaseIsLive(job)) return 0;
+            }
+            EmitEvent("{\"event\":\"PROGRESS_UNCONFIRMED\",\"action\":" + JsonStr(action) +
+                ",\"status\":" + reply.StatusCode.ToString(CultureInfo.InvariantCulture) + "}");
+            return 2;
+        }
+
         static int RunPairMode(HelperConfig cfg)
         {
             string validOrigin = ValidateOrigin(cfg.Origin, cfg.AllowLoopbackHttp);
@@ -1403,10 +1477,23 @@ namespace DiwanScannerHelper
                     continue;
                 }
 
+                if (!LeaseIsLive(job))
+                {
+                    EmitEvent("{\"event\":\"LEASE_EXPIRED\"}");
+                    if (cfg.Once) return 2;
+                    Thread.Sleep(baseActiveMs);
+                    continue;
+                }
                 bool consented = !string.IsNullOrEmpty(cfg.TestSyntheticDir)
                     ? string.Equals(cfg.TestConsent, "approve", StringComparison.OrdinalIgnoreCase)
                     : ShowLocalConsentDialog(job);
 
+                if (StopRequested || !LeaseIsLive(job))
+                {
+                    EmitEvent("{\"event\":\"CAPTURE_ABORTED\"}");
+                    if (cfg.Once) return 2;
+                    continue;
+                }
                 if (!consented)
                 {
                     ReportProgress(validOrigin, cred.Token, job, "CONSENT_DENIED", 0, job.MaxPages, "CANCELLED", "تم رفض المسح من جهاز المكتب.");
@@ -1416,17 +1503,29 @@ namespace DiwanScannerHelper
                     continue;
                 }
 
-                ReportProgress(validOrigin, cred.Token, job, "CONSENT_GRANTED", 0, job.MaxPages, null, null);
+                int confirmation = ConfirmProgress(validOrigin, cred.Token, job, "CONSENT_GRANTED", 0, job.MaxPages);
+                if (confirmation != 0 || StopRequested)
+                {
+                    if (confirmation == 4 || cfg.Once) return confirmation == 4 ? 4 : 2;
+                    Thread.Sleep(baseActiveMs);
+                    continue;
+                }
                 EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"CONSENT_GRANTED\",\"jobId\":{0}}}", JsonStr(job.JobId)));
 
                 List<CapturedPage> pages = null;
+                Func<bool> renewLease = delegate
+                {
+                    // TWAIN returns pages together. Never invent a captured page count.
+                    confirmation = ConfirmProgress(validOrigin, cred.Token, job, "PROGRESS", 0, job.MaxPages);
+                    return confirmation == 0 && !StopRequested;
+                };
                 string faultCode = null;
                 string errorAr = null;
                 try
                 {
                     pages = !string.IsNullOrEmpty(cfg.TestSyntheticDir)
                         ? ReadSyntheticPages(cfg.TestSyntheticDir, job.MaxPages)
-                        : CaptureWithWorker(cfg, job, out faultCode, out errorAr);
+                        : CaptureWithWorker(cfg, job, renewLease, out faultCode, out errorAr);
                 }
                 catch (Exception ex)
                 {
@@ -1434,6 +1533,13 @@ namespace DiwanScannerHelper
                     errorAr = ex.Message;
                 }
 
+                if (confirmation != 0 || StopRequested || !LeaseIsLive(job))
+                {
+                    EmitEvent("{\"event\":\"CAPTURE_ABORTED\"}");
+                    if (confirmation == 4 || cfg.Once) return confirmation == 4 ? 4 : 2;
+                    Thread.Sleep(baseActiveMs);
+                    continue;
+                }
                 if (pages == null || pages.Count == 0)
                 {
                     ReportProgress(validOrigin, cred.Token, job, "FAILED", 0, job.MaxPages, faultCode ?? "DEVICE_OFFLINE", errorAr ?? "فشل التقاط الصفحات.");
@@ -1479,12 +1585,26 @@ namespace DiwanScannerHelper
                     }
 
                     uploadedCount++;
-                    ReportProgress(validOrigin, cred.Token, job, "PROGRESS", uploadedCount, pages.Count, null, null);
+                    confirmation = ConfirmProgress(validOrigin, cred.Token, job, "PROGRESS", uploadedCount, pages.Count);
+                    if (confirmation == 4) return 4;
+                    if (confirmation != 0)
+                    {
+                        uploadFailed = true;
+                        break;
+                    }
                 }
 
                 if (!uploadFailed)
                 {
-                    ReportProgress(validOrigin, cred.Token, job, "COMPLETED", uploadedCount, pages.Count, null, null);
+                    // A lost reply is ambiguous. Do not retry the capture or undo a
+                    // potentially committed batch. Reconcile from Diwan's job view.
+                    confirmation = ConfirmProgress(validOrigin, cred.Token, job, "COMPLETED", uploadedCount, pages.Count);
+                    if (confirmation == 4 || (cfg.Once && confirmation != 0)) return confirmation;
+                    if (confirmation != 0)
+                    {
+                        Thread.Sleep(baseActiveMs);
+                        continue;
+                    }
                     EmitEvent(string.Format(CultureInfo.InvariantCulture, "{{\"event\":\"JOB_COMPLETED\",\"jobId\":{0},\"pages\":{1}}}", JsonStr(job.JobId), uploadedCount));
                 }
 
