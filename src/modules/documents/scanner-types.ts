@@ -140,7 +140,7 @@ export interface FinalizeScanJobResultDTO {
 
 export interface ScannerUiConfig {
   enabled: boolean;
-  mode: 'disabled' | 'simulator';
+  mode: 'disabled' | 'simulator' | 'ricoh_twain_helper';
   isSyntheticSimulator: boolean;
   reasonCode: ScannerRuntimeReasonCode;
   messageAr: string;

@@ -144,6 +144,7 @@ export interface ScannerServiceOptions {
   origin?: string | null;
   nodeEnvOverride?: string;
   adapterModeOverride?: string;
+  signal?: AbortSignal;
 }
 
 export interface RecoverScannerJobsOptions {
@@ -272,6 +273,19 @@ function resolveRequestOriginForService(
   return '';
 }
 
+function isPolicyModeEnabled(policy: ScannerRuntimePolicy): boolean {
+  if (!policy.enabled) {
+    return false;
+  }
+  if (policy.mode === 'simulator') {
+    return policy.isSyntheticSimulator;
+  }
+  if (policy.mode === 'ricoh_twain_helper') {
+    return !policy.isSyntheticSimulator;
+  }
+  return false;
+}
+
 async function resolvePolicyAndAdapter(options?: ScannerServiceOptions): Promise<{
   policy: ScannerRuntimePolicy;
   adapter: ScannerDeviceAdapter;
@@ -295,6 +309,8 @@ async function resolvePolicyAndAdapter(options?: ScannerServiceOptions): Promise
       if (!policy.enabled || policy.mode !== 'simulator' || !policy.isSyntheticSimulator) {
         throw new ScannerDisabledError(policy.messageAr, policy.reasonCode);
       }
+    } else if (policy.enabled && policy.mode === 'ricoh_twain_helper' && policy.isSyntheticSimulator) {
+      throw new ScannerDisabledError(policy.messageAr, policy.reasonCode);
     }
     return { policy, adapter: options.adapter, device };
   }
@@ -303,11 +319,23 @@ async function resolvePolicyAndAdapter(options?: ScannerServiceOptions): Promise
     nodeEnvOverride: options?.nodeEnvOverride,
   });
   const device = await adapter.getCapabilities();
+  if (device.isSynthetic) {
+    try {
+      assertSimulatorAllowed({ nodeEnvOverride: options?.nodeEnvOverride });
+    } catch (err) {
+      const msg =
+        err instanceof ScannerAdapterError ? err.messageAr : policy.messageAr;
+      throw new ScannerDisabledError(msg, 'SIMULATOR_FORBIDDEN_IN_RELEASE');
+    }
+    if (!policy.enabled || policy.mode !== 'simulator' || !policy.isSyntheticSimulator) {
+      throw new ScannerDisabledError(policy.messageAr, policy.reasonCode);
+    }
+  }
   return { policy, adapter, device };
 }
 
 function assertPolicyEnabled(policy: ScannerRuntimePolicy): void {
-  if (!policy.enabled || policy.mode !== 'simulator' || !policy.isSyntheticSimulator) {
+  if (!isPolicyModeEnabled(policy)) {
     throw new ScannerDisabledError(policy.messageAr, policy.reasonCode);
   }
 }
@@ -1040,7 +1068,7 @@ export async function getScannerStatus(
   const origin = options?.origin;
 
   let activePairing: ScannerPairingDTO | null = null;
-  if (policy.enabled) {
+  if (isPolicyModeEnabled(policy)) {
     const found = await findActivePairingForActor(
       actor,
       origin,
@@ -1394,7 +1422,7 @@ export async function captureScanBatch(
     };
 
     const effectiveFault =
-      policy.mode === 'simulator' && policy.isSyntheticSimulator
+      policy.enabled && policy.mode === 'simulator' && policy.isSyntheticSimulator
         ? parsed.simulatedFault
         : undefined;
 
@@ -1430,6 +1458,7 @@ export async function captureScanBatch(
         startPageNumber: job.pages.length + 1,
         totalExpectedPages: job.pages.length + parsed.pageCount,
         ...(effectiveFault ? { simulatedFault: effectiveFault } : {}),
+        ...(options?.signal ? { signal: options.signal } : {}),
       });
     } catch (err) {
       const safeErr = toSafeDeviceError(err);
@@ -1728,7 +1757,7 @@ export async function mutateScanJobPages(
     };
 
     const effectiveFault =
-      policy.mode === 'simulator' && policy.isSyntheticSimulator
+      policy.enabled && policy.mode === 'simulator' && policy.isSyntheticSimulator
         ? parsed.simulatedFault
         : undefined;
 
@@ -1748,6 +1777,7 @@ export async function mutateScanJobPages(
         startPageNumber: oldPage.pageNumber,
         totalExpectedPages: Math.max(ordered.length, oldPage.pageNumber),
         ...(effectiveFault ? { simulatedFault: effectiveFault } : {}),
+        ...(options?.signal ? { signal: options.signal } : {}),
       });
     } catch (err) {
       const safeErr = toSafeDeviceError(err);

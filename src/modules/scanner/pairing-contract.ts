@@ -11,7 +11,8 @@ export const SCANNER_HELPER_BRIDGE_POLICY = {
   allowDiwanSessionCookie: false,
   requireSameOriginHttpsBridge: true,
   provisionalWinHelperArch: 'win-x86',
-  provisionalWinHelperRuntime: '.NET 8 user-level (pending live proof)',
+  provisionalWinHelperRuntime:
+    'Windows x86 user-level C# (.NET Framework 4.x) TWAIN 1.9 worker (verified on dev PC)',
 } as const;
 
 export type ScannerPairingStatus = 'PENDING' | 'ACTIVE' | 'REVOKED' | 'EXPIRED';
@@ -21,7 +22,7 @@ export interface ScannerPairingRecord {
   actorId: string;
   displayName: string;
   deviceModel: string;
-  transport: 'LAN_UNVERIFIED' | 'TWAIN_32_UNVERIFIED';
+  transport: 'LAN_UNVERIFIED' | 'TWAIN_32_UNVERIFIED' | 'TWAIN_32_VERIFIED';
   status: ScannerPairingStatus;
   secretSaltHex: string;
   secretHashHex: string;

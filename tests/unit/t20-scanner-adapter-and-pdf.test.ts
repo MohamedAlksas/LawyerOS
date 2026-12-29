@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import type { SpawnOptions } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,6 +20,7 @@ import {
   SCANNER_HELPER_BRIDGE_POLICY,
   ScannerAdapterError,
   SyntheticRicohSimulatorAdapter,
+  WindowsTwainRicohAdapter,
   assertSimulatorAllowed,
   assembleScannedPagesToPdfFile,
   createConfiguredScannerAdapter,
@@ -34,6 +37,8 @@ import {
   type ScannerPaperSize,
   type ScannerRotation,
   type ScannerSource,
+  type TwainWorkerProcessHandle,
+  type TwainWorkerSpawner,
 } from '@/modules/scanner';
 import { buildSyntheticJpeg } from '../helpers/synthetic-files';
 
@@ -738,6 +743,537 @@ describe('T20 Unit: Scanner release guard, SP 3500SF simulator, streaming PDF as
       expect(verifyPairingCode('short', h1.saltHex, h1.hashHex)).toBe(false);
       expect(verifyPairingCode('RICOH-123456', 'zz-invalid', h1.hashHex)).toBe(false);
       expect(() => generatePairingSecretHash('12345')).toThrow();
+    });
+  });
+
+  describe('Phase E: ricoh_twain_helper release guard & WindowsTwainRicohAdapter', () => {
+    function createTwainFixtures() {
+      const fixtureDir = fs.mkdtempSync(path.join(tmpDir, 'twain-fix-'));
+      const validExe = path.join(fixtureDir, 'DiwanTwainWorker.exe');
+      const nonExe = path.join(fixtureDir, 'worker.bin');
+      const dirExe = path.join(fixtureDir, 'folder-worker.exe');
+      const symlinkExe = path.join(fixtureDir, 'link-worker.exe');
+      fs.writeFileSync(validExe, Buffer.from('MZ-STUB', 'ascii'));
+      fs.writeFileSync(nonExe, Buffer.from('NOT-EXE', 'ascii'));
+      fs.mkdirSync(dirExe);
+
+      let symlinkCreated = false;
+      try {
+        fs.symlinkSync(validExe, symlinkExe, 'file');
+        symlinkCreated = true;
+      } catch {
+        symlinkCreated = false;
+      }
+      return { fixtureDir, validExe, nonExe, dirExe, symlinkExe, symlinkCreated };
+    }
+
+    interface MockWorkerControl {
+      readonly pid: number;
+      killed: boolean;
+      emitStdout(text: string): void;
+      emitClose(code: number | null, signal?: NodeJS.Signals | null): void;
+    }
+
+    function createMockSpawner(
+      handler: (
+        cmd: string,
+        args: string[],
+        options: SpawnOptions,
+        ctrl: MockWorkerControl
+      ) => void
+    ): {
+      spawner: TwainWorkerSpawner;
+      calls: Array<{ cmd: string; args: string[]; options: SpawnOptions; ctrl: MockWorkerControl }>;
+    } {
+      const calls: Array<{
+        cmd: string;
+        args: string[];
+        options: SpawnOptions;
+        ctrl: MockWorkerControl;
+      }> = [];
+      let nextPid = 42400;
+
+      const spawner: TwainWorkerSpawner = (cmd, args, options) => {
+        const pid = ++nextPid;
+        const emitter = new EventEmitter();
+        const stdout = new EventEmitter();
+        const stderr = new EventEmitter();
+        let closed = false;
+
+        const ctrl: MockWorkerControl = {
+          pid,
+          killed: false,
+          emitStdout(text: string) {
+            stdout.emit('data', Buffer.from(text, 'utf8'));
+          },
+          emitClose(code: number | null, signal: NodeJS.Signals | null = null) {
+            if (closed) return;
+            closed = true;
+            emitter.emit('close', code, signal);
+          },
+        };
+
+        const handle: TwainWorkerProcessHandle = {
+          pid,
+          stdout,
+          stderr,
+          once: emitter.once.bind(emitter),
+          kill() {
+            ctrl.killed = true;
+            queueMicrotask(() => ctrl.emitClose(null, 'SIGKILL'));
+            return true;
+          },
+        };
+
+        calls.push({ cmd, args: [...args], options, ctrl });
+        handler(cmd, args, options, ctrl);
+        return handle;
+      };
+
+      return { spawner, calls };
+    }
+
+    function argValue(args: string[], flag: string): string | undefined {
+      const idx = args.indexOf(flag);
+      return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : undefined;
+    }
+
+    it('enables ricoh_twain_helper ONLY when all 4 gates hold and keeps simulator forbidden even with SCANNER_HARDWARE_VERIFIED=true', () => {
+      const fx = createTwainFixtures();
+
+      const active = resolveScannerRuntimePolicy({
+        adapterModeOverride: 'ricoh_twain_helper',
+        platformOverride: 'win32',
+        workerPathOverride: fx.validExe,
+        env: { NODE_ENV: 'production', SCANNER_HARDWARE_VERIFIED: 'true' },
+      });
+      expect(active).toMatchObject({
+        enabled: true,
+        mode: 'ricoh_twain_helper',
+        requestedMode: 'ricoh_twain_helper',
+        isSyntheticSimulator: false,
+        simulatorForbidden: false,
+        reasonCode: 'RICOH_TWAIN_HELPER_ACTIVE',
+      });
+
+      const created = createConfiguredScannerAdapter(undefined, {
+        adapterModeOverride: 'ricoh_twain_helper',
+        platformOverride: 'win32',
+        workerPathOverride: fx.validExe,
+        env: { NODE_ENV: 'production', SCANNER_HARDWARE_VERIFIED: 'true' },
+      });
+      expect(created).toBeInstanceOf(WindowsTwainRicohAdapter);
+
+      // Fail closed when any single gate is missing or invalid
+      const failCases: Array<{
+        platformOverride: NodeJS.Platform;
+        workerPathOverride?: string;
+        verified?: string;
+      }> = [
+        { platformOverride: 'linux', workerPathOverride: fx.validExe, verified: 'true' },
+        { platformOverride: 'win32', workerPathOverride: fx.validExe, verified: undefined },
+        { platformOverride: 'win32', workerPathOverride: fx.validExe, verified: 'false' },
+        { platformOverride: 'win32', workerPathOverride: path.join(fx.fixtureDir, 'missing.exe'), verified: 'true' },
+        { platformOverride: 'win32', workerPathOverride: fx.dirExe, verified: 'true' },
+        { platformOverride: 'win32', workerPathOverride: fx.nonExe, verified: 'true' },
+        ...(fx.symlinkCreated
+          ? [{ platformOverride: 'win32' as const, workerPathOverride: fx.symlinkExe, verified: 'true' }]
+          : []),
+      ];
+
+      for (const tc of failCases) {
+        const res = resolveScannerRuntimePolicy({
+          adapterModeOverride: 'ricoh_twain_helper',
+          platformOverride: tc.platformOverride,
+          workerPathOverride: tc.workerPathOverride,
+          env: {
+            NODE_ENV: 'production',
+            ...(tc.verified !== undefined ? { SCANNER_HARDWARE_VERIFIED: tc.verified } : {}),
+          },
+        });
+        expect(res).toMatchObject({
+          enabled: false,
+          mode: 'disabled',
+          requestedMode: 'ricoh_twain_helper',
+          isSyntheticSimulator: false,
+          simulatorForbidden: false,
+          reasonCode: 'HARDWARE_UNVERIFIED',
+        });
+      }
+
+      // Simulator remains strictly forbidden outside NODE_ENV=test even when SCANNER_HARDWARE_VERIFIED=true
+      for (const envMap of [
+        { NODE_ENV: 'production', SCANNER_ADAPTER_MODE: 'simulator', SCANNER_HARDWARE_VERIFIED: 'true' },
+        { NODE_ENV: 'development', SCANNER_ADAPTER_MODE: 'simulator', SCANNER_HARDWARE_VERIFIED: 'true' },
+        { SCANNER_ADAPTER_MODE: 'simulator', SCANNER_HARDWARE_VERIFIED: 'true' },
+        { NODE_ENV: 'staging', SCANNER_ADAPTER_MODE: 'simulator', SCANNER_HARDWARE_VERIFIED: 'true' },
+      ]) {
+        expect(resolveScannerRuntimePolicy({ env: envMap })).toMatchObject({
+          enabled: false,
+          mode: 'disabled',
+          isSyntheticSimulator: false,
+          simulatorForbidden: true,
+          reasonCode: 'SIMULATOR_FORBIDDEN_IN_RELEASE',
+        });
+      }
+    });
+
+    it('rejects invalid worker paths/platforms in constructor and sanitizes child env', async () => {
+      const fx = createTwainFixtures();
+
+      expect(
+        () => new WindowsTwainRicohAdapter({ workerPath: fx.validExe, platform: 'linux' })
+      ).toThrow(ScannerAdapterError);
+      expect(
+        () => new WindowsTwainRicohAdapter({ workerPath: path.join(fx.fixtureDir, 'absent.exe'), platform: 'win32' })
+      ).toThrow(ScannerAdapterError);
+      expect(
+        () => new WindowsTwainRicohAdapter({ workerPath: fx.nonExe, platform: 'win32' })
+      ).toThrow(ScannerAdapterError);
+      expect(
+        () => new WindowsTwainRicohAdapter({ workerPath: fx.dirExe, platform: 'win32' })
+      ).toThrow(ScannerAdapterError);
+      if (fx.symlinkCreated) {
+        expect(
+          () => new WindowsTwainRicohAdapter({ workerPath: fx.symlinkExe, platform: 'win32' })
+        ).toThrow(ScannerAdapterError);
+      }
+
+      const { spawner, calls } = createMockSpawner((_cmd, _args, _opts, ctrl) => {
+        queueMicrotask(() => {
+          ctrl.emitStdout(JSON.stringify({ ok: true, driverAvailable: true, online: true }) + '\n');
+          ctrl.emitClose(0);
+        });
+      });
+
+      const adapter = new WindowsTwainRicohAdapter({
+        workerPath: fx.validExe,
+        platform: 'win32',
+        tempBaseDir: tmpDir,
+        env: {
+          SystemRoot: 'C:\\Windows',
+          TEMP: tmpDir,
+          PATH: 'C:\\Windows\\System32',
+          BETTER_AUTH_SECRET: 'must-not-leak-auth',
+          DATABASE_URL: 'postgresql://secret:pass@127.0.0.1:5432/db',
+          PARTY_IDENTITY_ENCRYPTION_KEY: 'must-not-leak-key',
+        },
+        spawner,
+      });
+
+      const caps = await adapter.getCapabilities();
+      expect(caps).toMatchObject({
+        deviceId: 'ricoh-sp3500sf-twain32',
+        transport: 'TWAIN_32_VERIFIED',
+        isSynthetic: false,
+        online: true,
+        driverAvailable: true,
+        supportsDuplex: false,
+        maxAdfSheets: RICOH_SP3500SF_MAX_ADF_SHEETS,
+      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.options.shell).toBe(false);
+      expect(calls[0]!.options.windowsHide).toBe(true);
+      expect(calls[0]!.options.env?.SystemRoot).toBe('C:\\Windows');
+      expect(calls[0]!.options.env?.TEMP).toBe(tmpDir);
+      expect(calls[0]!.options.env?.BETTER_AUTH_SECRET).toBeUndefined();
+      expect(calls[0]!.options.env?.DATABASE_URL).toBeUndefined();
+      expect(calls[0]!.options.env?.PARTY_IDENTITY_ENCRYPTION_KEY).toBeUndefined();
+    });
+
+    it('maps probe responses for offline, missing driver, DEVICE_BUSY, and malformed stdout without throwing', async () => {
+      const fx = createTwainFixtures();
+      const responses: Array<{ stdout: string; code: number; expectedOnline: boolean; expectedDriver: boolean }> = [
+        { stdout: JSON.stringify({ ok: false, driverAvailable: true, online: false }), code: 4, expectedOnline: false, expectedDriver: true },
+        { stdout: JSON.stringify({ ok: false, driverAvailable: false, online: false, errorCode: 'MISSING_DRIVER' }), code: 3, expectedOnline: false, expectedDriver: false },
+        { stdout: JSON.stringify({ ok: false, driverAvailable: true, online: false, errorCode: 'DEVICE_BUSY' }), code: 7, expectedOnline: false, expectedDriver: true },
+        { stdout: 'not-valid-json{', code: 1, expectedOnline: false, expectedDriver: false },
+      ];
+
+      for (const tc of responses) {
+        const { spawner } = createMockSpawner((_cmd, _args, _opts, ctrl) => {
+          queueMicrotask(() => {
+            ctrl.emitStdout(tc.stdout + '\n');
+            ctrl.emitClose(tc.code);
+          });
+        });
+        const adapter = new WindowsTwainRicohAdapter({
+          workerPath: fx.validExe,
+          platform: 'win32',
+          tempBaseDir: tmpDir,
+          spawner,
+        });
+        const caps = await adapter.getCapabilities();
+        expect(caps.transport).toBe('TWAIN_32_VERIFIED');
+        expect(caps.isSynthetic).toBe(false);
+        expect(caps.online).toBe(tc.expectedOnline);
+        expect(caps.driverAvailable).toBe(tc.expectedDriver);
+      }
+    });
+
+    it('captures validated gray/bw PNG and color JPEG pages, enforces capability bounds, and blocks simulatedFault', async () => {
+      const fx = createTwainFixtures();
+      const observedDirs: string[] = [];
+
+      const { spawner, calls } = createMockSpawner((_cmd, args, _opts, ctrl) => {
+        const outDir = argValue(args, '--out-dir')!;
+        const colorArg = argValue(args, '--color')!;
+        observedDirs.push(outDir);
+
+        queueMicrotask(() => {
+          const isColor = colorArg === 'color';
+          const ext = isColor ? 'jpg' : 'png';
+          const mimeType = isColor ? 'image/jpeg' : 'image/png';
+          const bytes = isColor
+            ? buildSyntheticJpeg('TWAIN-COLOR-1')
+            : renderSyntheticSheetPng({
+                pageNumber: 1,
+                totalPages: 1,
+                colorMode: colorArg === 'bw' ? 'MONOCHROME' : 'GRAYSCALE',
+                source: argValue(args, '--source') === 'adf' ? 'ADF' : 'FLATBED',
+                dpi: Number(argValue(args, '--dpi') ?? 300),
+                paperSize: 'A4',
+              });
+          const filePath = path.join(outDir, `page-001.${ext}`);
+          fs.writeFileSync(filePath, bytes);
+          ctrl.emitStdout(
+            JSON.stringify({
+              ok: true,
+              mode: 'capture',
+              capturedPages: 1,
+              pages: [
+                {
+                  pageIndex: 1,
+                  path: filePath,
+                  mimeType,
+                  width: isColor ? 1 : 248,
+                  height: isColor ? 1 : 350,
+                  dpiX: Number(argValue(args, '--dpi') ?? 300),
+                  dpiY: Number(argValue(args, '--dpi') ?? 300),
+                  bytes: bytes.byteLength,
+                  sha256: sha256Hex(bytes),
+                },
+              ],
+            }) + '\n'
+          );
+          ctrl.emitClose(0);
+        });
+      });
+
+      const adapter = new WindowsTwainRicohAdapter({
+        workerPath: fx.validExe,
+        platform: 'win32',
+        tempBaseDir: tmpDir,
+        spawner,
+      });
+
+      const invalidRequests = [
+        { source: 'ADF' as const, colorMode: 'GRAYSCALE' as const, dpi: 300, paperSize: 'A4' as const, duplex: true, pageCount: 2 },
+        { source: 'ADF' as const, colorMode: 'GRAYSCALE' as const, dpi: 300, paperSize: 'LEGAL' as const, pageCount: 1 },
+        { source: 'FLATBED' as const, colorMode: 'GRAYSCALE' as const, dpi: 600, paperSize: 'A4' as const, pageCount: 1 },
+        { source: 'FLATBED' as const, colorMode: 'GRAYSCALE' as const, dpi: 300, paperSize: 'A4' as const, pageCount: 2 },
+        { source: 'ADF' as const, colorMode: 'GRAYSCALE' as const, dpi: 300, paperSize: 'A4' as const, pageCount: 36 },
+        { source: 'FLATBED' as const, colorMode: 'GRAYSCALE' as const, dpi: 300, paperSize: 'A4' as const, pageCount: 1, simulatedFault: 'PAPER_JAM' as const },
+      ];
+      for (const req of invalidRequests) {
+        await expect(adapter.capture(req)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      }
+      expect(calls).toHaveLength(0);
+
+      for (const [colorMode, expectedMime, expectedArg] of [
+        ['GRAYSCALE', 'image/png', 'gray'],
+        ['MONOCHROME', 'image/png', 'bw'],
+        ['COLOR', 'image/jpeg', 'color'],
+      ] as const) {
+        const res = await adapter.capture({
+          source: 'FLATBED',
+          colorMode,
+          dpi: 300,
+          paperSize: 'A4',
+          pageCount: 1,
+        });
+        expect(res.pages).toHaveLength(1);
+        expect(res.pages[0]!.mimeType).toBe(expectedMime);
+        expect(res.pages[0]!.sha256).toBe(sha256Hex(res.pages[0]!.bytes));
+        expect(argValue(calls[calls.length - 1]!.args, '--color')).toBe(expectedArg);
+      }
+      expect(observedDirs).toHaveLength(3);
+      for (const dir of observedDirs) {
+        expect(fs.existsSync(dir)).toBe(false);
+      }
+    });
+
+    it('rejects path traversal, MIME mismatch, SHA-256 mismatch, and oversized pages and deletes tempDir', async () => {
+      const fx = createTwainFixtures();
+      const pngBytes = renderSyntheticSheetPng({
+        pageNumber: 1, totalPages: 1, colorMode: 'GRAYSCALE', source: 'FLATBED', dpi: 300, paperSize: 'A4',
+      });
+      const pngSha = sha256Hex(pngBytes);
+
+      const cases: Array<{
+        name: string;
+        expectedCode: 'CORRUPT_PAGE_BYTES' | 'OVERSIZED_PAGE';
+        setup: (outDir: string) => Record<string, unknown>;
+      }> = [
+        {
+          name: 'traversal',
+          expectedCode: 'CORRUPT_PAGE_BYTES',
+          setup: (outDir) => ({
+            pageIndex: 1,
+            path: path.join(outDir, '..', 'escape.png'),
+            mimeType: 'image/png',
+            width: 248,
+            height: 350,
+            bytes: pngBytes.byteLength,
+            sha256: pngSha,
+          }),
+        },
+        {
+          name: 'mime-mismatch',
+          expectedCode: 'CORRUPT_PAGE_BYTES',
+          setup: (outDir) => {
+            const p = path.join(outDir, 'page-1.png');
+            fs.writeFileSync(p, pngBytes);
+            return { pageIndex: 1, path: p, mimeType: 'image/jpeg', width: 248, height: 350, bytes: pngBytes.byteLength, sha256: pngSha };
+          },
+        },
+        {
+          name: 'sha-mismatch',
+          expectedCode: 'CORRUPT_PAGE_BYTES',
+          setup: (outDir) => {
+            const p = path.join(outDir, 'page-1.png');
+            fs.writeFileSync(p, pngBytes);
+            return { pageIndex: 1, path: p, mimeType: 'image/png', width: 248, height: 350, bytes: pngBytes.byteLength, sha256: '0'.repeat(64) };
+          },
+        },
+        {
+          name: 'oversized',
+          expectedCode: 'OVERSIZED_PAGE',
+          setup: (outDir) => {
+            const p = path.join(outDir, 'page-1.png');
+            fs.writeFileSync(p, pngBytes);
+            fs.truncateSync(p, MAX_DOCUMENT_BYTES + 1);
+            return { pageIndex: 1, path: p, mimeType: 'image/png', width: 248, height: 350, bytes: MAX_DOCUMENT_BYTES + 1, sha256: pngSha };
+          },
+        },
+      ];
+
+      for (const tc of cases) {
+        let observedOutDir = '';
+        const { spawner } = createMockSpawner((_cmd, args, _opts, ctrl) => {
+          observedOutDir = argValue(args, '--out-dir')!;
+          queueMicrotask(() => {
+            const pagePayload = tc.setup(observedOutDir);
+            ctrl.emitStdout(
+              JSON.stringify({ ok: true, mode: 'capture', capturedPages: 1, pages: [pagePayload] }) + '\n'
+            );
+            ctrl.emitClose(0);
+          });
+        });
+
+        const adapter = new WindowsTwainRicohAdapter({
+          workerPath: fx.validExe,
+          platform: 'win32',
+          tempBaseDir: tmpDir,
+          spawner,
+        });
+
+        await expect(
+          adapter.capture({ source: 'FLATBED', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', pageCount: 1 })
+        ).rejects.toMatchObject({ code: tc.expectedCode });
+        expect(observedOutDir).toBeTruthy();
+        expect(fs.existsSync(observedOutDir)).toBe(false);
+      }
+    });
+
+    it('enforces single-flight lock, HW-10 watchdog PID-tree kill, and AbortSignal cancellation with temp cleanup', async () => {
+      const fx = createTwainFixtures();
+
+      // 1) Single-flight lock
+      let releaseFirst!: () => void;
+      let firstOutDir = '';
+      const pngBytes = renderSyntheticSheetPng({
+        pageNumber: 1, totalPages: 1, colorMode: 'GRAYSCALE', source: 'FLATBED', dpi: 300, paperSize: 'A4',
+      });
+      const singleMock = createMockSpawner((_cmd, args, _opts, ctrl) => {
+        firstOutDir = argValue(args, '--out-dir')!;
+        releaseFirst = () => {
+          const filePath = path.join(firstOutDir, 'page-001.png');
+          fs.writeFileSync(filePath, pngBytes);
+          ctrl.emitStdout(
+            JSON.stringify({
+              ok: true,
+              mode: 'capture',
+              capturedPages: 1,
+              pages: [{ pageIndex: 1, path: filePath, mimeType: 'image/png', width: 248, height: 350, bytes: pngBytes.byteLength, sha256: sha256Hex(pngBytes) }],
+            }) + '\n'
+          );
+          ctrl.emitClose(0);
+        };
+      });
+      const lockAdapter = new WindowsTwainRicohAdapter({
+        workerPath: fx.validExe,
+        platform: 'win32',
+        tempBaseDir: tmpDir,
+        spawner: singleMock.spawner,
+      });
+
+      const p1 = lockAdapter.capture({ source: 'FLATBED', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', pageCount: 1 });
+      await expect(
+        lockAdapter.capture({ source: 'FLATBED', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', pageCount: 1 })
+      ).rejects.toMatchObject({ code: 'DEVICE_OFFLINE', retryable: true });
+      expect(singleMock.calls).toHaveLength(1);
+      releaseFirst();
+      await expect(p1).resolves.toMatchObject({ pages: [{ pageNumber: 1 }] });
+      expect(fs.existsSync(firstOutDir)).toBe(false);
+
+      // 2) HW-10 watchdog timeout: kills hung worker + exact PID tree, returns retryable DEVICE_OFFLINE, removes tempDir
+      const killedWatchdogPids: number[] = [];
+      let watchdogOutDir = '';
+      const watchdogMock = createMockSpawner((_cmd, args) => {
+        watchdogOutDir = argValue(args, '--out-dir')!;
+      });
+      const watchdogAdapter = new WindowsTwainRicohAdapter({
+        workerPath: fx.validExe,
+        platform: 'win32',
+        tempBaseDir: tmpDir,
+        watchdogTimeoutMs: 60,
+        spawner: watchdogMock.spawner,
+        killTree: (pid) => {
+          killedWatchdogPids.push(pid);
+        },
+      });
+      await expect(
+        watchdogAdapter.capture({ source: 'ADF', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', pageCount: 2 })
+      ).rejects.toMatchObject({ code: 'DEVICE_OFFLINE', retryable: true });
+      expect(watchdogMock.calls[0]!.ctrl.killed).toBe(true);
+      expect(killedWatchdogPids).toEqual([watchdogMock.calls[0]!.ctrl.pid]);
+      expect(fs.existsSync(watchdogOutDir)).toBe(false);
+
+      // 3) AbortSignal mid-flight cancellation: kills worker + exact PID tree, throws CANCELLED, removes tempDir
+      const killedAbortPids: number[] = [];
+      let abortOutDir = '';
+      const abortMock = createMockSpawner((_cmd, args) => {
+        abortOutDir = argValue(args, '--out-dir')!;
+      });
+      const abortAdapter = new WindowsTwainRicohAdapter({
+        workerPath: fx.validExe,
+        platform: 'win32',
+        tempBaseDir: tmpDir,
+        spawner: abortMock.spawner,
+        killTree: (pid) => {
+          killedAbortPids.push(pid);
+        },
+      });
+      const controller = new AbortController();
+      const abortPromise = abortAdapter.capture({
+        source: 'ADF', colorMode: 'GRAYSCALE', dpi: 300, paperSize: 'A4', pageCount: 2, signal: controller.signal,
+      });
+      queueMicrotask(() => controller.abort());
+      await expect(abortPromise).rejects.toMatchObject({ code: 'CANCELLED', capturedBeforeError: 0 });
+      expect(abortMock.calls[0]!.ctrl.killed).toBe(true);
+      expect(killedAbortPids).toEqual([abortMock.calls[0]!.ctrl.pid]);
+      expect(fs.existsSync(abortOutDir)).toBe(false);
     });
   });
 });

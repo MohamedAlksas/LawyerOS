@@ -1361,7 +1361,7 @@ describe('T20 Integration: Scanner API routes, service lifecycle, recovery & iso
     const preAfter = (await readScannerJobRecord(preJob.jobId, { storageRoot }))!;
     expect(preAfter.state).toBe('READY_FOR_REVIEW');
 
-    const preTitle = `استعادة قبل الحفظ ${runSuffix}`;
+    const preTitle = `استعادة قبل الحفظ pre-${runSuffix}`;
     const preFin = await finalizeScanJob(
       owner,
       preJob.jobId,

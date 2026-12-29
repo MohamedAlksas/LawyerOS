@@ -1,5 +1,6 @@
-import { resolveScannerRuntimePolicy } from './release-guard';
+import { resolveScannerRuntimePolicy, type ScannerRuntimePolicyOptions } from './release-guard';
 import { SyntheticRicohSimulatorAdapter } from './synthetic-simulator-adapter';
+import { WindowsTwainRicohAdapter } from './windows-twain-adapter';
 import {
   RICOH_SP3500SF_MAX_ADF_SHEETS,
   SCANNER_DEFAULT_DPI,
@@ -55,11 +56,7 @@ export class DisabledScannerAdapter implements ScannerDeviceAdapter {
 
 export function createConfiguredScannerAdapter(
   policy?: ScannerRuntimePolicy,
-  options?: {
-    nodeEnvOverride?: string;
-    env?: Record<string, string | undefined>;
-    batchLabel?: string;
-  }
+  options?: ScannerRuntimePolicyOptions & { batchLabel?: string }
 ): ScannerDeviceAdapter {
   const effectivePolicy = policy ?? resolveScannerRuntimePolicy(options);
 
@@ -73,6 +70,22 @@ export function createConfiguredScannerAdapter(
       nodeEnvOverride: options?.nodeEnvOverride,
       env: options?.env,
       batchLabel: options?.batchLabel,
+    });
+  }
+
+  if (
+    effectivePolicy.enabled &&
+    effectivePolicy.mode === 'ricoh_twain_helper' &&
+    !effectivePolicy.isSyntheticSimulator
+  ) {
+    const envMap = options?.env ?? (process.env as Record<string, string | undefined>);
+    const workerPath = (
+      options?.workerPathOverride ?? envMap.SCANNER_TWAIN_WORKER_PATH ?? ''
+    ).trim();
+    return new WindowsTwainRicohAdapter({
+      workerPath,
+      platform: options?.platformOverride,
+      env: envMap,
     });
   }
 

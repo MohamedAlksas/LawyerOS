@@ -46,6 +46,15 @@ export {
 } from './synthetic-simulator-adapter';
 
 export {
+  WindowsTwainRicohAdapter,
+  type TwainWorkerKiller,
+  type TwainWorkerProcessHandle,
+  type TwainWorkerSpawner,
+  type TwainWorkerStreamLike,
+  type WindowsTwainRicohAdapterOptions,
+} from './windows-twain-adapter';
+
+export {
   assembleScannedPagesToPdfFile,
   inspectAssembledPdfStructure,
   type AssembleScannedPagesOptions,

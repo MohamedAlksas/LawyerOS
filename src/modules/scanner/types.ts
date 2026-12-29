@@ -17,6 +17,7 @@ export type ScannerRuntimeReasonCode =
   | 'HARDWARE_UNVERIFIED'
   | 'SIMULATOR_FORBIDDEN_IN_RELEASE'
   | 'SIMULATOR_ACTIVE'
+  | 'RICOH_TWAIN_HELPER_ACTIVE'
   | 'ADAPTER_DISABLED';
 
 export type ScannerFaultCode =
@@ -34,7 +35,7 @@ export type ScannerFaultCode =
 
 export interface ScannerRuntimePolicy {
   enabled: boolean;
-  mode: 'disabled' | 'simulator';
+  mode: 'disabled' | 'simulator' | 'ricoh_twain_helper';
   requestedMode: string;
   isSyntheticSimulator: boolean;
   simulatorForbidden: boolean;
@@ -46,7 +47,7 @@ export interface ScannerDeviceCapabilities {
   deviceId: string;
   displayName: string;
   model: string;
-  transport: 'SIMULATOR' | 'NONE' | 'LAN_UNVERIFIED' | 'TWAIN_32_UNVERIFIED';
+  transport: 'SIMULATOR' | 'NONE' | 'LAN_UNVERIFIED' | 'TWAIN_32_UNVERIFIED' | 'TWAIN_32_VERIFIED';
   isSynthetic: boolean;
   online: boolean;
   driverAvailable: boolean;

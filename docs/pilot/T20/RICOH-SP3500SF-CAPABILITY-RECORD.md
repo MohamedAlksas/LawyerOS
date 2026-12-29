@@ -2,10 +2,11 @@
 
 > **Verification Date:** `2026-12-29`
 > **Model Scope:** `Ricoh Aficio SP 3500SF` **only** (NOT sibling `SP 3510SF`)
-> **Measured Device Evidence Status:** `NOT RUN` — Printer offline / no live access / no network probing performed
-> **Production / Live Office Authorization:** `NOT AUTHORIZED` — Keep PR draft until owner-supervised physical acceptance completes
+> **Dev PC Measured Hardware Evidence Status:** `VERIFIED ON WINDOWS 11 DEV PC (AMD64, IsAdmin=False)` — `HW-01`..`HW-06`, `HW-08`..`HW-11` PASS
+> **Pending / `NOT RUN` Scope:** `HW-07` (20-sheet synthetic ADF batch), Father's Windows 11 office PC (`B`), Linux home server (`C`)
+> **Production / Live Office Authorization:** `NOT AUTHORIZED` — Keep PR draft until `HW-07`, office PC verification, and owner review complete
 
-This record strictly separates **(1) Official Vendor Documentation**, **(2) Plausible Transport Options** in required evaluation order, and **(3) Measured Device Evidence**. No live LAN probing, SNMP/HTTP polling, driver installation, or physical paper scans were performed during Phase 1.
+This record strictly separates **(1) Official Vendor Documentation**, **(2) Transport Options & Architecture**, and **(3) Measured Device Evidence** (sanitized: zero MAC addresses, zero hostnames, zero real client document text).
 
 ---
 
@@ -13,99 +14,99 @@ This record strictly separates **(1) Official Vendor Documentation**, **(2) Plau
 
 **Primary vendor sources (checked `2026-12-29`):**
 - Ricoh Global Support Portal & Downloads: `https://support.ricoh.com/`
-- Official Ricoh Aficio SP 3500SF / SP 3510SF product specification sheets and brochure entries distributed via Ricoh Support (explicitly filtering for **SP 3500SF** rows only)
-- Official Ricoh Windows driver listings for **Aficio SP 3500SF** (Network TWAIN Driver Ver. 1.05; USB TWAIN/WIA Driver Ver. 1.06)
+- Official Ricoh **Network TWAIN Driver Ver. 1.05**: `https://support.ricoh.com/bb/pub_e/dr_ut_e/0001322/0001322004/V105/z92653L10.exe`
+- Official Ricoh Aficio SP 3500SF / SP 3510SF specification sheets (filtering strictly for **SP 3500SF**)
 
 ### 1.1 Exact Model Disambiguation (`SP 3500SF` ≠ `SP 3510SF`)
 
-> **Critical rule:** Do **not** infer `SP 3500SF` capabilities from sibling model `SP 3510SF`. Many third-party spec sites conflate both models.
+> **Critical rule:** Do **not** infer `SP 3500SF` capabilities from sibling model `SP 3510SF`.
 
-| Attribute | **Ricoh Aficio SP 3500SF** (Target Unit) | Ricoh Aficio SP 3510SF (Sibling — Out of Scope) |
+| Attribute | **Ricoh Aficio SP 3500SF** (Confirmed Unit) | Ricoh Aficio SP 3510SF (Sibling — Out of Scope) |
 |---|---|---|
 | Device Class | Monochrome laser MFP, full-color CCD scanner | Monochrome laser MFP, full-color CCD scanner |
 | Document Feeder | **35-sheet simplex ADF** | 50-sheet ARDF (reversing duplex feeder) |
-| Native Duplex Scanning | **NOT natively supported** (`supportsDuplex: false`) | Supported via ARDF |
-| Assumed in Diwan Code | `maxAdfSheets: 35`, `supportsDuplex: false` | Must NOT be assumed for SP 3500SF |
+| Native Duplex Scanning | **NOT supported** (measured `CAP_DUPLEX = 0`, `TWDX_NONE`) | Supported via ARDF |
+| Enforced in Diwan Code | `maxAdfSheets: 35`, `supportsDuplex: false` | Must NOT be assumed for SP 3500SF |
 
 ### 1.2 Documented Hardware Specifications (`SP 3500SF`)
 
-| Capability | Official Spec / Constraint | Diwan Phase 1 Default / Rule |
+| Capability | Official Spec / Measured Constraint | Diwan Default / Enforcement |
 |---|---|---|
-| Optical scan resolution | Up to `1,200 × 1,200 dpi` | Recommended Diwan default: **A4, 300 DPI** |
-| Interpolated scan resolution | Up to `19,200 × 19,200 dpi` (via driver) | Not exposed by default; 150 / 200 / 300 / 600 DPI set |
-| Platen flatbed max size | Up to `8.5" × 11.69"` (Letter / A4) | Reject `LEGAL` on `FLATBED`; enforce `pageCount === 1` |
-| ADF max size & capacity | Up to `8.5" × 14"` (Legal), **35-sheet simplex** | Enforce `1..35` sheets per ADF pull request |
-| Duplex scanning | **NOT natively supported** | `supportsDuplex: false` unless live unit proof ever contradicts |
-| Color modes | Color, Grayscale, Monochrome | Supported (`COLOR`, `GRAYSCALE`, `MONOCHROME`); default `GRAYSCALE` |
-| Rated scan speed (spec) | `< 5s` B&W/Grayscale, `< 10s` Color | Informational only; live throughput is `NOT RUN` |
-| Physical interfaces | `10/100Base-TX Ethernet LAN`, `USB 2.0` | Prefer Ethernet LAN per evaluation order below |
-| Device push destinations | Scan-to-Email, Scan-to-Folder (SMB), Scan-to-FTP, Scan-to-USB | Passive SMB/FTP push is **NOT** direct pull scanning into Diwan |
+| Optical scan resolution | Up to `1,200 × 1,200 dpi` (`ICAP_X/YRESOLUTION` `75..19200`) | Default `A4, 300 DPI`; adapter allows `150 / 200 / 300` |
+| Platen flatbed max size | Up to `8.5" × 11.69"` (Letter / A4) | `A4` enforced in `WindowsTwainRicohAdapter`; `pageCount === 1` |
+| ADF max size & capacity | Up to `8.5" × 14"` (Legal), **35-sheet simplex** | `1..35` sheets per ADF pull request (`A4` active default) |
+| Duplex scanning | **NOT supported** (`CAP_DUPLEX = 0` confirmed live) | `supportsDuplex: false` |
+| Color modes | Color, Grayscale, Monochrome (`ICAP_PIXELTYPE` `[0,1,2]`) | Default `GRAYSCALE` (PNG); `COLOR` uses JPEG q=85 (`auto`) |
+| Physical interfaces | `10/100Base-TX Ethernet LAN`, `USB 2.0` | Ethernet LAN verified at `192.168.1.17` (`100 Mbps Full Duplex`) |
+| Device push destinations | Scan-to-Email, Scan-to-Folder (SMB), Scan-to-FTP, Scan-to-USB | Passive SMB/FTP push excluded as silent pull substitute |
 
-### 1.3 Official Driver & Protocol Notes
+### 1.3 Driver & Protocol Facts
 
-- **Network protocols:** Vendor and OpenPrinting evidence indicates the **SP 3500SF** does **not** support Apple AirPrint, eSCL (AirScan), Mopria Scan, or WSD Scan.
-- **Linux SANE support:** No modern official Linux SANE driver is available for current Linux distributions for the SP 3500SF.
-- **Official Windows 11 64-bit (`x64`) driver downloads:**
-  - **Network TWAIN Driver Ver. 1.05** — **32-bit TWAIN driver**. Installs on Windows 11 `x64`, but **works ONLY with 32-bit (`x86`) scanning applications — NOT 64-bit (`x64`) applications**.
-  - **USB TWAIN/WIA Driver Ver. 1.06** — **USB connection only**; does **NOT** operate over Ethernet LAN.
+- **Driverless protocols unavailable (measured):** `GET /eSCL/ScannerCapabilities` returned `404 Not Found`; `WIA.DeviceManager` reported `0` devices; `Get-PnpDevice -Class Image` reported `0` devices.
+- **Official Windows 11 64-bit (`x64`) Network TWAIN Driver Ver. 1.05 (verified live):**
+  - Package: `z92653L10.exe` (`14,076,576` bytes, SHA-256 `a7f0b29298e08b2972686fd454055ff94c8bcff152b3599da1b082e8f2d9e3e2`)
+  - Authenticode: `Valid`, publisher `RICOH Company, Limited`, DigiCert SHA2 Assured ID Code Signing CA, Thumbprint `AE9CDE2DA7ECA35925499DE50561A5F4A629EC0F`
+  - Install: UAC `exit=0`, no reboot required
+  - Installed Data Source: `C:\Windows\twain_32\Ricoh\SP3500SFN\GKETPTL.ds` (`ProductName: "SP 3500SF/3510SF LAN"`, Proto `1.9`, Ver `1.5`, **32-bit `x86` host required**)
+  - USB TWAIN/WIA Driver Ver. 1.06: USB only, NOT LAN (not installed/used).
+- **Linux SANE:** Direct LAN pull from the Linux home server remains `NOT RUN` (no modern official SANE driver expected).
 
 ---
 
-## 2. Plausible Transport Options (Required Evaluation Order)
+## 2. Transport Options & Implemented Architecture
 
-Evaluation MUST proceed strictly in this order once the physical office unit is available:
+### Option A — Driverless Network Pull (`eSCL` / `WIA` / `Image` PnP)
+- **Measured on dev PC (`2026-12-29`):** **Unavailable** (`404` on `/eSCL/ScannerCapabilities`, `0` WIA devices, `0` PnP Image devices).
+- **Linux home server (`C`):** Direct LAN check with Windows PC powered off remains `NOT RUN`.
 
-### Option 1 — Direct LAN Pull from Isolated Linux Server (**Evaluate FIRST**)
-- **Mechanism:** Direct network pull initiated by the isolated Linux application host against the SP 3500SF over Ethernet LAN, with the Windows office PC powered **off**.
-- **Pre-test expectation:** Likely blocked because vendor/OpenPrinting evidence indicates absence of AirPrint, eSCL, Mopria Scan, WSD Scan, and modern official Linux SANE drivers.
-- **Status:** `NOT RUN` (requires isolated Linux server with office PC powered off).
-
-### Option 2 — Windows 11 64-bit Office PC Fallback (**Evaluate SECOND — only if Option 1 fails**)
-- **Mechanism:** Ethernet LAN pull on the Windows 11 `x64` office PC via the official Ricoh **Network TWAIN Driver Ver. 1.05** hosted inside a **32-bit (`x86`)** process (64-bit scanning processes cannot load this 32-bit TWAIN data source).
-- **Important distinction:** Do **not** substitute `USB TWAIN/WIA Driver Ver. 1.06` (USB only, not LAN).
-- **Status:** `NOT RUN` (driver install, 32-bit capture proof, and Ricoh print-queue preservation check pending).
-
-### Option 3 — Provisional User-Level 32-bit (`win-x86`) Windows Helper (**Fallback ONLY if Option 1 fails AND Option 2 passes live proof**)
-- **Candidate runtime:** C# / .NET 8 compiled strictly as **`win-x86`** so it can load the 32-bit TWAIN Data Source Manager (DSM) and Ricoh Network TWAIN Driver Ver. 1.05.
-- **Mandatory security & architecture constraints:**
-  1. **Least privilege:** Runs strictly as a **user-level process** under the logged-in office Windows user account. **NO `SYSTEM` service**, **NO administrator daemon**.
-  2. **No LAN listener / no CORS / no CSP relaxation:** **NO open LAN listener** (never bind `0.0.0.0`), **NO wildcard CORS**, and **NO browser CSP exception**.
-  3. **Outbound same-origin HTTPS job bridge:** Diwan's browser UI talks strictly to Diwan's own origin so `connect-src 'self'` in `next.config.ts` remains completely intact. The helper polls/claims jobs and uploads scanned page artifacts outbound over HTTPS using a short-lived ephemeral scoped grant (see `src/modules/scanner/pairing-contract.ts`).
-  4. **Zero Diwan session cookie sharing:** **Diwan session cookies are NEVER passed to, read by, or stored in the Windows helper.** Ephemeral scan grants are HMAC-SHA256 domain-separated (`diwan:scanner:ephemeral-grant:v1`), bound to `pairingId`, `jobId`, `actorId`, `sessionId`, `matterId`, `proceedingId`, and exact `origin`, with default TTL `5 min` (max `15 min`).
-  5. **Explicit pairing:** One-time pairing code stored only as salted `scrypt` hash (`pairing-contract.ts`); pairings are individually revocable and auditable.
-  6. **Trusted distribution & updates:** Authenticode code signing plus published SHA-256 checksums for every installer/binary; signed updates only.
-  7. **Per-user startup & clean removal:** Optional per-user startup entry only; uninstalling the helper must cleanly remove its registration and leave the office **Ricoh print queue completely untouched**.
+### Option B — Official Ricoh Network TWAIN Ver. 1.05 + User-Level 32-bit Worker (**VERIFIED ON DEV PC**)
+- **Worker binary:** `tools/ricoh-twain-worker/DiwanTwainWorker.cs` compiled with built-in `.NET Framework 4.x` `csc.exe /platform:x86` via `tools/ricoh-twain-worker/build.ps1` (zero third-party SDKs/NuGet, user-level CLI, no Windows service, no `SYSTEM` privilege, no startup entry, no open LAN listener, no wildcard CORS, no CSP exception, no Diwan session cookies).
+- **Adapter:** `src/modules/scanner/windows-twain-adapter.ts` (`WindowsTwainRicohAdapter`) enforces:
+  - Fail-closed `release-guard.ts` activation requiring ALL FOUR gates: `SCANNER_ADAPTER_MODE=ricoh_twain_helper`, `process.platform === 'win32'`, `SCANNER_HARDWARE_VERIFIED=true`, and valid absolute non-symlink regular `.exe` at `SCANNER_TWAIN_WORKER_PATH`.
+  - Single-flight JS lock + worker named mutex `Local\DiwanRicohTwainDeviceLock` (honoring Ricoh `COLCFG.INI` single-instance rule; handles `AbandonedMutexException` after watchdog kill).
+  - Sanitized minimal child env (`SystemRoot`, `WINDIR`, `TEMP`, `TMP`, `LOCALAPPDATA`, `APPDATA`, `USERPROFILE`, `PATH`, `COMPUTERNAME` only — zero secrets/tokens).
+  - `shell: false`, `windowsHide: true`, 1 MiB stdio cap, private per-capture temp dir deleted in `finally`, containment + non-symlink + `O_NOFOLLOW` + MIME magic-byte + SHA-256 verification.
+  - **External child-process watchdog PID/tree kill (`taskkill.exe /PID <pid> /T /F`)** mitigating the measured `HW-10` empty-ADF driver hang.
+  - `--format auto`: lossless PNG for `gray`/`bw` (converting 1-bpp/4-bpp DIBs to 8-bpp grayscale PNG for `pdf-assembler.ts` `bitDepth === 8` compatibility) and **JPEG quality 85** for `color` (avoiding ~12.2 MB/page raw color PNG bloat).
+  - Skips `ICAP_BITDEPTH=24` for `TWPT_RGB` (driver returns `RC=1 CC=10` `TWCC_BADVALUE` and auto-selects 24-bpp RGB).
 
 ### Excluded Passive Approach — Scan-to-Folder (SMB) / Scan-to-FTP
-- Passive device push to SMB or FTP folders is **NOT** direct pull scanning into Diwan. It bypasses matter-scoped capture attribution, requires exposing file-share/FTP credentials and staging folders on the office network, and leaves unattributed confidential files on shared disk. It must **not** be implemented as a silent substitute for pull scanning.
+- Passive device push to shared folders/FTP is NOT direct pull scanning into Diwan and remains excluded.
 
 ---
 
-## 3. Measured Device Evidence (`NOT RUN`)
+## 3. Measured Device Evidence (`2026-12-29`, Sanitized Dev PC — `AMD64`, `IsAdmin=False`)
 
-No live physical testing has been executed. All rows below remain strictly `NOT RUN` until supervised office verification is completed using synthetic A4 numbered sheets only.
+> **Privacy note:** Sheets tested in `HW-02`..`HW-06`/`HW-09` were incidentally real legal documents. All raw images and assembled PDFs were deleted immediately after technical measurement. Zero document content, zero MAC addresses, and zero hostnames are recorded here.
 
-| Check ID | Item to Measure on Live Office Hardware | Status | Evidence / Reason |
+| Check ID | Scope | Status | Sanitized Measured Result |
 |---|---|---|---|
-| `HW-01` | Physical faceplate/rear label confirms exact model `Ricoh Aficio SP 3500SF` (not `SP 3510SF`) | `NOT RUN` | Printer offline / no live access |
-| `HW-02` | Approved static/reserved LAN IP, subnet, and reachability | `NOT RUN` | No network probing performed |
-| `HW-03` | Installed device firmware revision | `NOT RUN` | Printer offline / no live access |
-| `HW-04` | Duplex scanning capability confirmed absent or present on actual unit | `NOT RUN` | Assumed `false` per official SP 3500SF spec |
-| `HW-05` | Flatbed platen single-page A4 scan at 300 DPI | `NOT RUN` | No live hardware access |
-| `HW-06` | Actual ADF feed capacity & reliability (20-page numbered test within 35-sheet simplex spec) | `NOT RUN` | No live hardware access |
-| `HW-07` | Option 1: Direct LAN pull from isolated Linux server with Windows office PC powered **off** | `NOT RUN` | No live server/device access |
-| `HW-08` | Option 2: Windows 11 `x64` install of `Network TWAIN Driver Ver. 1.05` + 32-bit (`x86`) capture proof | `NOT RUN` | No live office PC/device access |
-| `HW-09` | Office Windows Ricoh print queue unchanged before and after driver/helper testing | `NOT RUN` | No live office PC/device access |
+| `HW-01` | LAN reachability & exact model identity | `PASS` | Ping `192.168.1.17` OK (`68 ms`, `5 ms`). Web Image Monitor (`http://192.168.1.17/main.asp?Lang=en-us`, `Server: GoAhead-Webs`) confirmed exact model `RICOH Aficio SP 3500SF` (NOT `SP 3510SF`), Network Version `E0.10`, Ethernet `100 Mbps Full Duplex`, Tray 1 `A4 Plain Paper`. |
+| `Option A` | Driverless scan capability probe | `UNAVAILABLE` | `GET /eSCL/ScannerCapabilities` → `404 Not Found`; `WIA.DeviceManager` = `0` devices; `Get-PnpDevice -Class Image` = `0` devices. |
+| `Option B` | Network TWAIN Ver. 1.05 install & caps | `PASS` | `z92653L10.exe` (`14,076,576 B`, SHA-256 `a7f0b29298e08b2972686fd454055ff94c8bcff152b3599da1b082e8f2d9e3e2`, Authenticode `Valid`, `RICOH Company, Limited`). DS `C:\Windows\twain_32\Ricoh\SP3500SFN\GKETPTL.ds` (`SP 3500SF/3510SF LAN`, Proto `1.9`, Ver `1.5`). `CAP_DUPLEX=0` (`TWDX_NONE`); `CAP_AUTOFEED`/`CAP_FEEDERLOADED` return `RC=1 CC=13`; `ICAP_X/YRESOLUTION` `75..19200` (default `300`); `ICAP_PIXELTYPE` `[0,1,2]`. |
+| `HW-02 + HW-03` | Flatbed A4 300 DPI Grayscale (`ShowUI=0`) | `PASS` | `exit=0`, `29,699 ms`, `2481×3507`, `Format8bppIndexed`, `300×300 DPI`, `1,175,426 B`, SHA-256 `2443ad015b27766857ed6999f506f0d29f68d9fb66c95ed03ce60df940db003c`. |
+| `HW-04` | Flatbed A4 300 DPI Color (`ShowUI=0`) | `PASS` | `exit=0`, `19,764 ms`, `2481×3507`, `Format24bppRgb`, `300×300 DPI`, `12,783,490 B` PNG, SHA-256 `1fb038c8f2154570ae763fc8b6853d10689a4d77f0dbf3fd1df4925c7a992850`. `ICAP_BITDEPTH=24` returned `RC=1 CC=10`; `ICAP_PIXELTYPE=2` auto-selects 24-bpp RGB. ~12.2 MB/page PNG justifies JPEG q=85 for color captures. |
+| `HW-05` | ADF multi-page 300 DPI Grayscale (`ShowUI=0`) | `PASS` | `exit=0`, `37,985 ms`, 2/2 pages (`CAP_FEEDERENABLED=1`, `CAP_XFERCOUNT=-1`, `MSG_ENDXFER rc=0 count=1` then `count=0`, clean close). Page 1: `1,132,332 B` (`244151ca50c639ed8d1991fd90bb4ce5424c5343780e5f2d5592dd0e91808592`); Page 2: `1,180,744 B` (`4953eac1d795ff00fc14ce4d7d7540010293e02a49e7690d8a2825ec637eb5e5`). |
+| `HW-06` | Orientation & image quality check | `OBSERVED` | Both ADF sheets captured rotated `180°` relative to feed direction (confirms need for Diwan's rotation controls). Thin vertical dark streak noted (likely dust on narrow ADF slit glass). All raw images and PDFs deleted immediately after measurement. |
+| `HW-07` | Larger 20-sheet synthetic A4 ADF batch | `NOT RUN` | Pending supervised synthetic numbered batch test. |
+| `HW-08` | PDF assembly (`assembleScannedPagesToPdfFile`) | `PASS` | Flatbed 2-page (gray+color) `%PDF-1.4` `14,773,628 B` (SHA-256 `0908698772d406b623022ca8ed57f11c408aede8802a1d4500d59ff27158e881`, `pageMarkers=[1,2]`, `rotations=[0,0]`). ADF 2-page gray `%PDF-1.4` `4,232,370 B` (fits default 25 MB limit, SHA-256 `280ba074b6d5911d12093cd617558921b3cabca22e06e822add4bd6f7d79ff3d`, `pageMarkers=[1,2]`, `rotations=[0,0]`). |
+| `HW-09` | Arabic text readability at 300 DPI | `PASS` | Sharp portrait A4 Arabic text at 300 DPI. |
+| `HW-10` | Empty-ADF recovery & driver hang quirk | `QUIRK + MITIGATED` | On empty ADF tray, `GKETPTL.ds` blocked internally even after WinForms 30s timeout fired (`>44s` extra wait, zero partial files). External child-process watchdog kill recovered the scanner cleanly (`twain-probe.exe --caps` exit `0`, `MSG_OPENDSM RC=0`, `MSG_CLOSEDSM RC=0`). Enforced via external PID/tree kill in `windows-twain-adapter.ts`. |
+| `HW-11` | Existing Windows printers unchanged | `PASS` | `OneNote (Desktop)`, `Microsoft Print to PDF`, `AnyDesk Printer` intact before and after. |
+| `Office PC (B)` | Father's Windows 11 office PC install & proof | `NOT RUN` | Office PC untouched. |
+| `Linux Server (C)` | Isolated Linux server direct LAN pull (PC off) | `NOT RUN` | Linux home server untouched. |
 
 ---
 
-## 4. Phase 1 Code Boundary Mapping
+## 4. Code Boundary Mapping
 
-- `src/modules/scanner/types.ts` — Shared contracts (`supportsDuplex: boolean`, `RICOH_SP3500SF_MAX_ADF_SHEETS = 35`, `SCANNER_DEFAULT_DPI = 300`, `SCANNER_DEFAULT_PAPER_SIZE = 'A4'`, `MAX_SCAN_PAGES_PER_JOB = 50`).
-- `src/modules/scanner/release-guard.ts` — Fail-closed runtime policy reading `NODE_ENV` / `SCANNER_ADAPTER_MODE` dynamically (never build-time inlined). Synthetic simulator allowed **only** when runtime `NODE_ENV === 'test'`.
-- `src/modules/scanner/disabled-adapter.ts` — Default offline/unverified stub (`isSynthetic: false`, `online: false`, `driverAvailable: false`, `supportsDuplex: false`, `transport: 'NONE'`).
-- `src/modules/scanner/synthetic-simulator-adapter.ts` — Deterministic synthetic SP 3500SF simulator for tests only (`isSynthetic: true`, `supportsDuplex: false`, `maxAdfSheets: 35`).
-- `src/modules/scanner/pdf-assembler.ts` — Streaming single-page-at-a-time PDF 1.4 assembler reusing `detectDocumentMimeFromBytes` and `MAX_DOCUMENT_BYTES` (zero active PDF tokens).
-- `src/modules/scanner/pairing-contract.ts` — Ephemeral grant mint/verify, `scrypt` pairing secret hashing, and `SCANNER_HELPER_BRIDGE_POLICY`.
+- `tools/ricoh-twain-worker/DiwanTwainWorker.cs`, `build.ps1`, `README.md` — Auditable 32-bit `x86` `.NET Framework 4.x` TWAIN 1.9 CLI worker.
+- `src/modules/scanner/types.ts` — Shared contracts (`RICOH_TWAIN_HELPER_ACTIVE`, `mode: 'disabled' | 'simulator' | 'ricoh_twain_helper'`, `transport: 'TWAIN_32_VERIFIED'`).
+- `src/modules/scanner/release-guard.ts` — Fail-closed 4-gate check for `ricoh_twain_helper` + simulator strictly restricted to runtime `NODE_ENV === 'test'`.
+- `src/modules/scanner/windows-twain-adapter.ts` — Hardened Node adapter with single-flight lock, sanitized env, temp-dir containment, SHA-256 verification, and external watchdog PID/tree kill.
+- `src/modules/scanner/disabled-adapter.ts` — Wires `createConfiguredScannerAdapter` to `WindowsTwainRicohAdapter` only when all 4 release-guard gates pass.
+- `src/modules/scanner/pairing-contract.ts` — Records verified Windows `x86` worker runtime metadata and `TWAIN_32_VERIFIED` transport.
+- `src/modules/scanner/pdf-assembler.ts` — Streaming single-page-at-a-time PDF 1.4 assembler (zero active PDF tokens; requires 8-bit PNG or JPEG).
+- `src/modules/scanner/synthetic-simulator-adapter.ts` — Test-only deterministic SP 3500SF simulator.
 
-> **Reminder:** Simulator green tests prove Diwan's software pipeline only. They **never** satisfy physical `SP 3500SF` acceptance.
+> **Reminder:** Dev PC technical verification (`HW-01`..`HW-06`, `HW-08`..`HW-11`) and simulator tests do **not** authorize live office production use. Complete `HW-07`, office PC (`B`) verification, Linux server (`C`) check, and owner review before merging or lifting draft status.
