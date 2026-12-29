@@ -963,7 +963,36 @@ describe('Round 1 Security Remediation (R1-01, R1-02, R1-03) — PostgreSQL inte
       expect(await prisma.session.count({ where: { userId: ownerId } })).toBe(0);
     });
 
-    it('reports 503 SIGN_OUT_REVOCATION_INCOMPLETE on DB failure, sets scoped non-auth retry cookie, leaks no secrets, and completes revocation on retry', async () => {
+    it('revokes the verified grant and siblings after cookie loss while keeping another browser active', async () => {
+      const prisma = getPrismaClient();
+      const login = await loginPasswordTotp(true);
+      const sibling = await callViewSession(login.rememberedCookie);
+      expect(sibling.status).toBe(200);
+      const { sessionId, resumed } = await sibling.json();
+      expect(resumed).toBe(true);
+      expect(sessionId).not.toBe(login.sessionId);
+      const other = await loginPasswordTotp(true);
+      const grantFor = async (id: string) =>
+        (await prisma.rememberedBrowserSession.findUniqueOrThrow({
+          where: { sessionId: id },
+        })).rememberedBrowserId;
+      const grantId = await grantFor(login.sessionId);
+      expect(await grantFor(sessionId)).toBe(grantId);
+      const otherId = await grantFor(other.sessionId);
+      expect(otherId).not.toBe(grantId);
+
+      const out = await postAuth('/api/auth/sign-out', {}, pickCookie(login.cookie, 'better-auth.session_token'));
+      expect(out.status).toBe(200);
+      expect(await out.json()).toMatchObject({
+        serverRevocationConfirmed: true, rememberedBrowserRevocation: 'revoked',
+      });
+      expect(await prisma.rememberedBrowser.count({ where: { id: grantId, revokedAt: null } })).toBe(0);
+      expect(await prisma.session.count({ where: { id: { in: [sessionId, login.sessionId] } } })).toBe(0);
+      expect(await prisma.rememberedBrowser.count({ where: { id: otherId, revokedAt: null } })).toBe(1);
+      expect(await grantFor(other.sessionId)).toBe(otherId);
+    });
+
+    it.each([true, false])('reports 503 SIGN_OUT_REVOCATION_INCOMPLETE on DB failure and completes scoped retry without leaks (remember cookie present: %s)', async (present) => {
       const prisma = getPrismaClient();
       const login = await loginPasswordTotp(true);
       const rawRbToken = extractCookieValue(login.rememberedCookie, REMEMBERED_BROWSER_COOKIE_HTTP);
@@ -987,7 +1016,9 @@ describe('Round 1 Security Remediation (R1-01, R1-02, R1-03) — PostgreSQL inte
 
       let retryCookieHeader = '';
       try {
-        const failOut = await postAuth('/api/auth/sign-out', {}, login.cookie);
+        const failOut = await postAuth('/api/auth/sign-out', {}, present
+          ? login.cookie
+          : pickCookie(login.cookie, 'better-auth.session_token'));
         expect(failOut.status).toBe(503);
         const failText = await failOut.clone().text();
         const failBody = (await failOut.json()) as Record<string, unknown>;

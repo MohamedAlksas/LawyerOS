@@ -1770,6 +1770,7 @@ export async function POST(request: NextRequest) {
   let signOutSessionId: string | null = null;
   let signOutHasSessionCookie = false;
   let signOutRbTokenHash: string | null = null;
+  let signOutLinkedGrantId: string | null = null;
   let signOutRbConflict = false;
   let signOutRetryPayload: SignOutRetryPayload | null = null;
   let signOutIsRetryRevocation = false;
@@ -1802,6 +1803,24 @@ export async function POST(request: NextRequest) {
       });
       signOutUserId = sessionData?.session?.userId ?? null;
       signOutSessionId = sessionData?.session?.id ?? null;
+      // Provider sign-out deletes the session and cascades its browser link.
+      // Keep the verified target and its revocation-only retry hash first.
+      if (signOutSessionId && signOutUserId) {
+        const link = await getPrismaClient().rememberedBrowserSession.findFirst({
+          where: {
+            sessionId: signOutSessionId,
+            session: { userId: signOutUserId },
+            rememberedBrowser: { userId: signOutUserId },
+          },
+          select: { rememberedBrowser: { select: { id: true, tokenHash: true } } },
+        });
+        if (link) {
+          const { id, tokenHash } = link.rememberedBrowser;
+          if (signOutRbTokenHash && signOutRbTokenHash !== tokenHash) signOutRbConflict = true;
+          signOutLinkedGrantId = id;
+          signOutRbTokenHash = tokenHash;
+        }
+      }
     } catch (err) {
       signOutSessionLookupFailed = true;
       console.error(
@@ -1916,7 +1935,11 @@ export async function POST(request: NextRequest) {
     let authResponse: Response;
     if (normalizedPath === '/api/auth/sign-out') {
       try {
-        authResponse = await auth.handler(reqToExecute);
+        // Preserve the session link for the cleanup transaction or signed retry
+        // if the verified session's grant lookup failed.
+        authResponse = signOutSessionLookupFailed && signOutSessionId
+          ? new Response(null, { status: 503 })
+          : await auth.handler(reqToExecute);
       } catch (err) {
         signOutProviderFailed = true;
         console.error(
@@ -2088,6 +2111,7 @@ export async function POST(request: NextRequest) {
     try {
       rbResult = await revokeRememberedBrowserByHeadersOrSession({
         headers: boundedRequest.headers,
+        linkedGrantId: signOutLinkedGrantId,
         sessionId: signOutSessionId,
         userId: signOutUserId,
         retryPayload: signOutRetryPayload,

@@ -1104,6 +1104,8 @@ export async function revokeAllRememberedBrowsers(
  * Unexpected DB/persistence errors propagate so callers can fail closed with HTTP 503.
  */
 export async function revokeRememberedBrowserByHeadersOrSession(params: {
+  /** Verified session's grant captured before provider cleanup. */
+  linkedGrantId?: string | null;
   headers?: Headers | null;
   sessionId?: string | null;
   userId?: string | null;
@@ -1120,10 +1122,10 @@ export async function revokeRememberedBrowserByHeadersOrSession(params: {
     )
   );
   const fallbackUserId = params.userId ?? params.retryPayload?.userId ?? null;
-  let grantId: string | null = null;
+  let grantId = params.linkedGrantId ?? null;
 
   const extraction = extractRememberedBrowserTokenFromHeaders(params.headers);
-  if (extraction.status === 'present') {
+  if (!grantId && extraction.status === 'present') {
     const tokenHash = hashRememberedBrowserToken(extraction.rawToken);
     const grant = await prisma.rememberedBrowser.findUnique({
       where: { tokenHash },
@@ -1136,7 +1138,10 @@ export async function revokeRememberedBrowserByHeadersOrSession(params: {
 
   if (!grantId && params.retryPayload?.tokenHash) {
     const grant = await prisma.rememberedBrowser.findUnique({
-      where: { tokenHash: params.retryPayload.tokenHash },
+      where: {
+        tokenHash: params.retryPayload.tokenHash,
+        ...(params.retryPayload.userId ? { userId: params.retryPayload.userId } : {}),
+      },
       select: { id: true },
     });
     if (grant) {
@@ -1181,10 +1186,20 @@ export async function revokeRememberedBrowserByHeadersOrSession(params: {
   }
 
   return prisma.$transaction(async (tx) => {
-    const grant = await tx.rememberedBrowser.findUnique({
-      where: { id: grantId! },
-      select: { id: true, userId: true, createdAt: true, expiresAt: true, revokedAt: true },
-    });
+    // Serialize with resume before enumerating sibling sessions.
+    const [grant] = await tx.$queryRaw<Array<{
+      id: string;
+      userId: string;
+      createdAt: Date;
+      expiresAt: Date;
+      revokedAt: Date | null;
+    }>>`
+      SELECT id, "userId", "createdAt", "expiresAt", "revokedAt"
+      FROM "remembered_browser" WHERE id = ${grantId} FOR UPDATE
+    `;
+    if (params.linkedGrantId && grant && grant.userId !== params.userId) {
+      throw new Error('Session grant owner mismatch');
+    }
 
     if (!grant) {
       let revokedSessionsCount = 0;
