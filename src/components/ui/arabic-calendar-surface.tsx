@@ -117,7 +117,7 @@ function DiwanDayButton(props: DayButtonProps) {
       ref={ref}
       {...buttonProps}
       aria-current={modifiers.today ? 'date' : undefined}
-      data-day-iso={day.isoDate}
+      data-day-iso={dateToCairoIso(day.date)}
     >
       <span className="diwan-rdp-day-num">{children}</span>
       {modifiers.today ? <span aria-hidden="true" className="diwan-rdp-today-dot" /> : null}

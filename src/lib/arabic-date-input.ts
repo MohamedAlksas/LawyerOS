@@ -259,7 +259,7 @@ export function parseArabicDateInput(raw: string, opts?: DateBounds): ParsedArab
       return {
         status: 'invalid',
         iso: '',
-        error: 'صيغة التاريخ غير مكتملة أو غير صحيحة. اكتب التاريخ بصيغة يوم/شهر/سنة مثل ٢٥/١٢/٢٠٢٦.',
+        error: 'صيغة التاريخ غير مكتملة أو غير صحيحة. اكتب التاريخ بصيغة يوم/شهر/سنة مثل \u2066٢٥/١٢/٢٠٢٦\u2069.',
       };
     }
   }
@@ -269,7 +269,7 @@ export function parseArabicDateInput(raw: string, opts?: DateBounds): ParsedArab
     return {
       status: 'invalid',
       iso: '',
-      error: 'هذا التاريخ غير موجود في التقويم. اكتب تاريخًا صحيحًا بصيغة يوم/شهر/سنة مثل ٢٥/١٢/٢٠٢٦.',
+      error: 'هذا التاريخ غير موجود في التقويم. اكتب تاريخًا صحيحًا بصيغة يوم/شهر/سنة مثل \u2066٢٥/١٢/٢٠٢٦\u2069.',
     };
   }
 

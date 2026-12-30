@@ -12,6 +12,7 @@ import {
   formatIsoToArabicDmy,
   toArabicIndicDigits,
 } from '@/lib/arabic-date-input';
+import { formatHearingDateDisplay } from '@/components/hearings/hearing-ui-types';
 import { closeDbPool } from '@/lib/db';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import { cleanupPartyFixtures, setupTestEncryptionKeys } from '../helpers/party-test-helper';
@@ -274,6 +275,7 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     await expect(page.locator('input[type="hidden"][name="hearingDate"]')).toHaveValue('');
     await dateInput.blur();
     await expect(dateInput).toHaveAttribute('aria-invalid', 'true');
+    await expect(dateInput).toHaveCSS('border-top-color', 'rgb(168, 56, 40)');
     await expect(page.locator('[role="alert"]').filter({ hasText: 'صيغة التاريخ' })).toBeVisible();
 
     let schedulePosts = 0;
@@ -311,7 +313,8 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     // Part B: Hearing result screen (multiple date fields + min bound + nextHearingDate & task_due_0).
     await page.goto(`/hearings/${resultHearingId}/result`);
     await page.getByTestId('hearing-decision-textarea').fill('تأجيل لتقديم مذكرة الدفاع');
-    await page.getByRole('radio', { name: /نعم، يوجد موعد قادم/ }).check();
+    await page.getByText(/نعم، يوجد موعد قادم/).click();
+    await expect(page.getByRole('radio', { name: /نعم، يوجد موعد قادم/ })).toBeChecked();
     await page.getByTestId('add-task-button').click();
 
     const nextDateInput = page.getByTestId('next-hearing-date-input');
@@ -533,11 +536,19 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     expect(savedHearing.hearingDate.toISOString()).toBe('2026-12-28T00:00:00.000Z');
     expect(savedHearing.hearingTime).toBeNull();
     await page.reload();
-    await expect(page.getByText('2026-12-28').first()).toBeVisible();
+    await expect(page.getByText(formatHearingDateDisplay('2026-12-28')).first()).toBeVisible();
 
-    // 3. Deadline draft creation -> reload -> exact date in DB & UI.
+    // 3. Deadline draft stale-error reset check + creation -> reload -> exact date in DB & UI.
     await page.goto('/deadlines');
     await page.getByTestId('new-deadline-button').click();
+    await page.locator('#deadline-date-input').fill('31/02/2026');
+    await expect(page.locator('[role="alert"]').filter({ hasText: 'غير موجود في التقويم' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('save-deadline-draft-button')).toBeHidden();
+    await page.getByTestId('new-deadline-button').click();
+    await expect(page.locator('#deadline-date-input')).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(page.locator('[role="alert"]').filter({ hasText: 'غير موجود في التقويم' })).toHaveCount(0);
+
     await page.getByTestId('deadline-title-input').fill(`موعد مسودة تقويم ${runId}`);
     await page.getByTestId('deadline-matter-select').selectOption(matterId);
     await page.locator('#deadline-date-input').fill('٢٩/١٢/٢٠٢٦');
@@ -551,7 +562,7 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     await page.reload();
     await expect(page.getByText(`موعد مسودة تقويم ${runId}`).first()).toBeVisible();
 
-    // 4. Finance: draft-date-input rendered + non-form approve-tx-date invalid-date blocks submit.
+    // 4. Finance: draft-date-input rendered + non-form approve-tx-date invalid-date blocks submit & resets on reopen.
     await page.goto('/finance');
     await page.getByTestId('toggle-draft-agreement-button').click();
     await expect(page.getByTestId('draft-date-input')).toHaveAttribute('type', 'text');
@@ -573,6 +584,13 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     expect(financePosts).toBe(0);
     page.off('request', onFinanceReq);
+
+    await page.getByTestId(`open-approve-agreement-${draftAgreementId}`).click();
+    await expect(approveDateInput).toBeHidden();
+    await page.getByTestId(`open-approve-agreement-${draftAgreementId}`).click();
+    await expect(approveDateInput).toBeVisible();
+    await expect(approveDateInput).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(page.locator('[role="alert"]').filter({ hasText: 'غير موجود في التقويم' })).toHaveCount(0);
 
     // 5. Court Roll range picker: Cancel/Escape triggers ZERO fetches; apply inclusive [d, d] sends both endpoints.
     await page.goto('/agenda/court-roll');
@@ -745,10 +763,13 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     }
 
     // Print CSS must hide calendar trigger buttons, hints, and open popover/sheet.
+    // Use CSS locators because display:none removes elements from the ARIA tree under print media.
+    expect(await page.locator('button[aria-label="فتح التقويم"]').count()).toBeGreaterThan(0);
+    expect(await page.locator('[id$="-date-hint"]').count()).toBeGreaterThan(0);
     await page.emulateMedia({ media: 'print' });
     await expect(surface).toBeHidden();
     const triggerHiddenInPrint = await page
-      .getByRole('button', { name: 'فتح التقويم' })
+      .locator('button[aria-label="فتح التقويم"]')
       .first()
       .evaluate((el) => getComputedStyle(el).display === 'none');
     expect(triggerHiddenInPrint).toBe(true);
@@ -867,19 +888,27 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
           animCount: number;
           durations: number[];
           names: string[];
+          computedAnimationName: string;
+          computedAnimationDuration: string;
         }>((resolve) => {
           const observer = new MutationObserver(() => {
             const pop = document.querySelector<HTMLElement>('.diwan-date-popover');
             if (!pop) return;
             observer.disconnect();
-            const anims = pop.getAnimations({ subtree: true });
-            resolve({
-              animCount: anims.length,
-              durations: anims.map((a) => {
-                const t = a.effect?.getComputedTiming();
-                return typeof t?.duration === 'number' ? t.duration : 0;
-              }),
-              names: anims.map((a) => (a instanceof CSSAnimation ? a.animationName : 'waapi')),
+            void pop.offsetWidth;
+            requestAnimationFrame(() => {
+              const style = getComputedStyle(pop);
+              const anims = pop.getAnimations({ subtree: true });
+              resolve({
+                animCount: anims.length,
+                durations: anims.map((a) => {
+                  const t = a.effect?.getComputedTiming();
+                  return typeof t?.duration === 'number' ? t.duration : 0;
+                }),
+                names: anims.map((a) => (a instanceof CSSAnimation ? a.animationName : 'waapi')),
+                computedAnimationName: style.animationName,
+                computedAnimationDuration: style.animationDuration,
+              });
             });
           });
           observer.observe(document.body, { childList: true, subtree: true });
@@ -889,6 +918,7 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
 
     const normal = await measurePopoverOpen();
     expect(normal.names).toContain('diwanDatePopoverIn');
+    expect(normal.computedAnimationName).toContain('diwanDatePopoverIn');
     const popDuration = normal.durations[normal.names.indexOf('diwanDatePopoverIn')];
     expect(popDuration).toBeGreaterThanOrEqual(150);
     expect(popDuration).toBeLessThanOrEqual(200);
@@ -900,6 +930,7 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     });
     const appReduced = await measurePopoverOpen();
     expect(appReduced.names).not.toContain('diwanDatePopoverIn');
+    expect(appReduced.computedAnimationName).toBe('none');
     expect(appReduced.durations.every((d) => d === 0)).toBe(true);
     await page.keyboard.press('Escape');
     await expect(page.locator('.diwan-date-popover')).toBeHidden();
@@ -910,6 +941,7 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const osReduced = await measurePopoverOpen();
     expect(osReduced.names).not.toContain('diwanDatePopoverIn');
+    expect(osReduced.computedAnimationName).toBe('none');
     expect(osReduced.durations.every((d) => d === 0)).toBe(true);
   });
 });
