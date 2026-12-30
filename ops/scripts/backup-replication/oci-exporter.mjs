@@ -25,6 +25,8 @@ import { publishLocalGeneration } from './generation-publisher.mjs';
 import { createS3CompatClient } from './s3-compat-client.mjs';
 import { validateOciConfig } from './oci-object-storage.mjs';
 import {
+  consumeBudgetIncrement,
+  createInMemoryRunBudgetGuard,
   evaluateCloudBudgetGuard,
   evaluateCloudPreflightGuard,
   recordActualUsage,
@@ -36,6 +38,15 @@ const INVENTORY_CACHE_SCHEMA_VERSION = 2;
 const INTEGRITY_ERROR_CODES = new Set([
   'REMOTE_OBJECT_INTEGRITY_CONFLICT',
   'REMOTE_METADATA_CONFLICT',
+  'REMOTE_UPLOAD_UNVERIFIED',
+  'REMOTE_MARKER_UNVERIFIED',
+  'REMOTE_VERIFICATION_FORBIDDEN',
+]);
+const BUDGET_ERROR_CODES = new Set([
+  'BUDGET_OCI_API_EXCEEDED',
+  'BUDGET_OCI_STORAGE_EXCEEDED',
+  'BUDGET_OCI_EGRESS_EXCEEDED',
+  'BUDGET_DRIVE_QUOTA_EXCEEDED',
 ]);
 
 function writeJsonAtomic(filePath, data) {
@@ -184,32 +195,140 @@ function isValidSinglePartMd5Etag(etag) {
   return typeof etag === 'string' && /^[0-9a-f]{32}$/.test(etag) && !etag.includes('-');
 }
 
-function verifyHeadMatchesLocal({ head, key, obj, localMd5Hex, endpoint, bucket, hmacKey, requireHmac }) {
+function pruneInventoryCacheKey(cachePath, { endpoint, bucket, region, namespace }, badKey) {
+  if (!cachePath || !badKey) return;
+  try {
+    const cache = readInventoryCache(cachePath, { endpoint, bucket, region, namespace });
+    if (cache && cache.objects && Object.hasOwn(cache.objects, badKey)) {
+      delete cache.objects[badKey];
+      writeJsonAtomic(cachePath, cache);
+    }
+  } catch {
+    // preserve original integrity error
+  }
+}
+
+function wrapInjectedS3Client(client, beforeRequest) {
+  const wrap = (op, fn) => {
+    if (typeof fn !== 'function') return fn;
+    return async (...args) => {
+      const bodyBytes = op === 'put' && args[1] !== undefined && args[1] !== null
+        ? (Buffer.isBuffer(args[1]) ? args[1].length : Buffer.byteLength(String(args[1])))
+        : 0;
+      await beforeRequest({ op, method: op.toUpperCase(), attempt: 0, bodyBytes });
+      return fn.apply(client, args);
+    };
+  };
+  return {
+    endpoint: client.endpoint,
+    region: client.region,
+    bucket: client.bucket,
+    headObject: wrap('head', client.headObject),
+    putObject: wrap('put', client.putObject),
+    getObject: wrap('get', client.getObject),
+    listObjectsV2: wrap('list', client.listObjectsV2),
+    getMetrics: () => client.getMetrics(),
+    resetMetrics: typeof client.resetMetrics === 'function' ? () => client.resetMetrics() : undefined,
+  };
+}
+
+function verifyHeadMatchesLocal({ head, key, obj, localMd5Hex, endpoint, bucket, hmacKey, requireHmac, isMetadata = false }) {
+  const conflictCode = isMetadata ? 'REMOTE_METADATA_CONFLICT' : 'REMOTE_OBJECT_INTEGRITY_CONFLICT';
   if (!head || !head.exists) {
-    throw createCodedError('REMOTE_OBJECT_INTEGRITY_CONFLICT', `remote object "${key}" disappeared before HEAD verification`);
+    const unverifiedCode = key.endsWith('/COMPLETE.json') ? 'REMOTE_MARKER_UNVERIFIED' : 'REMOTE_UPLOAD_UNVERIFIED';
+    throw createCodedError(unverifiedCode, `remote object "${key}" does not exist during HEAD verification`);
   }
   if (head.sizeBytes !== obj.sizeBytes) {
-    throw createCodedError('REMOTE_OBJECT_INTEGRITY_CONFLICT', `remote size mismatch for "${key}" (${head.sizeBytes} vs ${obj.sizeBytes})`);
+    throw createCodedError(conflictCode, `remote size mismatch for "${key}" (${head.sizeBytes} vs ${obj.sizeBytes})`);
   }
   const etag = head.etag ? String(head.etag).replace(/^"|"$/g, '').trim().toLowerCase() : null;
   if (!isValidSinglePartMd5Etag(etag) || etag !== localMd5Hex) {
-    throw createCodedError('REMOTE_OBJECT_INTEGRITY_CONFLICT', `remote ETag mismatch for "${key}"`);
+    throw createCodedError(conflictCode, `remote ETag mismatch for "${key}"`);
   }
   const metaSha = head.metadata?.sha256 ? String(head.metadata.sha256).trim().toLowerCase() : null;
   if (!metaSha || metaSha !== obj.sha256) {
-    throw createCodedError('REMOTE_OBJECT_INTEGRITY_CONFLICT', `remote metadata sha256 mismatch for "${key}"`);
+    throw createCodedError(conflictCode, `remote metadata sha256 mismatch for "${key}"`);
   }
   let hmacVerified = false;
   if (hmacKey) {
     const sig = head.metadata?.['integrity-sig'] ?? null;
     if (sig || requireHmac) {
       if (!sig || !verifyObjectIntegritySignature({ hmacKey, endpoint, bucket, key, sizeBytes: obj.sizeBytes, sha256: obj.sha256, signature: sig })) {
-        throw createCodedError('REMOTE_OBJECT_INTEGRITY_CONFLICT', `remote integrity-sig verification failed for "${key}"`);
+        throw createCodedError(conflictCode, `remote integrity-sig verification failed for "${key}"`);
       }
       hmacVerified = true;
     }
   }
   return { etag, hmacVerified };
+}
+
+async function verifyUploadedObjectReceipt({
+  s3Client,
+  putRes = null,
+  putErr = null,
+  key,
+  expectedSize,
+  expectedSha256,
+  localMd5Hex,
+  isMetadata = false,
+  endpoint,
+  bucket,
+  hmacKey = null,
+  requireHmac = false,
+}) {
+  const conflictCode = isMetadata ? 'REMOTE_METADATA_CONFLICT' : 'REMOTE_OBJECT_INTEGRITY_CONFLICT';
+  const unverifiedCode = key.endsWith('/COMPLETE.json') ? 'REMOTE_MARKER_UNVERIFIED' : 'REMOTE_UPLOAD_UNVERIFIED';
+  const objDesc = { sizeBytes: expectedSize, sha256: expectedSha256 };
+
+  const runHeadVerification = async () => {
+    let head;
+    try {
+      head = await s3Client.headObject(key);
+    } catch (headErr) {
+      if (headErr?.code === 'S3_ACCESS_DENIED') {
+        throw createCodedError(
+          'REMOTE_VERIFICATION_FORBIDDEN',
+          `HEAD verification forbidden for "${key}"; writer policy requires OBJECT_INSPECT (never fall back to GET)`,
+          headErr
+        );
+      }
+      throw headErr;
+    }
+    if (!head || !head.exists) {
+      throw createCodedError(unverifiedCode, `uploaded object "${key}" could not be confirmed by HEAD (404)`);
+    }
+    return verifyHeadMatchesLocal({ head, key, obj: objDesc, localMd5Hex, endpoint, bucket, hmacKey, requireHmac, isMetadata });
+  };
+
+  if (putErr) {
+    if (
+      putErr.code === 'OBJECT_ALREADY_EXISTS' ||
+      putErr.code === 'S3_NETWORK_ERROR' ||
+      putErr.code === 'S3_HTTP_RETRYABLE'
+    ) {
+      return runHeadVerification();
+    }
+    throw putErr;
+  }
+
+  // If provider returned x-amz-checksum-sha256, validate it strictly against local SHA-256 base64.
+  if (putRes?.xAmzChecksumSha256) {
+    const expectedBase64Sha = Buffer.from(expectedSha256, 'hex').toString('base64');
+    if (String(putRes.xAmzChecksumSha256).trim() !== expectedBase64Sha) {
+      throw createCodedError(conflictCode, `provider x-amz-checksum-sha256 mismatch for "${key}"`);
+    }
+  }
+
+  // Never substitute localMd5Hex when provider omits/malforms ETag! Verify via HEAD (OBJECT_INSPECT).
+  const rawEtag = putRes?.etag ? String(putRes.etag).replace(/^"|"$/g, '').trim().toLowerCase() : null;
+  if (isValidSinglePartMd5Etag(rawEtag)) {
+    if (rawEtag !== localMd5Hex) {
+      throw createCodedError(conflictCode, `uploaded object ETag mismatch for "${key}"`);
+    }
+    return { etag: rawEtag, hmacVerified: Boolean(hmacKey) };
+  }
+
+  return runHeadVerification();
 }
 
 export async function replicateGenerationToOci(opts = {}) {
@@ -309,15 +428,41 @@ export async function replicateGenerationToOci(opts = {}) {
     });
   }
 
-  const s3Client = injectedS3Client ?? createS3CompatClient({
-    endpoint: validatedOci.endpoint,
-    region: validatedOci.region,
-    bucket: validatedOci.bucketName,
-    accessKeyId,
-    secretAccessKey,
-    sessionToken,
-    allowLoopbackHttp: validatedOci.allowLoopbackEndpoint,
-  });
+  const inMemoryGuard = !budgetLedgerPath
+    ? createInMemoryRunBudgetGuard({ usageSnapshot, config: budgetConfig, checkDrive })
+    : null;
+
+  const beforeRequest = async ({ op, bodyBytes = 0 }) => {
+    const addStorageBytes = op === 'put' ? bodyBytes : 0;
+    const addDriveBytes = op === 'put' ? bodyBytes : 0;
+    if (budgetLedgerPath && reservation) {
+      consumeBudgetIncrement(budgetLedgerPath, reservation.reservationId, {
+        usageSnapshot,
+        config: budgetConfig,
+        now: now(),
+        addApiRequests: 1,
+        addStorageBytes,
+        addEgressBytes: 0,
+        addDriveBytes,
+        checkDrive,
+      });
+    } else if (inMemoryGuard) {
+      inMemoryGuard.consume({ addApiRequests: 1, addStorageBytes, addEgressBytes: 0, addDriveBytes });
+    }
+  };
+
+  const s3Client = injectedS3Client
+    ? wrapInjectedS3Client(injectedS3Client, beforeRequest)
+    : createS3CompatClient({
+        endpoint: validatedOci.endpoint,
+        region: validatedOci.region,
+        bucket: validatedOci.bucketName,
+        accessKeyId,
+        secretAccessKey,
+        sessionToken,
+        allowLoopbackHttp: validatedOci.allowLoopbackEndpoint,
+        beforeRequest,
+      });
 
   const { repoPrefix, generationsPrefix } = DEFAULT_GENERATION_LAYOUT;
   const manifestKey = `${generationsPrefix}${gen.generationId}/manifest.json`;
@@ -328,6 +473,7 @@ export async function replicateGenerationToOci(opts = {}) {
   let lastGuardStatus = 'OK';
   let discoveryApiRequests = 0;
   let budgetBlockedStatusWritten = false;
+  let lastActiveObjectKey = null;
 
   try {
     // Verify local staged objects & compute MD5 + SHA-256 up front
@@ -382,12 +528,14 @@ export async function replicateGenerationToOci(opts = {}) {
       }
 
       if (live.sizeBytes !== obj.sizeBytes) {
+        lastActiveObjectKey = key;
         throw createCodedError(
           'REMOTE_OBJECT_INTEGRITY_CONFLICT',
           `live OCI size mismatch for "${key}" (remote=${live.sizeBytes}, expected=${obj.sizeBytes})`
         );
       }
       if (!isValidSinglePartMd5Etag(live.etag) || live.etag !== localMd5Hex) {
+        lastActiveObjectKey = key;
         throw createCodedError(
           'REMOTE_OBJECT_INTEGRITY_CONFLICT',
           `live OCI ETag mismatch or multipart/missing ETag for "${key}"`
@@ -481,6 +629,7 @@ export async function replicateGenerationToOci(opts = {}) {
     // Step 4: Execute budgeted HEAD verifications for uncached live objects
     let headVerifiedObjects = 0;
     for (const { obj, key, localMd5Hex } of toHeadVerify) {
+      lastActiveObjectKey = key;
       const head = await s3Client.headObject(key);
       const checked = verifyHeadMatchesLocal({
         head,
@@ -504,14 +653,14 @@ export async function replicateGenerationToOci(opts = {}) {
       headVerifiedObjects += 1;
     }
 
-    // Step 5: Upload missing / repaired immutable objects
+    // Step 5: Upload missing / repaired immutable objects (never substitute local checksum!)
     let uploadedObjects = 0;
     for (const { obj, key, buf, localMd5Hex } of toUpload) {
+      lastActiveObjectKey = key;
       const metadata = {
         sha256: obj.sha256,
         size: String(obj.sizeBytes),
       };
-      let hmacVerified = false;
       if (hmacKey) {
         metadata['integrity-sig'] = computeObjectIntegritySignature({
           hmacKey,
@@ -521,76 +670,100 @@ export async function replicateGenerationToOci(opts = {}) {
           sizeBytes: obj.sizeBytes,
           sha256: obj.sha256,
         });
-        hmacVerified = true;
       }
 
-      let etag = localMd5Hex;
+      let putRes = null;
+      let putErr = null;
       try {
-        const putRes = await s3Client.putObject(key, buf, {
+        putRes = await s3Client.putObject(key, buf, {
           contentType: 'application/octet-stream',
           sha256Hex: obj.sha256,
           ifNoneMatch: '*',
           metadata,
         });
-        etag = putRes.etag ? String(putRes.etag).replace(/^"|"$/g, '').trim().toLowerCase() : localMd5Hex;
-        if (!isValidSinglePartMd5Etag(etag) || etag !== localMd5Hex) {
-          throw createCodedError('REMOTE_OBJECT_INTEGRITY_CONFLICT', `uploaded object ETag mismatch for "${key}"`);
-        }
       } catch (err) {
-        if (err?.code === 'OBJECT_ALREADY_EXISTS') {
-          const head = await s3Client.headObject(key);
-          const checked = verifyHeadMatchesLocal({
-            head,
-            key,
-            obj,
-            localMd5Hex,
-            endpoint: scopeEndpoint,
-            bucket: scopeBucket,
-            hmacKey,
-            requireHmac,
-          });
-          etag = checked.etag;
-          hmacVerified = checked.hmacVerified;
-        } else {
-          throw err;
-        }
+        putErr = err;
       }
+
+      const verified = await verifyUploadedObjectReceipt({
+        s3Client,
+        putRes,
+        putErr,
+        key,
+        expectedSize: obj.sizeBytes,
+        expectedSha256: obj.sha256,
+        localMd5Hex,
+        isMetadata: false,
+        endpoint: scopeEndpoint,
+        bucket: scopeBucket,
+        hmacKey,
+        requireHmac,
+      });
 
       nextCacheObjects[key] = {
         sizeBytes: obj.sizeBytes,
         sha256: obj.sha256,
         md5Hex: localMd5Hex,
-        etag,
+        etag: verified.etag,
         metaSha256Verified: true,
-        hmacVerified,
+        hmacVerified: verified.hmacVerified,
         verifiedAtUtc: nowIso,
       };
       uploadedObjects += 1;
     }
 
-    // Step 6: Write manifest.json then COMPLETE.json STRICTLY LAST (verify on 412!)
+    // Step 6: Write manifest.json then COMPLETE.json STRICTLY LAST (OBJECT_CREATE + OBJECT_INSPECT only; NEVER getObject!)
     const putMetadataVerified = async (metaKey, buf) => {
+      lastActiveObjectKey = metaKey;
       const expectedSha = sha256Buffer(buf);
+      const localMd5Hex = md5BufferHex(buf);
+      const metadata = {
+        sha256: expectedSha,
+        size: String(buf.length),
+      };
+      if (hmacKey) {
+        metadata['integrity-sig'] = computeObjectIntegritySignature({
+          hmacKey,
+          endpoint: scopeEndpoint,
+          bucket: scopeBucket,
+          key: metaKey,
+          sizeBytes: buf.length,
+          sha256: expectedSha,
+        });
+      }
+
+      let putRes = null;
+      let putErr = null;
       try {
-        await s3Client.putObject(metaKey, buf, {
+        putRes = await s3Client.putObject(metaKey, buf, {
           contentType: 'application/json',
           sha256Hex: expectedSha,
           ifNoneMatch: '*',
+          metadata,
         });
       } catch (err) {
-        if (err?.code === 'OBJECT_ALREADY_EXISTS') {
-          const existing = await s3Client.getObject(metaKey);
-          if (sha256Buffer(existing.body) !== expectedSha) {
-            throw createCodedError('REMOTE_METADATA_CONFLICT', `existing remote metadata "${metaKey}" differs from local generation`);
-          }
-        } else {
-          throw err;
-        }
+        putErr = err;
       }
+
+      await verifyUploadedObjectReceipt({
+        s3Client,
+        putRes,
+        putErr,
+        key: metaKey,
+        expectedSize: buf.length,
+        expectedSha256: expectedSha,
+        localMd5Hex,
+        isMetadata: true,
+        endpoint: scopeEndpoint,
+        bucket: scopeBucket,
+        hmacKey,
+        requireHmac,
+      });
     };
 
     await putMetadataVerified(manifestKey, gen.manifestBuf);
     await putMetadataVerified(completeKey, gen.completeBuf);
+    lastActiveObjectKey = null;
 
     // Step 7: Persist cache v2, settle exact actual telemetry, update status ledger
     if (inventoryCachePath) {
@@ -660,6 +833,17 @@ export async function replicateGenerationToOci(opts = {}) {
     };
   } catch (err) {
     const delta = metricsDelta(beforeMetrics, s3Client.getMetrics());
+    const errCode = err?.code || 'OCI_EXPORT_FAILED';
+    const isIntegrity = INTEGRITY_ERROR_CODES.has(errCode);
+    const isBudget = BUDGET_ERROR_CODES.has(errCode);
+    if (isIntegrity && lastActiveObjectKey) {
+      pruneInventoryCacheKey(inventoryCachePath, {
+        endpoint: scopeEndpoint,
+        bucket: scopeBucket,
+        region: validatedOci.region,
+        namespace: validatedOci.namespace,
+      }, lastActiveObjectKey);
+    }
     if (budgetLedgerPath && reservation) {
       recordActualUsage(budgetLedgerPath, {
         reservationId: reservation.reservationId,
@@ -675,20 +859,20 @@ export async function replicateGenerationToOci(opts = {}) {
       });
     }
     if (!budgetBlockedStatusWritten) {
-      const errCode = err?.code || 'OCI_EXPORT_FAILED';
-      const isIntegrity = INTEGRITY_ERROR_CODES.has(errCode);
+      const status = isBudget ? 'BUDGET_BLOCKED' : isIntegrity ? 'INTEGRITY_BLOCKED' : 'FAILED';
       updateOciStatusLedger(statusLedgerPath, {
         lastAttemptedAt: nowIso,
         lastGenerationId: gen.generationId,
         lastBackupId: gen.manifest.sourceBackupId,
-        lastStatus: isIntegrity ? 'INTEGRITY_BLOCKED' : 'FAILED',
-        currentHealth: isIntegrity ? 'INTEGRITY_BLOCKED' : 'FAILED',
+        lastStatus: status,
+        currentHealth: status,
         errorCode: errCode,
-        budgetGuardStatus: lastGuardStatus,
+        budgetGuardStatus: isBudget ? 'BLOCKED' : lastGuardStatus,
         uploadBytes: String(delta.uploadBytes),
         downloadBytes: String(delta.downloadBytes),
         apiRequestsUsed: delta.apiRequestsTotal,
         verifiedReadData: false,
+        ...(isIntegrity ? { lastIntegrityCheckedAt: null } : {}),
       }, nowIso);
     }
     throw err;

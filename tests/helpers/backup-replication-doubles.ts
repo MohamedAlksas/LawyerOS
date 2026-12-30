@@ -147,6 +147,9 @@ export interface OciDoubleHandle {
   setMaxListKeys: (n: number | null) => void;
   injectTruncatedPaginationOnce: () => void;
   injectMetadataHeaderOverride: (key: string, metaPatch: Record<string, string | null>) => void;
+  injectMissingPutEtagOnce: (pathPattern?: string | RegExp) => void;
+  injectMalformedPutEtagOnce: (etag: string, pathPattern?: string | RegExp) => void;
+  injectDeleteAfterPutOnce: (pathPattern?: string | RegExp) => void;
   setRetentionEnabled: (enabled: boolean) => void;
   setStorageLimitBytes: (limit: number | null) => void;
   injectStatusOnce: (method: string, pathPattern: string | RegExp, status: number, body?: string) => void;
@@ -174,6 +177,9 @@ export async function startOciObjectStorageDouble(opts: OciDoubleOptions): Promi
 
   const statusFaults: Array<{ method: string; pattern: string | RegExp; status: number; body?: string }> = [];
   const truncateFaults: Array<{ pattern: string | RegExp; bytes: number }> = [];
+  const missingPutEtagFaults: Array<{ pattern: string | RegExp }> = [];
+  const malformedPutEtagFaults: Array<{ pattern: string | RegExp; etag: string }> = [];
+  const deleteAfterPutFaults: Array<{ pattern: string | RegExp }> = [];
 
   const getStorageBytes = (): number => {
     let total = 0;
@@ -348,6 +354,14 @@ export async function startOciObjectStorageDouble(opts: OciDoubleOptions): Promi
           send(507, { 'content-type': 'application/xml' }, s3ErrorXml('QuotaExceeded', 'Simulated OCI storage limit exceeded', key));
           return;
         }
+        const contentMd5 = req.headers['content-md5'];
+        if (contentMd5 !== undefined) {
+          const expectedMd5B64 = crypto.createHash('md5').update(bodyBuf).digest('base64');
+          if (String(contentMd5).trim() !== expectedMd5B64) {
+            send(400, { 'content-type': 'application/xml' }, s3ErrorXml('BadDigest', 'Content-MD5 mismatch', key));
+            return;
+          }
+        }
         const metadata: Record<string, string> = {};
         for (const [hk, hv] of Object.entries(req.headers)) {
           if (hk.startsWith('x-amz-meta-') && hv !== undefined) {
@@ -365,7 +379,25 @@ export async function startOciObjectStorageDouble(opts: OciDoubleOptions): Promi
           retained: retentionEnabled,
         });
         uploadBytes += bodyBuf.length;
-        send(200, { ETag: `"${etag}"`, 'content-length': '0' });
+
+        const delIdx = deleteAfterPutFaults.findIndex((f) => matchesPattern(key, f.pattern));
+        if (delIdx !== -1) {
+          deleteAfterPutFaults.splice(delIdx, 1);
+          objects.delete(key);
+        }
+
+        const outPutHeaders: Record<string, string> = { 'content-length': '0' };
+        const missIdx = missingPutEtagFaults.findIndex((f) => matchesPattern(key, f.pattern));
+        const malIdx = malformedPutEtagFaults.findIndex((f) => matchesPattern(key, f.pattern));
+        if (missIdx !== -1) {
+          missingPutEtagFaults.splice(missIdx, 1);
+        } else if (malIdx !== -1) {
+          const mal = malformedPutEtagFaults.splice(malIdx, 1)[0];
+          outPutHeaders.ETag = `"${mal.etag}"`;
+        } else {
+          outPutHeaders.ETag = `"${etag}"`;
+        }
+        send(200, outPutHeaders);
         return;
       }
 
@@ -380,6 +412,10 @@ export async function startOciObjectStorageDouble(opts: OciDoubleOptions): Promi
       }
 
       if (method === 'HEAD' || method === 'GET') {
+        if (method === 'GET' && auth.identity === 'backup-writer') {
+          send(403, { 'content-type': 'application/xml' }, s3ErrorXml('AccessDenied', 'backup-writer IAM policy forbids OBJECT_READ', key));
+          return;
+        }
         const rec = objects.get(key);
         if (!rec) {
           send(404, { 'content-type': 'application/xml' }, s3ErrorXml('NoSuchKey', 'Object not found', key));
@@ -492,6 +528,15 @@ export async function startOciObjectStorageDouble(opts: OciDoubleOptions): Promi
     injectMetadataHeaderOverride: (key: string, metaPatch: Record<string, string | null>) => {
       metaOverrides.set(key, { ...metaPatch });
     },
+    injectMissingPutEtagOnce: (pathPattern: string | RegExp = '') => {
+      missingPutEtagFaults.push({ pattern: pathPattern });
+    },
+    injectMalformedPutEtagOnce: (etag: string, pathPattern: string | RegExp = '') => {
+      malformedPutEtagFaults.push({ pattern: pathPattern, etag });
+    },
+    injectDeleteAfterPutOnce: (pathPattern: string | RegExp = '') => {
+      deleteAfterPutFaults.push({ pattern: pathPattern });
+    },
     setRetentionEnabled: (enabled: boolean) => {
       retentionEnabled = Boolean(enabled);
     },
@@ -584,6 +629,12 @@ export interface DriveDoubleHandle {
     sha256ChecksumOverride?: string;
     sizeOverride?: number;
   }) => DriveFileRecord;
+  deleteFileByRepoPath: (repoPath: string) => boolean;
+  corruptFileSameSizeByRepoPath: (repoPath: string, updateMetadataChecksum?: boolean) => boolean;
+  omitSha256ChecksumForRepoPath: (repoPath: string) => void;
+  setDelayedListVisibility: (delayPolls: number) => void;
+  injectDropResponseAfterCreateOnce: (pathPattern?: string | RegExp) => void;
+  setListPageSizeCap: (n: number | null) => void;
   setForbiddenSecrets: (secrets: string[]) => void;
   close: () => Promise<void>;
 }
@@ -618,6 +669,12 @@ export async function startGoogleDriveDouble(opts: DriveDoubleOptions): Promise<
   const mediaRedirects = new Map<string, { targetUrl: string; status: number }>();
   const mediaTruncates = new Map<string, number>();
   const mediaTampers = new Set<string>();
+  const omitShaPaths = new Set<string>();
+  const hiddenUntilPoll = new Map<string, number>();
+  const dropAfterCreateFaults: Array<{ pattern: string | RegExp }> = [];
+  let delayedListVisibilityPolls = 0;
+  let listPollCounter = 0;
+  let listPageSizeCap: number | null = null;
 
   let subrequests = 0;
   let createRequestCount = 0;
@@ -805,11 +862,22 @@ export async function startGoogleDriveDouble(opts: DriveDoubleOptions): Promise<
           ownedByMe: true,
         };
         files.set(fileId, record);
+        if (delayedListVisibilityPolls > 0) {
+          hiddenUntilPoll.set(fileId, listPollCounter + delayedListVisibilityPolls);
+        }
+        const dropKey = record.appProperties?.diwanRepoPath || record.name;
+        const dropIdx = dropAfterCreateFaults.findIndex((f) => matchesPattern(dropKey, f.pattern));
+        if (dropIdx !== -1) {
+          dropAfterCreateFaults.splice(dropIdx, 1);
+          send(503, { 'content-type': 'application/json' }, JSON.stringify({ error: { code: 503, message: 'Simulated dropped response after commit' } }));
+          return;
+        }
+        const omitSha = omitShaPaths.has(record.appProperties?.diwanRepoPath || '');
         send(200, { 'content-type': 'application/json' }, JSON.stringify({
           id: record.id,
           name: record.name,
           size: String(record.size),
-          sha256Checksum: reportedSha,
+          ...(omitSha ? {} : { sha256Checksum: reportedSha }),
           md5Checksum: record.md5Checksum,
           parents: record.parents,
           appProperties: record.appProperties,
@@ -848,6 +916,7 @@ export async function startGoogleDriveDouble(opts: DriveDoubleOptions): Promise<
       }
 
       if (method === 'GET' && parsedUrl.pathname === '/drive/v3/files') {
+        listPollCounter += 1;
         const q = parsedUrl.searchParams.get('q') || '';
         const parentMatch = /'([^']+)'\s+in\s+parents/i.exec(q);
         const appPropFilters: Array<{ key: string; value: string }> = [];
@@ -858,6 +927,8 @@ export async function startGoogleDriveDouble(opts: DriveDoubleOptions): Promise<
         }
         const requireNotTrashed = /trashed\s*=\s*false/i.test(q);
         const matched = Array.from(files.values()).filter((f) => {
+          const revealAt = hiddenUntilPoll.get(f.id);
+          if (revealAt !== undefined && listPollCounter <= revealAt) return false;
           if (requireNotTrashed && f.trashed) return false;
           if (parentMatch && !f.parents.includes(parentMatch[1])) return false;
           for (const pf of appPropFilters) {
@@ -866,23 +937,27 @@ export async function startGoogleDriveDouble(opts: DriveDoubleOptions): Promise<
           return true;
         });
         const pageSizeRaw = Number(parsedUrl.searchParams.get('pageSize') ?? '1000');
-        const pageSize = Number.isFinite(pageSizeRaw) && pageSizeRaw > 0 ? Math.min(1000, Math.floor(pageSizeRaw)) : 1000;
+        let pageSize = Number.isFinite(pageSizeRaw) && pageSizeRaw > 0 ? Math.min(1000, Math.floor(pageSizeRaw)) : 1000;
+        if (listPageSizeCap !== null && listPageSizeCap > 0) pageSize = Math.min(pageSize, listPageSizeCap);
         const pageToken = parsedUrl.searchParams.get('pageToken');
         const startIdx = pageToken ? Math.max(0, Number(pageToken)) : 0;
         const slice = matched.slice(startIdx, startIdx + pageSize);
         const nextPageToken = startIdx + pageSize < matched.length ? String(startIdx + pageSize) : undefined;
         send(200, { 'content-type': 'application/json' }, JSON.stringify({
           ...(nextPageToken ? { nextPageToken } : {}),
-          files: slice.map((f) => ({
-            id: f.id,
-            name: f.name,
-            size: String(f.size),
-            sha256Checksum: f.sha256Checksum,
-            md5Checksum: f.md5Checksum,
-            parents: f.parents,
-            trashed: f.trashed,
-            appProperties: f.appProperties,
-          })),
+          files: slice.map((f) => {
+            const omitSha = omitShaPaths.has(f.appProperties?.diwanRepoPath || '');
+            return {
+              id: f.id,
+              name: f.name,
+              size: String(f.size),
+              ...(omitSha ? {} : { sha256Checksum: f.sha256Checksum }),
+              md5Checksum: f.md5Checksum,
+              parents: f.parents,
+              trashed: f.trashed,
+              appProperties: f.appProperties,
+            };
+          }),
         }));
         return;
       }
@@ -940,11 +1015,12 @@ export async function startGoogleDriveDouble(opts: DriveDoubleOptions): Promise<
           return;
         }
         if (method === 'GET') {
+          const omitSha = omitShaPaths.has(rec.appProperties?.diwanRepoPath || '');
           send(200, { 'content-type': 'application/json' }, JSON.stringify({
             id: rec.id,
             name: rec.name,
             size: String(rec.size),
-            sha256Checksum: rec.sha256Checksum,
+            ...(omitSha ? {} : { sha256Checksum: rec.sha256Checksum }),
             md5Checksum: rec.md5Checksum,
             parents: rec.parents,
             trashed: rec.trashed,
@@ -1042,6 +1118,42 @@ export async function startGoogleDriveDouble(opts: DriveDoubleOptions): Promise<
       };
       files.set(fileId, record);
       return record;
+    },
+    deleteFileByRepoPath: (repoPath: string) => {
+      let removed = false;
+      for (const [id, rec] of files.entries()) {
+        if (rec.appProperties?.diwanRepoPath === repoPath) {
+          files.delete(id);
+          removed = true;
+        }
+      }
+      return removed;
+    },
+    corruptFileSameSizeByRepoPath: (repoPath: string, updateMetadataChecksum = true) => {
+      let touched = false;
+      for (const rec of files.values()) {
+        if (rec.appProperties?.diwanRepoPath === repoPath) {
+          const copy = Buffer.from(rec.body);
+          if (copy.length > 0) copy[0] ^= 0xff;
+          rec.body = copy;
+          rec.md5Checksum = md5Hex(copy);
+          if (updateMetadataChecksum) rec.sha256Checksum = sha256Hex(copy);
+          touched = true;
+        }
+      }
+      return touched;
+    },
+    omitSha256ChecksumForRepoPath: (repoPath: string) => {
+      omitShaPaths.add(repoPath);
+    },
+    setDelayedListVisibility: (delayPolls: number) => {
+      delayedListVisibilityPolls = Math.max(0, Math.floor(delayPolls));
+    },
+    injectDropResponseAfterCreateOnce: (pathPattern: string | RegExp = '') => {
+      dropAfterCreateFaults.push({ pattern: pathPattern });
+    },
+    setListPageSizeCap: (n: number | null) => {
+      listPageSizeCap = n;
     },
     setForbiddenSecrets: (secrets: string[]) => {
       forbiddenSecrets = [...secrets];

@@ -3,12 +3,12 @@
 # automation identities for backup replication. Create two dedicated groups and Customer Secret Keys.
 
 # 1. Dedicated bucket-scoped append-only writer (used ONLY by home Linux oci-exporter.mjs)
-#    Grants OBJECT_CREATE, OBJECT_INSPECT, and OBJECT_READ ONLY.
-#    Explicitly OMITS OBJECT_DELETE and OBJECT_OVERWRITE.
+#    Grants OBJECT_CREATE and OBJECT_INSPECT ONLY.
+#    Explicitly OMITS OBJECT_READ, OBJECT_DELETE, and OBJECT_OVERWRITE.
 Allow group diwan-backup-writers to inspect buckets in compartment diwan-backups where target.bucket.name='diwan-pilot-backups-encrypted'
 Allow group diwan-backup-writers to read buckets in compartment diwan-backups where target.bucket.name='diwan-pilot-backups-encrypted'
 Allow group diwan-backup-writers to manage objects in compartment diwan-backups where all {target.bucket.name='diwan-pilot-backups-encrypted', request.permission='OBJECT_CREATE'}
-Allow group diwan-backup-writers to read objects in compartment diwan-backups where all {target.bucket.name='diwan-pilot-backups-encrypted', any {request.permission='OBJECT_INSPECT', request.permission='OBJECT_READ'}}
+Allow group diwan-backup-writers to read objects in compartment diwan-backups where all {target.bucket.name='diwan-pilot-backups-encrypted', request.permission='OBJECT_INSPECT'}
 
 # 2. Dedicated bucket-scoped read-only reader (used ONLY by Cloudflare Worker & restore drills)
 Allow group diwan-backup-readers to read objects in compartment diwan-backups where all {target.bucket.name='diwan-pilot-backups-encrypted', any {request.permission='OBJECT_INSPECT', request.permission='OBJECT_READ'}}

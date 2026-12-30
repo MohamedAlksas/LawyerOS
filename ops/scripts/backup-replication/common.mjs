@@ -825,13 +825,20 @@ export function updateTargetStatus(ledger, target, patch = {}, { now = new Date(
     next.lastIntegrityCheckedAt = null;
   }
 
-  // INTEGRITY_BLOCKED always forces verifiedReadData=false & lastIntegrityCheckedAt=null.
+  // INTEGRITY_BLOCKED always forces verifiedReadData=false & lastIntegrityCheckedAt=null
+  // while preserving lastKnownGoodGenerationId, lastDeliveredAt, and lastIndependentlyRestoredAt.
   if (isIntegrityBlocked) {
     next.verifiedReadData = false;
     next.lastIntegrityCheckedAt = null;
     next.currentHealth = 'INTEGRITY_BLOCKED';
     if (prevKnownGood !== null) {
       next.lastKnownGoodGenerationId = prevKnownGood;
+    }
+    if (prev.lastDeliveredAt !== null) {
+      next.lastDeliveredAt = prev.lastDeliveredAt;
+    }
+    if (prev.lastIndependentlyRestoredAt !== null) {
+      next.lastIndependentlyRestoredAt = prev.lastIndependentlyRestoredAt;
     }
   } else if (
     next.lastStatus === 'HEALTHY' &&

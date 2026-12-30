@@ -22,6 +22,12 @@ DRIVE_ROOT_FOLDER_ID = "<PRIVATE_DRIVE_FOLDER_ID>"
 MAX_SUBREQUESTS_PER_RUN = "36"
 CHUNK_SIZE_BYTES = "4194304"
 IDLE_RECHECK_INTERVAL_MS = "1800000"
+DRIFT_CHECK_INTERVAL_MS = "1800000"
+MAX_CONSECUTIVE_FAILURES = "5"
+FAILURE_COOLDOWN_BASE_MS = "900000"
+FAILURE_COOLDOWN_MAX_MS = "3600000"
+MAX_RETRY_CYCLES = "3"
+DRIVE_LIST_PAGE_SIZE = "200"
 REQUIRE_MANIFEST_HMAC = "true"
 RESTORE_MODE = "false"
 TELEGRAM_ALERTS_ENABLED = "false"
@@ -37,7 +43,13 @@ TELEGRAM_ALERTS_ENABLED = "false"
 #   - TELEGRAM_BOT_TOKEN     (optional, only if TELEGRAM_ALERTS_ENABLED="true")
 #   - TELEGRAM_CHAT_ID       (optional, only if TELEGRAM_ALERTS_ENABLED="true")
 
-# Required KV namespace for concurrency lease + checkpoint persistence (1 write per invocation):
-# [[kv_namespaces]]
-# binding = "STATE_KV"
-# id = "<KV_NAMESPACE_ID>"
+# Required SQLite-backed Durable Object for strongly consistent single-writer lease fencing
+# and checkpoint persistence (replaces eventually consistent KV coordination).
+# Uncomment when owner authorizes deployment:
+# [[durable_objects.bindings]]
+# name = "SYNC_COORDINATOR"
+# class_name = "BackupSyncCoordinator"
+#
+# [[migrations]]
+# tag = "v1"
+# new_sqlite_classes = ["BackupSyncCoordinator"]

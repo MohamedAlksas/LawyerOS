@@ -262,6 +262,7 @@ export function createS3CompatClient(config = {}) {
     baseBackoffMs = 150,
     maxBackoffMs = 5000,
     requestTimeoutMs = 30_000,
+    beforeRequest = null,
     fetchImpl = globalThis.fetch,
     randomFn = Math.random,
     sleepFn = defaultSleep,
@@ -339,13 +340,19 @@ export function createS3CompatClient(config = {}) {
         amzDate: nowFn(),
       });
 
+      const bodyBytes = op === 'put' && body && body.length > 0 ? body.length : 0;
+      if (typeof beforeRequest === 'function') {
+        // Pre-dispatch hook (e.g., atomic per-request budget gate). Errors MUST NOT be retried.
+        await beforeRequest({ op, method, attempt, bodyBytes });
+      }
+
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(new Error('REQUEST_TIMEOUT')), requestTimeoutMs);
 
       metrics.apiRequests.total += 1;
       metrics.apiRequests[op] += 1;
-      if (op === 'put' && body && body.length > 0) {
-        metrics.uploadBytes += body.length;
+      if (bodyBytes > 0) {
+        metrics.uploadBytes += bodyBytes;
       }
 
       let response;
@@ -460,7 +467,12 @@ export function createS3CompatClient(config = {}) {
         if (normExpected !== actualSha) throw createCodedError('S3_CHECKSUM_MISMATCH', `upload body SHA-256 mismatch for "${validKey}"`);
       }
 
-      const reqHeaders = { 'content-type': String(contentType), 'content-length': String(buf.length) };
+      const contentMd5Base64 = crypto.createHash('md5').update(buf).digest('base64');
+      const reqHeaders = {
+        'content-type': String(contentType),
+        'content-length': String(buf.length),
+        'content-md5': contentMd5Base64,
+      };
       if (ifNoneMatch !== null && ifNoneMatch !== undefined) reqHeaders['if-none-match'] = String(ifNoneMatch);
       for (const [mk, mv] of Object.entries(metadata ?? {})) {
         if (mv === undefined || mv === null) continue;
@@ -485,6 +497,7 @@ export function createS3CompatClient(config = {}) {
         sizeBytes: buf.length,
         sha256: actualSha,
         etag: normalizeEtag(etagRaw),
+        xAmzChecksumSha256: res.headers.get('x-amz-checksum-sha256') || null,
       };
     },
 

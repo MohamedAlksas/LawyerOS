@@ -29,6 +29,12 @@ export const DEFAULT_ESTIMATOR_INPUTS = Object.freeze({
   workerMaxMemoryBytes: 128 * 1024 * 1024,
   workerKvDailyWriteLimit: 1_000,
   workerMaxCronTriggersPerAccount: 5,
+  durableObjectDailyRequestLimit: 100_000,
+  durableObjectDailyRowsReadLimit: 5_000_000,
+  durableObjectDailyRowsWrittenLimit: 100_000,
+  durableObjectStorageLimitBytes: 5_000_000_000,
+  durableObjectDailyGbSecLimit: 13_000,
+  driveVerificationChecksPerDay: 1,
   workerChunkBytes: 4_000_000,                      // 4 MB chunked transfer ceiling
   homeUploadMbps: 5,
   homeDownloadMbps: 20,
@@ -141,10 +147,10 @@ export function estimateBackupReplicationUsage(overrides = {}) {
   //   (cached inventory skips already-copied packs; idle continuation ticks perform 0 OCI/Drive calls and 0 KV writes).
   const ociListPageSize = 1000;
   const listPagesPerDay = Math.max(1, Math.ceil((projectedPackCountAt30d + 60) / ociListPageSize));
-  const publisherDailyApiCalls = listPagesPerDay + (dailyNewPackCount * 2) + 6; // List + PUT + HeadObject for new/unverified
+  const publisherDailyApiCalls = listPagesPerDay + (dailyNewPackCount * 3) + 8; // List + PUT + Head/receipt verification for packs + manifest + COMPLETE
   const workerDailyApiCallsCached = listPagesPerDay + dailyNewPackCount + 5;
   const cachedMonthlyApiRaw =
-    (initialPackCount * 2 + 6 + 1) + // initial seed List + PUT + HeadObject
+    (initialPackCount * 2 + 8 + 1) + // initial seed List + PUT + Head/receipt verification + manifest + COMPLETE
     (input.days * (publisherDailyApiCalls + workerDailyApiCallsCached));
   const monthlyDrillApiCalls = Math.round(input.monthlyFullRestoreDrills * (projectedPackCountAt30d + 10));
   const cachedMonthlyApiWithRetry = Math.round((cachedMonthlyApiRaw + monthlyDrillApiCalls) * (1 + input.retryOverheadFactor));
@@ -206,6 +212,24 @@ export function estimateBackupReplicationUsage(overrides = {}) {
     ? `Spread work across bounded multi-day catch-up (${seedDaysNeeded} day(s) for initial seed under ${primaryCronTicksPerDay} primary ticks/day, ${catchupCronTicksPerDay} hourly catch-up ticks/day, and ${input.workerKvDailyWriteLimit} KV writes/day); idle ticks execute 0 OCI/Drive calls and 0 KV writes.`
     : 'Fits within the 48-tick primary daily window (*/5 0-3 * * *) with idle catch-up ticks performing 0 OCI/Drive calls and 0 KV writes.';
   const cronTriggersUsed = 2; // 1 primary + 1 catch-up cron schedule (of 5/account Free limit)
+
+  // R2: Durable Object SQLite coordination (BackupSyncCoordinator) & Drive verification/drift-check calls
+  const doRequestsSeed = seedInvocations;
+  const doRequestsSteadyDaily = totalScheduledCronTicksPerDay; // 1 DO check per cron tick (idle ticks fast-path inside DO)
+  const doRowsReadPerActiveTick = 12;
+  const doRowsWrittenPerActiveTick = 6;
+  const doRowsReadSeed = seedInvocations * doRowsReadPerActiveTick;
+  const doRowsWrittenSeed = seedInvocations * doRowsWrittenPerActiveTick;
+  const doRowsReadSteadyDaily = (steadyDailyInvocations * doRowsReadPerActiveTick) + (totalScheduledCronTicksPerDay - steadyDailyInvocations);
+  const doRowsWrittenSteadyDaily = steadyDailyInvocations * doRowsWrittenPerActiveTick;
+  const doStorageBytesEstimate = Math.max(64 * 1024, (projectedPackCountAt30d + 50) * 512);
+  const doEstimatedGbSecDaily = Number(((totalScheduledCronTicksPerDay * 0.25) * (128 / 1024)).toFixed(3));
+  const driveListPages = Math.max(1, Math.ceil((projectedPackCountAt30d + 60) / 100));
+  const driveVerificationApiCalls = {
+    perGenerationVerifyCalls: (dailyNewPackCount * 2) + 4, // metadata lookup + resumable completion check for packs + manifest + COMPLETE
+    dailyDriftCheckListPages: driveListPages * input.driveVerificationChecksPerDay,
+    monthlyTotalEstimated: input.days * ((dailyNewPackCount * 2) + 4 + (driveListPages * input.driveVerificationChecksPerDay)),
+  };
 
   // Home WAN bandwidth & savings vs daily full check/restore
   const seedUploadSec = bytesToDurationSeconds(seedUploadBytesWithRetry, input.homeUploadMbps);
@@ -331,6 +355,29 @@ export function estimateBackupReplicationUsage(overrides = {}) {
       cronTriggersLimit: input.workerMaxCronTriggersPerAccount,
       cpuFeasibilityNote: '10 ms CPU/invocation requires streaming pass-through without heavy in-Worker re-encryption or full-repo hashing.',
     },
+    durableObjectsSqlite: {
+      coordinatorClass: 'BackupSyncCoordinator',
+      requestsSeed: doRequestsSeed,
+      requestsSteadyDaily: doRequestsSteadyDaily,
+      dailyRequestLimit: input.durableObjectDailyRequestLimit,
+      rowsReadSeed: doRowsReadSeed,
+      rowsReadSteadyDaily: doRowsReadSteadyDaily,
+      dailyRowsReadLimit: input.durableObjectDailyRowsReadLimit,
+      rowsWrittenSeed: doRowsWrittenSeed,
+      rowsWrittenSteadyDaily: doRowsWrittenSteadyDaily,
+      dailyRowsWrittenLimit: input.durableObjectDailyRowsWrittenLimit,
+      storageBytesEstimate: doStorageBytesEstimate,
+      storageLimitBytes: input.durableObjectStorageLimitBytes,
+      estimatedGbSecDaily: doEstimatedGbSecDaily,
+      dailyGbSecLimit: input.durableObjectDailyGbSecLimit,
+      withinFreeTier:
+        doRequestsSteadyDaily <= input.durableObjectDailyRequestLimit &&
+        doRowsReadSteadyDaily <= input.durableObjectDailyRowsReadLimit &&
+        doRowsWrittenSteadyDaily <= input.durableObjectDailyRowsWrittenLimit &&
+        doStorageBytesEstimate <= input.durableObjectStorageLimitBytes &&
+        doEstimatedGbSecDaily <= input.durableObjectDailyGbSecLimit,
+    },
+    driveVerificationApiCalls,
     homeBandwidth: {
       homeUploadMbps: input.homeUploadMbps,
       homeDownloadMbps: input.homeDownloadMbps,

@@ -211,12 +211,25 @@ export async function runLocalBackupAndPublish(opts = {}) {
   const resolvedRepoDir = path.resolve(repoDir.trim());
   const resolvedExportDir = path.resolve(exportDir.trim());
   const resolvedStorageRoot = path.resolve(storageRoot.trim());
+  const statusLedgerDir = opts.statusLedgerPath
+    ? path.dirname(path.resolve(opts.statusLedgerPath))
+    : null;
   const lockFilePath = opts.lockFilePath
     ? path.resolve(opts.lockFilePath)
-    : path.join(resolvedExportDir, '.local-backup-publish.lock');
+    : statusLedgerDir
+      ? path.join(statusLedgerDir, '.local-backup-publish.lock')
+      : path.join(resolvedExportDir, '.local-backup-publish.lock');
   const leaseFilePath = opts.leaseFilePath
     ? path.resolve(opts.leaseFilePath)
-    : path.join(path.dirname(resolvedRepoDir), '.replication-lease.lock');
+    : statusLedgerDir
+      ? path.join(statusLedgerDir, '.replication-lease.lock')
+      : path.join(path.dirname(resolvedRepoDir), '.replication-lease.lock');
+  if (path.resolve(lockFilePath) === path.resolve(leaseFilePath)) {
+    throw createCodedError(
+      'INVALID_LOCK_LEASE_CONFIG',
+      'lockFilePath and leaseFilePath must be strictly distinct files'
+    );
+  }
 
   const lock = acquireLocalRunLock({
     lockFilePath,
@@ -307,8 +320,8 @@ export function parseLocalBackupPublishCliArgs(argv) {
     statusLedgerPath: flags['status-ledger'] ?? process.env.REPLICATION_STATUS_LEDGER_PATH ?? null,
     markerPath: flags['marker-path'] ?? process.env.BACKUP_STATUS_MARKER_PATH ?? undefined,
     appDir: flags['app-dir'] ?? undefined,
-    leaseFilePath: flags['lease-file'] ?? undefined,
-    lockFilePath: flags['lock-file'] ?? undefined,
+    leaseFilePath: flags['lease-file'] ?? process.env.REPLICATION_LEASE_FILE ?? undefined,
+    lockFilePath: flags['lock-file'] ?? process.env.LOCAL_BACKUP_LOCK_FILE ?? undefined,
     officeId: flags['office-id'] ?? undefined,
     backupEnv: flags['backup-env'] ?? undefined,
     setName: flags['set-name'] ?? undefined,

@@ -138,9 +138,8 @@ function copyFileImmutableAtomicSync(srcPath, destPath, { expectedSize, expected
   return { written: true, skippedIdentical: false };
 }
 
-export async function acquireGenerationLease({
+export function acquireGenerationFileLeaseSync({
   leaseFilePath,
-  databaseUrl = null,
   staleMs = DEFAULT_LEASE_STALE_MS,
   ownerId = `pub-${process.pid}-${crypto.randomBytes(4).toString('hex')}`,
   now = () => Date.now(),
@@ -209,6 +208,37 @@ export async function acquireGenerationLease({
     }
   }
 
+  let released = false;
+  return {
+    ownerId,
+    leaseFilePath: resolvedLease,
+    acquiredAtUtc,
+    release() {
+      if (released) return;
+      released = true;
+      if (fileCreated) {
+        try {
+          const cur = JSON.parse(fs.readFileSync(resolvedLease, 'utf8'));
+          if (cur?.ownerId === ownerId) {
+            fs.unlinkSync(resolvedLease);
+          }
+        } catch {
+          // best effort
+        }
+      }
+    },
+  };
+}
+
+export async function acquireGenerationLease({
+  leaseFilePath,
+  databaseUrl = null,
+  staleMs = DEFAULT_LEASE_STALE_MS,
+  ownerId = `pub-${process.pid}-${crypto.randomBytes(4).toString('hex')}`,
+  now = () => Date.now(),
+} = {}) {
+  const fileLease = acquireGenerationFileLeaseSync({ leaseFilePath, staleMs, ownerId, now });
+
   let pgClient = null;
   if (databaseUrl) {
     pgClient = new Client({ connectionString: databaseUrl, connectionTimeoutMillis: 10_000 });
@@ -224,9 +254,7 @@ export async function acquireGenerationLease({
     } catch (err) {
       await pgClient.end().catch(() => {});
       pgClient = null;
-      if (fileCreated) {
-        try { fs.unlinkSync(resolvedLease); } catch { /* ignore */ }
-      }
+      fileLease.release();
       if (err?.code === 'GENERATION_LEASE_HELD') throw err;
       throw createCodedError(
         'GENERATION_LEASE_DB_ERROR',
@@ -238,9 +266,9 @@ export async function acquireGenerationLease({
 
   let released = false;
   return {
-    ownerId,
-    leaseFilePath: resolvedLease,
-    acquiredAtUtc,
+    ownerId: fileLease.ownerId,
+    leaseFilePath: fileLease.leaseFilePath,
+    acquiredAtUtc: fileLease.acquiredAtUtc,
     async release() {
       if (released) return;
       released = true;
@@ -256,16 +284,7 @@ export async function acquireGenerationLease({
           await pgClient.end().catch(() => {});
         }
       }
-      if (fileCreated) {
-        try {
-          const cur = JSON.parse(fs.readFileSync(resolvedLease, 'utf8'));
-          if (cur?.ownerId === ownerId) {
-            fs.unlinkSync(resolvedLease);
-          }
-        } catch {
-          // best effort
-        }
-      }
+      fileLease.release();
     },
   };
 }
@@ -493,7 +512,10 @@ export async function publishLocalGeneration({
 } = {}) {
   assertNotRestoreMode('publishLocalGeneration', { env });
   const resolvedRepo = path.resolve(String(repoDir ?? ''));
-  const resolvedLease = leaseFilePath ?? path.join(path.dirname(resolvedRepo), '.replication-lease.lock');
+  const resolvedLease = leaseFilePath
+    ?? (env?.REPLICATION_LEASE_FILE && String(env.REPLICATION_LEASE_FILE).trim()
+      ? String(env.REPLICATION_LEASE_FILE).trim()
+      : path.join(path.dirname(resolvedRepo), '.replication-lease.lock'));
   const lease = await acquireGenerationLease({
     leaseFilePath: resolvedLease,
     databaseUrl,
@@ -608,7 +630,7 @@ async function main() {
     repoDir: flags['repo-dir'],
     exportDir: flags['export-dir'] ?? null,
     databaseUrl,
-    leaseFilePath: flags['lease-file'],
+    leaseFilePath: flags['lease-file'] ?? process.env.REPLICATION_LEASE_FILE,
     previousGenerationId: flags['previous-generation-id'] ?? null,
     backupSetId: flags['backup-set-id'],
     backupHostId: flags['backup-host-id'],

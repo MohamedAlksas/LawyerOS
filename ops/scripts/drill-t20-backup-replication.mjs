@@ -46,7 +46,10 @@ import {
   createLocalReplicaAdapter,
   restoreFromReplicatedTarget,
 } from './backup-replication/reconstruct-and-restore.mjs';
-import { runOciToDriveSync } from '../cloudflare/oci-to-drive-worker/src/index.mjs';
+import {
+  createInMemorySyncCoordinator,
+  runOciToDriveSync,
+} from '../cloudflare/oci-to-drive-worker/src/index.mjs';
 
 const { Client } = pg;
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
@@ -308,6 +311,7 @@ async function startOciDouble({ bucket, region, writerKey, readerKey, retentionE
   const objects = new Map();
   const requestLog = [];
   let uploadBytes = 0;
+  let writerGetObjectCount = 0;
   let downloadBytes = 0;
   let apiTotal = 0;
   const byMethod = {};
@@ -391,6 +395,15 @@ async function startOciDouble({ bucket, region, writerKey, readerKey, retentionE
         res.end(s3ErrorXml(retentionEnabled ? 'ObjectLockedByBucketPolicy' : 'AccessDenied', 'no overwrite', key));
         return;
       }
+      const contentMd5 = req.headers['content-md5'];
+      if (contentMd5 !== undefined) {
+        const expectedMd5B64 = crypto.createHash('md5').update(bodyBuf).digest('base64');
+        if (String(contentMd5).trim() !== expectedMd5B64) {
+          res.writeHead(400, { 'content-type': 'application/xml' });
+          res.end(s3ErrorXml('BadDigest', 'Content-MD5 mismatch', key));
+          return;
+        }
+      }
       const metadata = {};
       for (const [hk, hv] of Object.entries(req.headers)) {
         if (hk.startsWith('x-amz-meta-') && hv !== undefined) {
@@ -407,6 +420,12 @@ async function startOciDouble({ bucket, region, writerKey, readerKey, retentionE
     if (method === 'DELETE') {
       res.writeHead(retentionEnabled ? 409 : 403, { 'content-type': 'application/xml' });
       res.end(s3ErrorXml(retentionEnabled ? 'ObjectLockedByBucketPolicy' : 'AccessDenied', 'no delete', key));
+      return;
+    }
+    if (method === 'GET' && role === 'backup-writer') {
+      writerGetObjectCount += 1;
+      res.writeHead(403, { 'content-type': 'application/xml' });
+      res.end(s3ErrorXml('AccessDenied', 'backup-writer IAM policy forbids OBJECT_READ', key));
       return;
     }
     const rec = objects.get(key);
@@ -450,7 +469,7 @@ async function startOciDouble({ bucket, region, writerKey, readerKey, retentionE
     getMetrics: () => {
       let storageBytes = 0;
       for (const rec of objects.values()) storageBytes += rec.body.length;
-      return { storageBytes, objectCount: objects.size, uploadBytes, downloadBytes, apiTotal, byMethod: { ...byMethod }, byIdentity: { ...byIdentity } };
+      return { storageBytes, objectCount: objects.size, uploadBytes, downloadBytes, apiTotal, writerGetObjectCount, byMethod: { ...byMethod }, byIdentity: { ...byIdentity } };
     },
     wipeAllObjects: () => objects.clear(),
     injectStatusOnce: (method, pattern, status) => statusFaults.push({ method: method.toUpperCase(), pattern, status }),
@@ -777,29 +796,26 @@ async function verifyRestoredDatabaseAndFiles({
   }
 }
 
-async function runDriveWorkerUntilDone(env, kvMap, maxTicks = 30) {
-  const kv = {
-    async get(k) { return kvMap.get(k) ?? null; },
-    async put(k, v) { kvMap.set(k, String(v)); },
-    async delete(k) { kvMap.delete(k); },
-  };
+async function runDriveWorkerUntilDone(env, coordinator, maxTicks = 30, nowFn = () => Date.now()) {
   let ticks = 0;
   let ociApiRequests = 0;
   let ociBytesRead = 0;
   let driveBytesUploaded = 0;
   let uploadedObjects = 0;
   let skippedObjects = 0;
+  let repairedObjects = 0;
   let maxSubrequestsPerTick = 0;
   let last = null;
   while (ticks < maxTicks) {
     ticks += 1;
-    last = await runOciToDriveSync(env, { kv, sleepFn: async () => {} });
+    last = await runOciToDriveSync(env, { coordinator, nowFn, sleepFn: async () => {} });
     maxSubrequestsPerTick = Math.max(maxSubrequestsPerTick, last.subrequestsUsed ?? 0);
     ociApiRequests += last.ociApiRequestsUsed ?? 0;
     ociBytesRead += last.ociBytesRead ?? 0;
     driveBytesUploaded += last.driveBytesUploaded ?? 0;
     uploadedObjects += last.uploadedObjects ?? 0;
     skippedObjects += last.skippedObjects ?? 0;
+    repairedObjects += last.repairedObjects ?? 0;
     if (last.status === 'COMPLETE') break;
     if (last.status !== 'IN_PROGRESS') {
       throw new Error(`WORKER_SYNC_FAILED: status=${last.status} code=${last.errorCode}`);
@@ -817,6 +833,7 @@ async function runDriveWorkerUntilDone(env, kvMap, maxTicks = 30) {
     driveBytesUploaded,
     uploadedObjects,
     skippedObjects,
+    repairedObjects,
   };
 }
 
@@ -1028,6 +1045,8 @@ export async function runT20ReplicationDrill(opts = {}) {
     telegram = await startTelegramSink();
 
     const ociCfg = { namespace: 'nsdrill', bucketName: bucket, region, identityRole: 'backup-writer', endpointOverride: oci.url, allowLoopbackEndpoint: true };
+    let drillClockMs = Date.now();
+    const nowClockFn = () => drillClockMs;
     const workerEnv = {
       WORKER_SYNC_ENABLED: 'true',
       ALLOW_LOOPBACK_ENDPOINTS: 'true',
@@ -1046,6 +1065,8 @@ export async function runT20ReplicationDrill(opts = {}) {
       DRIVE_ROOT_FOLDER_ID: 'diwanDrillRoot01',
       MAX_SUBREQUESTS_PER_RUN: '36',
       CHUNK_SIZE_BYTES: String(256 * 1024),
+      IDLE_RECHECK_INTERVAL_MS: String(30 * 60 * 1000),
+      DRIFT_CHECK_INTERVAL_MS: String(30 * 60 * 1000),
       REQUIRE_MANIFEST_HMAC: 'true',
       REPLICATION_MANIFEST_HMAC_KEY: hmacKey,
       TELEGRAM_ALERTS_ENABLED: 'true',
@@ -1061,7 +1082,7 @@ export async function runT20ReplicationDrill(opts = {}) {
       driveTotalBytes: 15_000_000_000,
       driveUsedBytes: drive.getMetrics().usedBytes,
     });
-    const kvMap = new Map();
+    let coordinator = createInMemorySyncCoordinator({ nowFn: nowClockFn });
     const runBackupAndPublish = async (prevGenId = null, tag = 'gen') => {
       const bkp = await runCoordinatedBackup({
         databaseUrl: srcDbUrl, storageRoot: srcStorageRoot, resticRepo, resticPassword, markerPath,
@@ -1130,8 +1151,8 @@ export async function runT20ReplicationDrill(opts = {}) {
     const lan1 = await pullEncryptedBackupLan({ destinationDir: lanReplicaDir, allowTestPathOutsideSyncCheck: true, httpSourceUrl: lanHttp.url, hmacKey, requireHmac: true, statusLedgerPath });
     const oci1 = await replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: writerKey.accessKeyId, secretAccessKey: writerKey.secretAccessKey, exportDir, generationId: g1.pub.generationId, hmacKey, requireHmac: true, inventoryCachePath, budgetLedgerPath, statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: usageSnap() });
     const ociWritesBeforeWorker1 = oci.getMetrics().byMethod.PUT ?? 0;
-    kvMap.clear();
-    const drv1 = await runDriveWorkerUntilDone(workerEnv, kvMap);
+    coordinator = createInMemorySyncCoordinator({ nowFn: nowClockFn });
+    const drv1 = await runDriveWorkerUntilDone(workerEnv, coordinator, 30, nowClockFn);
     const homeRelayWritesDuringWorker1 = (oci.getMetrics().byMethod.PUT ?? 0) - ociWritesBeforeWorker1;
 
     // --- GEN 2 (Identical Repeat via REAL scheduled entrypoint runLocalBackupAndPublish!) ---
@@ -1155,8 +1176,8 @@ export async function runT20ReplicationDrill(opts = {}) {
     const g2 = { bkp: g2Run, pub: g2Run };
     const lan2 = await pullEncryptedBackupLan({ destinationDir: lanReplicaDir, allowTestPathOutsideSyncCheck: true, httpSourceUrl: lanHttp.url, hmacKey, requireHmac: true, statusLedgerPath });
     const oci2 = await replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: writerKey.accessKeyId, secretAccessKey: writerKey.secretAccessKey, exportDir, generationId: g2.pub.generationId, hmacKey, requireHmac: true, inventoryCachePath, budgetLedgerPath, statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: usageSnap() });
-    kvMap.clear();
-    const drv2 = await runDriveWorkerUntilDone(workerEnv, kvMap);
+    coordinator = createInMemorySyncCoordinator({ nowFn: nowClockFn });
+    const drv2 = await runDriveWorkerUntilDone(workerEnv, coordinator, 30, nowClockFn);
 
     // --- GEN 3 (Incremental Delta: +PDF2, +Hearing2, +2500 EGP payment) ---
     const pdf2 = buildGenuineMultipagePdf({
@@ -1218,23 +1239,31 @@ export async function runT20ReplicationDrill(opts = {}) {
     const oci3 = await replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: writerKey.accessKeyId, secretAccessKey: writerKey.secretAccessKey, exportDir, generationId: g3.pub.generationId, hmacKey, requireHmac: true, inventoryCachePath, budgetLedgerPath, statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: usageSnap() });
 
     // Fault drill: Drive 403 storageQuotaExceeded BEFORE Gen 3 uploads new packs -> ZERO deletions + alert
-    const kvObj = { async get(k) { return kvMap.get(k) ?? null; }, async put(k, v) { kvMap.set(k, v); }, async delete(k) { kvMap.delete(k); } };
     const driveFilesBeforeQuota = drive.files.size;
     drive.setQuotaBytes(drive.getMetrics().usedBytes + 10);
-    kvMap.clear();
-    const quotaFault = await runOciToDriveSync(workerEnv, { kv: kvObj, sleepFn: async () => {} });
+    coordinator = createInMemorySyncCoordinator({ nowFn: nowClockFn });
+    const quotaFault = await runOciToDriveSync(workerEnv, { coordinator, nowFn: nowClockFn, sleepFn: async () => {} });
     drive.setQuotaBytes(500_000_000);
 
+    // R2-02 overlap fencing check during Gen 3 sync
     oci.injectStatusOnce('GET', '/repo/', 429);
     drive.injectStatusOnce('POST', '/upload/drive/v3/files', 503);
-    kvMap.clear();
-    const drv3 = await runDriveWorkerUntilDone(workerEnv, kvMap);
+    coordinator = createInMemorySyncCoordinator({ nowFn: nowClockFn });
+    const [ov1, ov2] = await Promise.all([
+      runOciToDriveSync(workerEnv, { coordinator, nowFn: nowClockFn, sleepFn: async () => {} }),
+      runOciToDriveSync(workerEnv, { coordinator, nowFn: nowClockFn, sleepFn: async () => {} }),
+    ]);
+    const workerOverlap = {
+      blockedCount: [ov1, ov2].filter((r) => r.status === 'BLOCKED' && r.errorCode === 'SYNC_LEASE_ACTIVE').length,
+      statuses: [ov1.status, ov2.status],
+    };
+    const drv3 = await runDriveWorkerUntilDone(workerEnv, coordinator, 30, nowClockFn);
 
-    // R1-05 proof: idempotent replay of Gen 3 with cleared KV checkpoint -> +0 files, 0 creates, 0 bytes
+    // R1-05 proof: idempotent replay of Gen 3 with fresh coordinator -> +0 files, 0 creates, 0 bytes
     const filesBeforeReplay = drive.files.size;
     drive.resetCreateRequestCount();
-    kvMap.clear();
-    const replayRes = await runOciToDriveSync(workerEnv, { kv: kvObj, sleepFn: async () => {} });
+    coordinator = createInMemorySyncCoordinator({ nowFn: nowClockFn });
+    const replayRes = await runOciToDriveSync(workerEnv, { coordinator, nowFn: nowClockFn, sleepFn: async () => {} });
     const workerReplay = {
       status: replayRes.status,
       replayNoop: replayRes.replayNoop,
@@ -1246,11 +1275,24 @@ export async function runT20ReplicationDrill(opts = {}) {
       throw new Error(`R1_05_FAILED: ${JSON.stringify(workerReplay)}`);
     }
 
+    // R2-01 drift repair proof: delete 1 pack from Drive after COMPLETE, advance +31m, Worker detects & repairs it!
+    const filesBeforeDrift = drive.files.size;
+    const victimPack = Array.from(drive.files.values()).find((f) => String(f.appProperties?.diwanRepoPath || '').startsWith('repo/data/'));
+    if (!victimPack) throw new Error('R2_01_DRILL_NO_PACK_FOUND');
+    drive.files.delete(victimPack.id);
+    drillClockMs += 31 * 60 * 1000;
+    const driftDone = await runDriveWorkerUntilDone(workerEnv, coordinator, 30, nowClockFn);
+    const driveDriftRepair = {
+      repairedObjects: driftDone.repairedObjects,
+      restoredFileCount: drive.files.size,
+      matchesBeforeCount: drive.files.size === filesBeforeDrift,
+    };
+
     // Fault drill: Drive 401 auth revoked -> AUTH_REVOKED + ZERO deletions + alert
     const driveFilesBeforeAuthFault = drive.files.size;
     drive.revokeAuth(true);
-    kvMap.clear();
-    const authFault = await runOciToDriveSync(workerEnv, { kv: kvObj, sleepFn: async () => {} });
+    coordinator = createInMemorySyncCoordinator({ nowFn: nowClockFn });
+    const authFault = await runOciToDriveSync(workerEnv, { coordinator, nowFn: nowClockFn, sleepFn: async () => {} });
     drive.revokeAuth(false);
     const driveFilesPreservedAfterFaults =
       drive.files.size === driveFilesBeforeAuthFault &&
@@ -1283,6 +1325,7 @@ export async function runT20ReplicationDrill(opts = {}) {
     const ociG3Verify = await verifyRestoredDatabaseAndFiles({ dbUrl: ociDst3, storageRoot: ociStg3, expectedDocs: [{ sha256: pdf1Sha }, { sha256: pdf2Sha }], expectedHearings: ['2026-10-30', '2026-11-15'], expectedPaymentsTotal: 750000n, keyV1, keyV2, expectedIdentity1: identity1Plain, expectedIdentity2: identity2Plain });
 
     // --- STOP & CLOSE ENTIRE OCI DOUBLE SERVER BEFORE GOOGLE DRIVE RESTORES ---
+    const ociWriterNoObjectRead = oci.getMetrics().writerGetObjectCount === 0;
     oci.wipeAllObjects();
     const ociClosedBeforeDriveRestore = true;
     await oci.close();
@@ -1486,6 +1529,9 @@ export async function runT20ReplicationDrill(opts = {}) {
         verifiedReadData: g2Run.verifiedReadData,
       },
       workerReplay,
+      workerOverlap,
+      driveDriftRepair,
+      ociWriterNoObjectRead,
       disabledOciPreflightRequests,
       stage2AppVerify,
       securityChecks: {

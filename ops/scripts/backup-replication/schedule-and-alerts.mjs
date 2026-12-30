@@ -128,6 +128,23 @@ export function evaluateReplicationAlerts({
           timestampUtc: nowDate.toISOString(),
         });
       }
+      if (rec.lastStatus === 'INTEGRITY_BLOCKED' || rec.currentHealth === 'INTEGRITY_BLOCKED') {
+        rawAlerts.push({
+          code: 'REPLICA_INTEGRITY_BLOCKED',
+          target,
+          generationId: rec.lastGenerationId ?? null,
+          errorCode: rec.errorCode ?? 'INTEGRITY_BLOCKED',
+          timestampUtc: nowDate.toISOString(),
+        });
+      } else if (rec.currentHealth === 'DEGRADED') {
+        rawAlerts.push({
+          code: 'REPLICA_DEGRADED',
+          target,
+          generationId: rec.lastGenerationId ?? null,
+          errorCode: rec.errorCode ?? 'DEGRADED',
+          timestampUtc: nowDate.toISOString(),
+        });
+      }
       const fresh = evaluateTargetFreshness(ledger, target, { now: nowDate, maxAgeHours });
       if (fresh.stale && rec.lastDeliveredAt !== null) {
         rawAlerts.push({

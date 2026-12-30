@@ -84,6 +84,16 @@ interface T20DrillReport {
     driveBytesUploaded: number;
     filesAdded: number;
   };
+  workerOverlap: {
+    blockedCount: number;
+    statuses: string[];
+  };
+  driveDriftRepair: {
+    repairedObjects: number;
+    restoredFileCount: number;
+    matchesBeforeCount: boolean;
+  };
+  ociWriterNoObjectRead: boolean;
   disabledOciPreflightRequests: number;
   securityChecks: {
     driveSecretLeakViolations: number;
@@ -148,6 +158,10 @@ describe('T20 encrypted backup replication integration drill (real PostgreSQL + 
       expect(report.workerReplay.driveCreateRequests).toBe(0);
       expect(report.workerReplay.driveBytesUploaded).toBe(0);
       expect(report.workerReplay.filesAdded).toBe(0);
+      expect(report.workerOverlap.blockedCount).toBe(1);
+      expect(report.driveDriftRepair.repairedObjects).toBeGreaterThanOrEqual(1);
+      expect(report.driveDriftRepair.matchesBeforeCount).toBe(true);
+      expect(report.ociWriterNoObjectRead).toBe(true);
       expect(report.disabledOciPreflightRequests).toBe(0);
 
       // Older Gen 1 vs current Gen 3 verified across LAN, OCI, and Drive (post-OCI wipe!)

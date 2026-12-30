@@ -7,10 +7,16 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=/etc/lawoffice/prod.env
 EnvironmentFile=-/etc/lawoffice/local-backup.env
-ExecStart=/usr/bin/node /opt/lawoffice/ops/scripts/backup-replication/run-local-backup-and-publish.mjs --repo-dir /var/backups/lawoffice/restic-repo --export-dir /srv/lawoffice-backup-export --storage-root /var/lib/lawoffice/storage --status-ledger /var/lib/lawoffice/ops/replication-status.json --marker-path /var/lib/lawoffice/ops/backup-status.json --app-dir /opt/lawoffice
+Environment=RESTIC_CACHE_DIR=/var/cache/lawoffice-backup
+Environment=XDG_CACHE_HOME=/var/cache/lawoffice-backup
+Environment=TMPDIR=/tmp
+Environment=REPLICATION_LEASE_FILE=/var/lib/lawoffice/ops/.replication-lease.lock
+ExecStart=/usr/bin/node /opt/lawoffice/ops/scripts/backup-replication/run-local-backup-and-publish.mjs --repo-dir /var/backups/lawoffice/restic-repo --export-dir /srv/lawoffice-backup-export --storage-root /var/lib/lawoffice/storage --status-ledger /var/lib/lawoffice/ops/replication-status.json --marker-path /var/lib/lawoffice/ops/backup-status.json --app-dir /opt/lawoffice --lease-file /var/lib/lawoffice/ops/.replication-lease.lock --lock-file /var/lib/lawoffice/ops/.local-backup-publish.lock
 # Respect RESTORE_MODE: run-local-backup-and-publish.mjs exits non-zero when RESTORE_MODE=true.
 User=lawoffice-backup
 Group=lawoffice-backup
+CacheDirectory=lawoffice-backup
+CacheDirectoryMode=0750
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
