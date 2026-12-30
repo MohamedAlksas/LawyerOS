@@ -915,13 +915,14 @@ test.describe('T20 UX-A Hearing Scheduling Suite @t08 @ux-a', () => {
     await signInWithTotp(page, owner);
     await page.goto(`/matters/${matter.id}`);
 
-    // Open Hearings tab (mobile select vs desktop tablist)
-    const mobileSelect = page.getByTestId('matter-tab-select');
-    const desktopHearingsTab = page.locator('#matter-tab-hearings');
-    await expect(mobileSelect.or(desktopHearingsTab)).toBeVisible();
-    if (await mobileSelect.isVisible()) {
+    // Open Hearings tab (mobile select on <=739px vs desktop tablist on >=740px)
+    if (vp.width < 740) {
+      const mobileSelect = page.getByTestId('matter-tab-select');
+      await expect(mobileSelect).toBeVisible();
       await mobileSelect.selectOption('hearings');
     } else {
+      const desktopHearingsTab = page.locator('#matter-tab-hearings');
+      await expect(desktopHearingsTab).toBeVisible();
       await desktopHearingsTab.click();
     }
 
