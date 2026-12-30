@@ -51,6 +51,18 @@ export const REPLICATION_STATUS_VALUES = Object.freeze([
   'FAILED',
   'STALE',
   'BUDGET_BLOCKED',
+  'INTEGRITY_BLOCKED',
+  'DISABLED',
+]);
+
+export const REPLICATION_HEALTH_VALUES = Object.freeze([
+  'HEALTHY',
+  'DEGRADED',
+  'INTEGRITY_BLOCKED',
+  'BUDGET_BLOCKED',
+  'FAILED',
+  'DISABLED',
+  'NEVER_RUN',
 ]);
 
 export const BUDGET_GUARD_VALUES = Object.freeze([
@@ -487,6 +499,47 @@ export function verifyCompletionMarker({ marker, manifest, hmacKey, requireHmac 
     hmacVerified: hasHmac && hasKey,
   };
 }
+export function md5BufferHex(buf) {
+  return crypto.createHash('md5').update(buf).digest('hex');
+}
+
+export function computeObjectIntegritySignature({ hmacKey, endpoint, bucket, key, sizeBytes, sha256 }) {
+  if (typeof hmacKey !== 'string' || hmacKey.trim().length < 16) {
+    throw createCodedError(
+      'INVALID_MANIFEST_HMAC_KEY',
+      'REPLICATION_MANIFEST_HMAC_KEY must be a non-empty secret string of at least 16 characters'
+    );
+  }
+  if (typeof endpoint !== 'string' || !endpoint.trim()) {
+    throw createCodedError('INVALID_OBJECT_SIGNATURE_INPUT', 'endpoint is required');
+  }
+  if (typeof bucket !== 'string' || !bucket.trim()) {
+    throw createCodedError('INVALID_OBJECT_SIGNATURE_INPUT', 'bucket is required');
+  }
+  if (typeof key !== 'string' || !key.trim()) {
+    throw createCodedError('INVALID_OBJECT_SIGNATURE_INPUT', 'key is required');
+  }
+  if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 0) {
+    throw createCodedError('INVALID_OBJECT_SIGNATURE_INPUT', 'sizeBytes must be a non-negative safe integer');
+  }
+  if (typeof sha256 !== 'string' || !HEX_64_RE.test(sha256)) {
+    throw createCodedError('INVALID_OBJECT_SIGNATURE_INPUT', 'sha256 must be a 64-char lowercase hex string');
+  }
+  const normalizedEndpoint = endpoint.trim().replace(/\/+$/, '');
+  const message = `lawoffice-oci-object:v1:${normalizedEndpoint}|${bucket.trim()}|${key.trim()}|${sizeBytes}|${sha256}`;
+  return crypto.createHmac('sha256', hmacKey).update(message, 'utf8').digest('hex');
+}
+
+export function verifyObjectIntegritySignature({ hmacKey, endpoint, bucket, key, sizeBytes, sha256, signature }) {
+  if (typeof signature !== 'string' || !HEX_64_RE.test(signature)) {
+    return false;
+  }
+  const expected = computeObjectIntegritySignature({ hmacKey, endpoint, bucket, key, sizeBytes, sha256 });
+  const a = Buffer.from(expected, 'hex');
+  const b = Buffer.from(signature, 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 function createEmptyTargetRecord() {
   return {
     lastAttemptedAt: null,
@@ -494,8 +547,10 @@ function createEmptyTargetRecord() {
     lastIntegrityCheckedAt: null,
     lastIndependentlyRestoredAt: null,
     lastGenerationId: null,
+    lastKnownGoodGenerationId: null,
     lastBackupId: null,
     lastStatus: 'UNKNOWN',
+    currentHealth: 'NEVER_RUN',
     errorCode: null,
     verifiedReadData: false,
     uploadBytes: '0',
@@ -578,6 +633,12 @@ function validateStatusLedgerObject(ledger) {
         `target "${target}" cannot set verifiedReadData=true without lastIntegrityCheckedAt or lastIndependentlyRestoredAt`
       );
     }
+    if (rec.lastKnownGoodGenerationId !== undefined && rec.lastKnownGoodGenerationId !== null) {
+      validateGenerationId(rec.lastKnownGoodGenerationId);
+    }
+    if (rec.currentHealth !== undefined && !REPLICATION_HEALTH_VALUES.includes(rec.currentHealth)) {
+      throw createCodedError('INVALID_STATUS_LEDGER', `invalid currentHealth for "${target}"`);
+    }
     validateByteString(rec.uploadBytes, `${target}.uploadBytes`);
     validateByteString(rec.downloadBytes, `${target}.downloadBytes`);
     if (!Number.isSafeInteger(rec.apiRequestsUsed) || rec.apiRequestsUsed < 0) {
@@ -657,7 +718,12 @@ export function updateTargetStatus(ledger, target, patch = {}, { now = new Date(
   for (const name of REPLICATION_TARGETS) {
     nextTargets[name] = { ...ledger.targets[name] };
   }
-  const next = { ...nextTargets[target] };
+  const prev = nextTargets[target];
+  const next = {
+    lastKnownGoodGenerationId: null,
+    currentHealth: 'NEVER_RUN',
+    ...prev,
+  };
 
   const timestampFields = [
     'lastAttemptedAt',
@@ -677,6 +743,11 @@ export function updateTargetStatus(ledger, target, patch = {}, { now = new Date(
       ? null
       : validateGenerationId(patch.lastGenerationId);
   }
+  if (Object.hasOwn(patch, 'lastKnownGoodGenerationId')) {
+    next.lastKnownGoodGenerationId = patch.lastKnownGoodGenerationId === null
+      ? null
+      : validateGenerationId(patch.lastKnownGoodGenerationId);
+  }
   if (Object.hasOwn(patch, 'lastBackupId')) {
     next.lastBackupId = patch.lastBackupId === null ? null : sanitizeBackupId(patch.lastBackupId);
   }
@@ -685,6 +756,12 @@ export function updateTargetStatus(ledger, target, patch = {}, { now = new Date(
       throw createCodedError('INVALID_STATUS_LEDGER', `invalid lastStatus "${String(patch.lastStatus)}"`);
     }
     next.lastStatus = patch.lastStatus;
+  }
+  if (Object.hasOwn(patch, 'currentHealth')) {
+    if (!REPLICATION_HEALTH_VALUES.includes(patch.currentHealth)) {
+      throw createCodedError('INVALID_STATUS_LEDGER', `invalid currentHealth "${String(patch.currentHealth)}"`);
+    }
+    next.currentHealth = patch.currentHealth;
   }
   if (Object.hasOwn(patch, 'errorCode')) {
     next.errorCode = patch.errorCode === null ? null : sanitizeErrorCode(patch.errorCode);
@@ -718,6 +795,62 @@ export function updateTargetStatus(ledger, target, patch = {}, { now = new Date(
   }
   if (Object.hasOwn(patch, 'stale')) {
     next.stale = Boolean(patch.stale);
+  }
+
+  // R1-05 invariants:
+  const isFailureOrBlockStatus = ['FAILED', 'BUDGET_BLOCKED', 'INTEGRITY_BLOCKED', 'DISABLED'].includes(next.lastStatus);
+  const isIntegrityBlocked = next.lastStatus === 'INTEGRITY_BLOCKED' || next.currentHealth === 'INTEGRITY_BLOCKED';
+  const prevKnownGood = prev.lastKnownGoodGenerationId ?? null;
+  const isNewGeneration =
+    Object.hasOwn(patch, 'lastGenerationId') &&
+    patch.lastGenerationId !== null &&
+    patch.lastGenerationId !== prev.lastGenerationId;
+  const explicitlyReverifiedInPatch =
+    patch.verifiedReadData === true &&
+    Boolean(patch.lastIntegrityCheckedAt || patch.lastIndependentlyRestoredAt);
+
+  // Preserve lastDeliveredAt and lastKnownGoodGenerationId across failures/blocks.
+  if (isFailureOrBlockStatus || isIntegrityBlocked) {
+    if (prev.lastDeliveredAt !== null) {
+      next.lastDeliveredAt = prev.lastDeliveredAt;
+    }
+    if (!Object.hasOwn(patch, 'lastKnownGoodGenerationId') || next.lastKnownGoodGenerationId === null) {
+      next.lastKnownGoodGenerationId = prevKnownGood;
+    }
+  }
+
+  // Prevent stale verification metadata from bleeding onto a new or damaged generation.
+  if (isNewGeneration && !explicitlyReverifiedInPatch) {
+    next.verifiedReadData = false;
+    next.lastIntegrityCheckedAt = null;
+  }
+
+  // INTEGRITY_BLOCKED always forces verifiedReadData=false & lastIntegrityCheckedAt=null.
+  if (isIntegrityBlocked) {
+    next.verifiedReadData = false;
+    next.lastIntegrityCheckedAt = null;
+    next.currentHealth = 'INTEGRITY_BLOCKED';
+    if (prevKnownGood !== null) {
+      next.lastKnownGoodGenerationId = prevKnownGood;
+    }
+  } else if (
+    next.lastStatus === 'HEALTHY' &&
+    Object.hasOwn(patch, 'lastDeliveredAt') &&
+    patch.lastDeliveredAt !== null
+  ) {
+    next.lastKnownGoodGenerationId =
+      patch.lastKnownGoodGenerationId ?? patch.lastGenerationId ?? prevKnownGood;
+    if (!Object.hasOwn(patch, 'currentHealth')) {
+      next.currentHealth = 'HEALTHY';
+    }
+  } else if (!Object.hasOwn(patch, 'currentHealth')) {
+    if (Object.hasOwn(patch, 'lastStatus')) {
+      if (patch.lastStatus === 'FAILED') next.currentHealth = 'FAILED';
+      else if (patch.lastStatus === 'BUDGET_BLOCKED') next.currentHealth = 'BUDGET_BLOCKED';
+      else if (patch.lastStatus === 'DISABLED') next.currentHealth = 'DISABLED';
+      else if (patch.lastStatus === 'STALE') next.currentHealth = 'DEGRADED';
+      else if (patch.lastStatus === 'HEALTHY') next.currentHealth = 'HEALTHY';
+    }
   }
 
   if (!Object.hasOwn(patch, 'ageHours') && !Object.hasOwn(patch, 'stale')) {

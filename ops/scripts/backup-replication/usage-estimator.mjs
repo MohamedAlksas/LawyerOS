@@ -134,13 +134,17 @@ export function estimateBackupReplicationUsage(overrides = {}) {
   const ociStorageUsedAt30d = projectedRepoBytesAt30d + input.otherOciStorageBytes;
   const ociStorage = utilizationInfo(ociStorageUsedAt30d, input.ociStorageAllowanceBytes, input.guardThresholdRatio);
 
-  // Cached-inventory API calls:
-  // - Publisher uploads only new packs + index + snapshot + key/config check + manifest + COMPLETE (~6 meta ops/day)
-  // - Worker lists COMPLETE.json once/day + reads manifest + fetches ONLY new packs/meta (cached inventory skips existing packs)
-  const publisherDailyApiCalls = dailyNewPackCount + 6;
-  const workerDailyApiCallsCached = dailyNewPackCount + 5;
+  // Cached-inventory API calls (R1-01):
+  // - Publisher runs live ListObjectsV2 pagination (1000 keys/page) + HeadObject only for newly added/unverified objects
+  //   + PUT for new packs/index/snapshot/manifest/COMPLETE (~6 meta ops/day).
+  // - Worker runs paginated ListObjectsV2 discovery for COMPLETE.json + GET manifest + fetches ONLY new packs/meta
+  //   (cached inventory skips already-copied packs; idle continuation ticks perform 0 OCI/Drive calls and 0 KV writes).
+  const ociListPageSize = 1000;
+  const listPagesPerDay = Math.max(1, Math.ceil((projectedPackCountAt30d + 60) / ociListPageSize));
+  const publisherDailyApiCalls = listPagesPerDay + (dailyNewPackCount * 2) + 6; // List + PUT + HeadObject for new/unverified
+  const workerDailyApiCallsCached = listPagesPerDay + dailyNewPackCount + 5;
   const cachedMonthlyApiRaw =
-    (initialPackCount + 6) + // initial seed PUTs
+    (initialPackCount * 2 + 6 + 1) + // initial seed List + PUT + HeadObject
     (input.days * (publisherDailyApiCalls + workerDailyApiCallsCached));
   const monthlyDrillApiCalls = Math.round(input.monthlyFullRestoreDrills * (projectedPackCountAt30d + 10));
   const cachedMonthlyApiWithRetry = Math.round((cachedMonthlyApiRaw + monthlyDrillApiCalls) * (1 + input.retryOverheadFactor));
@@ -175,7 +179,7 @@ export function estimateBackupReplicationUsage(overrides = {}) {
   const driveIsTighterBottleneck =
     input.driveTotalBytes < input.ociStorageAllowanceBytes || driveAvailableBytes < ociAvailableBytes;
 
-  // Cloudflare Workers Free feasibility model (cursor-paginated, chunked transfer)
+  // Cloudflare Workers Free feasibility & R1-03 continuation cron model
   const seedChunks = Math.ceil(seedUploadBytesWithRetry / input.workerChunkBytes);
   const dailyChunks = Math.ceil(dailyUploadBytesWithRetry / input.workerChunkBytes);
   const maxSubrequestsPerChunkJob = 6; // e.g., 1 OCI Range GET + 1 Drive PUT chunk + 1-2 KV reads/writes + buffer
@@ -187,7 +191,21 @@ export function estimateBackupReplicationUsage(overrides = {}) {
   const steadyDailyInvocations = Math.ceil(dailyChunks / chunksPerInvocation) + 2;
   const estimatedKvWritesSeed = seedChunks + 4;
   const estimatedKvWritesSteadyDaily = dailyChunks + 4;
-  const cronTriggersUsed = 2; // 1 OCI->Drive copier + 1 optional health/alert check
+  const primaryCronTicksPerDay = 48; // */5 0-3 * * * (00:00–03:59 UTC covers 03:00–05:59 Africa/Cairo year-round)
+  const catchupCronTicksPerDay = 20; // 15 4-23 * * *
+  const totalScheduledCronTicksPerDay = primaryCronTicksPerDay + catchupCronTicksPerDay; // 68 ticks/day
+  const seedElapsedMinutesAt5MinTicks = seedInvocations * 5;
+  const dailyElapsedMinutesAt5MinTicks = steadyDailyInvocations * 5;
+  const seedDaysNeeded = Math.max(
+    Math.ceil(seedInvocations / totalScheduledCronTicksPerDay),
+    Math.ceil(estimatedKvWritesSeed / input.workerKvDailyWriteLimit)
+  );
+  const dailyExceedsPrimaryWindow = steadyDailyInvocations > primaryCronTicksPerDay;
+  const seedExceedsPrimaryWindow = seedInvocations > primaryCronTicksPerDay;
+  const catchupPlan = seedExceedsPrimaryWindow || dailyExceedsPrimaryWindow || estimatedKvWritesSeed > input.workerKvDailyWriteLimit
+    ? `Spread work across bounded multi-day catch-up (${seedDaysNeeded} day(s) for initial seed under ${primaryCronTicksPerDay} primary ticks/day, ${catchupCronTicksPerDay} hourly catch-up ticks/day, and ${input.workerKvDailyWriteLimit} KV writes/day); idle ticks execute 0 OCI/Drive calls and 0 KV writes.`
+    : 'Fits within the 48-tick primary daily window (*/5 0-3 * * *) with idle catch-up ticks performing 0 OCI/Drive calls and 0 KV writes.';
+  const cronTriggersUsed = 2; // 1 primary + 1 catch-up cron schedule (of 5/account Free limit)
 
   // Home WAN bandwidth & savings vs daily full check/restore
   const seedUploadSec = bytesToDurationSeconds(seedUploadBytesWithRetry, input.homeUploadMbps);
@@ -217,7 +235,17 @@ export function estimateBackupReplicationUsage(overrides = {}) {
   }
   if (estimatedKvWritesSeed > input.workerKvDailyWriteLimit) {
     warnings.push(
-      `Initial seed KV writes (${estimatedKvWritesSeed}) exceed Cloudflare Workers KV Free daily write limit (${input.workerKvDailyWriteLimit}/day); batch/throttle seed cursor persistence or spread initial seed across multiple days.`
+      `Initial seed KV writes (${estimatedKvWritesSeed}) exceed Cloudflare Workers KV Free daily write limit (${input.workerKvDailyWriteLimit}/day); ${catchupPlan}`
+    );
+  }
+  if (seedExceedsPrimaryWindow) {
+    warnings.push(
+      `Initial seed requires ~${seedInvocations} continuation ticks (~${seedElapsedMinutesAt5MinTicks} min), exceeding the 48-tick primary window (*/5 0-3 * * *); bounded catch-up across hourly ticks/multi-day schedule required (${seedDaysNeeded} day(s)).`
+    );
+  }
+  if (dailyExceedsPrimaryWindow) {
+    warnings.push(
+      `Daily delta requires ~${steadyDailyInvocations} continuation ticks (~${dailyElapsedMinutesAt5MinTicks} min), exceeding the 48-tick primary window (*/5 0-3 * * *); hourly catch-up ticks (15 4-23 * * *) will drain remaining chunks.`
     );
   }
   warnings.push(
@@ -279,12 +307,26 @@ export function estimateBackupReplicationUsage(overrides = {}) {
       maxMemoryBytes: input.workerMaxMemoryBytes,
       seedChunks,
       seedInvocations,
+      seedElapsedMinutesAt5MinTicks,
+      seedExceedsPrimaryWindow,
+      seedDaysNeeded,
       dailyChunks,
       steadyDailyInvocations,
+      dailyElapsedMinutesAt5MinTicks,
+      dailyExceedsPrimaryWindow,
       dailyRequestLimit: input.workerDailyRequestLimit,
       kvWritesSeed: estimatedKvWritesSeed,
       kvWritesSteadyDaily: estimatedKvWritesSteadyDaily,
       kvDailyWriteLimit: input.workerKvDailyWriteLimit,
+      cronSchedule: {
+        primary: '*/5 0-3 * * *',
+        primaryTicksPerDay: primaryCronTicksPerDay,
+        catchup: '15 4-23 * * *',
+        catchupTicksPerDay: catchupCronTicksPerDay,
+        totalScheduledTicksPerDay: totalScheduledCronTicksPerDay,
+        idleTickBehavior: '0 OCI/Drive API calls and 0 KV writes when no pending generation work',
+        catchupPlan,
+      },
       cronTriggersUsed,
       cronTriggersLimit: input.workerMaxCronTriggersPerAccount,
       cpuFeasibilityNote: '10 ms CPU/invocation requires streaming pass-through without heavy in-Worker re-encryption or full-repo hashing.',
@@ -351,11 +393,11 @@ function formatSummaryText(r) {
     `  Daily incremental: ${r.volumeModel.dailyIncrementalRepoMb} MB/day (${r.volumeModel.dailyNewPackCount} new pack/day)`,
     `  30-day repo size: ${r.volumeModel.projectedRepoGbAt30d} GB (${r.volumeModel.projectedPackCountAt30d} packs)`,
     `  OCI storage (20 GB): ${r.ociObjectStorage.storage.usedGb} GB (${r.ociObjectStorage.storage.utilizationPct}%, ${r.ociObjectStorage.storage.status})`,
-    `  OCI API cached (50k/mo): ${r.ociObjectStorage.apiRequestsCachedInventory.used} (${r.ociObjectStorage.apiRequestsCachedInventory.utilizationPct}%, ${r.ociObjectStorage.apiRequestsCachedInventory.status})`,
+    `  OCI API cached + List/Head (50k/mo): ${r.ociObjectStorage.apiRequestsCachedInventory.used} (${r.ociObjectStorage.apiRequestsCachedInventory.utilizationPct}%, ${r.ociObjectStorage.apiRequestsCachedInventory.status})`,
     `  OCI API naive HEAD-all: ${r.ociObjectStorage.apiRequestsNaiveHeadAll.used} (${r.ociObjectStorage.apiRequestsNaiveHeadAll.utilizationPct}%, ${r.ociObjectStorage.apiRequestsNaiveHeadAll.status})`,
     `  OCI egress (10 TB/mo): ${r.ociObjectStorage.egress.usedGb} GB (${r.ociObjectStorage.egress.utilizationPct}%, ${r.ociObjectStorage.egress.status})`,
     `  Google Drive (15 GB): ${r.googleDrive.quota.usedGb} GB (${r.googleDrive.quota.utilizationPct}%, ${r.googleDrive.quota.status}) tighterBottleneck=${r.googleDrive.driveIsTighterBottleneck}`,
-    `  Workers Free: seed=${r.cloudflareWorkersFree.seedInvocations} inv, steady=${r.cloudflareWorkersFree.steadyDailyInvocations} inv/day, kv=${r.cloudflareWorkersFree.kvWritesSteadyDaily}/day, cron=${r.cloudflareWorkersFree.cronTriggersUsed}/${r.cloudflareWorkersFree.cronTriggersLimit}`,
+    `  Workers Free: seed=${r.cloudflareWorkersFree.seedInvocations} inv (~${r.cloudflareWorkersFree.seedElapsedMinutesAt5MinTicks}m, ${r.cloudflareWorkersFree.seedDaysNeeded}d), steady=${r.cloudflareWorkersFree.steadyDailyInvocations} inv/day (~${r.cloudflareWorkersFree.dailyElapsedMinutesAt5MinTicks}m), ticks=${r.cloudflareWorkersFree.cronSchedule.primaryTicksPerDay}+${r.cloudflareWorkersFree.cronSchedule.catchupTicksPerDay}/day, kv=${r.cloudflareWorkersFree.kvWritesSteadyDaily}/day, cron=${r.cloudflareWorkersFree.cronTriggersUsed}/${r.cloudflareWorkersFree.cronTriggersLimit}`,
     `  Home WAN: seed upload=${r.homeBandwidth.seedUploadDuration}, daily incr=${r.homeBandwidth.dailyIncrementalUploadDuration}, drill download=${r.periodicFullRestoreDrill.estimatedDownloadDuration}`,
     `  Within all hard limits: ${r.withinAllLimits}`,
     ...r.warnings.map((w) => `  WARNING: ${w}`),
