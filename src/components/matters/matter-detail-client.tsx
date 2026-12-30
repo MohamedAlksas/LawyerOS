@@ -280,11 +280,12 @@ export function MatterDetailClient({
     recordedVisitIdRef.current = matter.id;
     recordRecentMatter({
       id: matter.id,
+      kind: matter.kind,
       title: matter.title,
       fileCode: matter.fileCode,
       clientName: primaryClientNameForCtx || 'غير محدد',
     });
-  }, [matter.id, matter.title, matter.fileCode, primaryClientNameForCtx, recordRecentMatter]);
+  }, [matter.id, matter.kind, matter.title, matter.fileCode, primaryClientNameForCtx, recordRecentMatter]);
   const financeInitialOverview = useMemo<FinanceOverviewDTO | null>(() => {
     if (!initialFinanceSummary) return null;
     return {

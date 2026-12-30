@@ -997,9 +997,7 @@ export function DocumentUploadForm({
               {savedCount > 0 && pendingQueue.length > 0 && <p>الملفات المحفوظة لا تحتاج إلى رفع مرة أخرى.</p>}
             </div>
             <div className="space-y-3">
-              {queue.map((item, idx) => ({ item, idx }))
-                .sort((a, b) => Number(isPending(b.item)) - Number(isPending(a.item)))
-                .map(({ item, idx }) => {
+              {queue.map((item, idx) => {
                 const statusMeta = QUEUE_STATUS_META[item.status];
                 const clientRejection = validateClientFile(item.file);
                 const replaceFirst = item.status === 'REJECTED' && (clientRejection || item.needsReplacement);

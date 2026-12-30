@@ -5,6 +5,7 @@ import {
   HearingStatus,
   DeadlineStatus,
   type ProceedingInstance,
+  type MatterKind,
 } from '@prisma/client';
 import {
   CrossMatterLinkForbiddenError,
@@ -228,7 +229,7 @@ export interface HomeActiveMatterDTO {
   id: string;
   fileCode: string;
   title: string;
-  kind: string;
+  kind: MatterKind;
   status: string;
   primaryClientName: string | null;
   paperLocationName: string | null;

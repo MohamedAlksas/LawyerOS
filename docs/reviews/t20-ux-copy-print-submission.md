@@ -3,6 +3,16 @@
 > **Scope:** Lawyer-facing Arabic copy, hearing outcome summary, court roll heading, and Home print-day removal (`B1`–`B4`).
 > **Status:** Complete implementation & evidence report for owner review on Draft PR #53. Does **not** mark the T20 lawyer pilot complete or authorize merge, deployment, or real client data use.
 
+## Owner follow-up after f7a5114
+
+The owner authorized Codex to implement and self-review these three frontend corrections on PR #53 without subagents. The independent reviews and local runs below apply to the original submission. Project skills read under `.agents/skills/` include `lawoffice-arabic-ui/SKILL.md` and `lawoffice-testing/SKILL.md`.
+
+- Document filters must reflow with available width and text size. Check the active filters, keyboard access and overflow at 200% text size.
+- Upload rows must retain selection order through partial failure. Check both saved links against file identities and keep rejection and replacement controls available.
+- Use the same Arabic matter kinds as the matter list in recent and pinned Home rows. Keep recent visits in session memory. Check all four kinds with synthetic records.
+
+Scope covers the affected components under `src/components/{documents,home,matters}`, in-memory preferences, the existing Home DTO's kind type in `src/modules/productivity/productivity-types.ts` and browser assertions in `t09-t20-ux-copy-print.spec.ts` and `t11-documents.spec.ts`. No database or wire format changes. See the current PR head for follow-up results.
+
 ## Metadata
 - **Canonical origin:** `https://github.com/MohamedAlksas/LawyerOS.git`
 - **Base branch & SHA:** `main` at `1c800777756ea661f8519f27475da68b385ca47b` (`feat(documents): Ricoh scanner capture and private multi-page matter attachments (#49)`)

@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { PROCEEDING_INSTANCE_LABELS } from '@/components/matters/matter-ui-types';
+import { MATTER_KIND_LABELS, PROCEEDING_INSTANCE_LABELS } from '@/components/matters/matter-ui-types';
 import { completeTaskAction } from '@/modules/productivity/productivity-actions';
 import { getPinnedMattersAction } from '@/modules/matters/matter-actions';
 import type { MatterListItemDTO } from '@/modules/matters/matter-types';
@@ -18,7 +18,7 @@ import { formatEgpPiastres } from '@/lib/egp-money';
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
 import { resolvePinnedMattersInBatches } from '@/lib/pinned-matters-batch';
 import { CourtElevationArt } from '@/components/diwan-artwork';
-import { useDiwanPreferences } from '@/components/diwan-preferences';
+import { useDiwanPreferences, type RecentMatterItem } from '@/components/diwan-preferences';
 import { useNewItemIds, useSlidingIndicator } from '@/components/diwan-motion';
 import { ErrorContainer, LoadingIndicator } from '@/components/presentation-state';
 import {
@@ -94,27 +94,22 @@ function renderMoneyBidi(formatted: string): React.ReactNode {
   );
 }
 
-function matterKindLabel(kind: string): string {
-  switch (kind) {
-    case 'CRIMINAL':
-      return 'جنائي';
-    case 'CIVIL':
-      return 'مدني';
-    case 'FAMILY':
-      return 'أحوال شخصية';
-    case 'LABOR':
-      return 'عمالي';
-    case 'COMMERCIAL':
-      return 'تجاري';
-    case 'ADMINISTRATIVE':
-      return 'قضاء إداري';
-    case 'EXECUTION':
-      return 'تنفيذ';
-    case 'ADVISORY':
-      return 'استشارات';
-    default:
-      return 'ملف قضية';
-  }
+function HomeMatterLink({ matter }: { matter: RecentMatterItem }) {
+  return (
+    <Link href={`/matters/${matter.id}`} className="flex-1 min-w-0 min-h-[44px] flex flex-wrap items-center gap-x-2 gap-y-1">
+      <div className="flex-auto min-w-0 max-w-full">
+        <div className="font-semibold text-[0.94rem] text-[#162E2A] hover:text-[#15594B] truncate">
+          {matter.title}
+        </div>
+        <div className="text-[0.82rem] text-[#586E68] truncate">
+          {matter.clientName} • <bdi dir="ltr">{matter.fileCode}</bdi>
+        </div>
+      </div>
+      <span className="text-[0.79rem] px-2 py-0.5 rounded-[7px] bg-[#EFF2EF] text-[#586E68] [overflow-wrap:anywhere]">
+        {MATTER_KIND_LABELS[matter.kind]}
+      </span>
+    </Link>
+  );
 }
 
 export function DiwanHomeView({
@@ -574,14 +569,14 @@ export function DiwanHomeView({
 
   const pinnedMatters = useMemo(() => {
     if (!overview) return [];
-    const byId = new Map<string, { id: string; title: string; fileCode: string; clientName: string; kindLabel: string }>();
+    const byId = new Map<string, RecentMatterItem>();
     for (const m of overview.recentActiveMatters) {
       byId.set(m.id, {
         id: m.id,
         title: m.title,
         fileCode: m.fileCode,
         clientName: m.primaryClientName || 'غير محدد',
-        kindLabel: matterKindLabel(m.kind),
+        kind: m.kind,
       });
     }
     for (const [id, m] of resolvedPinnedMap.entries()) {
@@ -591,19 +586,13 @@ export function DiwanHomeView({
           title: m.title,
           fileCode: m.fileCode,
           clientName: m.primaryClientName || 'غير محدد',
-          kindLabel: matterKindLabel(m.kind),
+          kind: m.kind,
         });
       }
     }
     for (const r of recentMatters) {
       if (!byId.has(r.id) && !settledPinnedIdsState.has(r.id)) {
-        byId.set(r.id, {
-          id: r.id,
-          title: r.title,
-          fileCode: r.fileCode,
-          clientName: r.clientName || 'غير محدد',
-          kindLabel: 'ملف قضية',
-        });
+        byId.set(r.id, r);
       }
     }
     return Array.from(pinnedMatterIds)
@@ -614,20 +603,14 @@ export function DiwanHomeView({
   const displayRecentMatters = useMemo(() => {
     if (!overview) return [];
     if (recentMatters.length > 0) {
-      return recentMatters.map((r) => ({
-        id: r.id,
-        title: r.title,
-        fileCode: r.fileCode,
-        clientName: r.clientName || 'غير محدد',
-        subtitle: 'تمت زيارته في هذه الجلسة',
-      }));
+      return recentMatters;
     }
     return overview.recentActiveMatters.slice(0, 5).map((m: HomeActiveMatterDTO) => ({
       id: m.id,
       title: m.title,
       fileCode: m.fileCode,
       clientName: m.primaryClientName || 'بدون موكل رئيسي',
-      subtitle: matterKindLabel(m.kind),
+      kind: m.kind,
     }));
   }, [overview, recentMatters]);
 
@@ -1415,14 +1398,7 @@ export function DiwanHomeView({
                           >
                             <IconStar className="w-5 h-5" filled />
                           </button>
-                          <Link href={`/matters/${m.id}`} className="flex-1 min-w-0 min-h-[44px] flex flex-col justify-center">
-                            <div className="font-semibold text-[0.94rem] text-[#162E2A] hover:text-[#15594B] truncate">
-                              {m.title}
-                            </div>
-                            <div className="text-[0.82rem] text-[#586E68] truncate">
-                              {m.clientName} • <bdi dir="ltr">{m.fileCode}</bdi>
-                            </div>
-                          </Link>
+                          <HomeMatterLink matter={m} />
                           <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
                         </div>
                       ))}
@@ -1455,17 +1431,7 @@ export function DiwanHomeView({
                             filled={pinned}
                           />
                         </button>
-                        <Link href={`/matters/${m.id}`} className="flex-1 min-w-0 min-h-[44px] flex flex-col justify-center">
-                          <div className="font-semibold text-[0.94rem] text-[#162E2A] hover:text-[#15594B] truncate">
-                            {m.title}
-                          </div>
-                          <div className="text-[0.82rem] text-[#586E68] truncate">
-                            {m.clientName} • <bdi dir="ltr">{m.fileCode}</bdi>
-                          </div>
-                        </Link>
-                        <span className="hidden sm:inline-block text-[0.79rem] px-2 py-0.5 rounded-[7px] bg-[#EFF2EF] text-[#586E68] shrink-0">
-                          {m.subtitle}
-                        </span>
+                        <HomeMatterLink matter={m} />
                         <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
                       </div>
                     );

@@ -938,6 +938,10 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
       await expect(page.getByTestId('upload-queue-item-0')).toBeVisible();
       await expect(page.getByTestId('upload-queue-item-1')).toBeVisible();
       await expect(page.getByTestId('upload-queue-item-2')).toBeVisible();
+      const selectionOrder = [`evidence_1_${tag}.png`, `evidence_2_${tag}.png`, `disguised_${tag}.jpg`];
+      const displayedNames = () => page.getByTestId('upload-queue-list').locator('[data-filename]')
+        .evaluateAll((rows) => rows.map((row) => row.getAttribute('data-filename')));
+      expect(await displayedNames()).toEqual(selectionOrder);
 
       // Verify legibility previews render for valid images before sending
       await expect
@@ -968,7 +972,7 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
       await expect(page.getByTestId('queue-item-error-2')).toContainText('محتوى الملف الفعلي');
       await expect(page.getByTestId('upload-batch-status')).toContainText('2 من 3');
       await expect(page.getByTestId('upload-batch-status')).toContainText('الملفات المرفوضة · 1');
-      await expect(page.getByTestId('upload-queue-list').locator('[data-filename]').first()).toHaveAttribute('data-filename', `disguised_${tag}.jpg`);
+      expect(await displayedNames()).toEqual(selectionOrder);
       await expect(page.getByTestId('queue-retry-2')).toHaveCount(0);
       await expect(page.getByTestId('upload-queue-item-2').getByRole('button', { name: /استبدال الملف/ })).toBeVisible();
 
@@ -981,9 +985,13 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
       // Verify exactly 2 separate Document rows in DB for this matter (not merged)
       const persistedDocs = await prisma.document.findMany({
         where: { matterId: matter.id },
-        select: { id: true, title: true },
+        select: { id: true, title: true, currentVersion: { select: { originalFilename: true } } },
       });
       expect(persistedDocs).toHaveLength(2);
+      for (const [index, href] of [readyLink0, readyLink1].entries()) {
+        const saved = persistedDocs.find((doc) => href === `/documents/${doc.id}`);
+        expect(saved?.currentVersion?.originalFilename).toBe(selectionOrder[index]);
+      }
 
       // Verify layout at normal scale and capture documents list + queue screenshot
       await expectNoPageOverflow(page);

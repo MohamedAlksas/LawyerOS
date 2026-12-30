@@ -461,8 +461,9 @@ export function DocumentsView({
     setIsUploadOpen((prev) => !prev);
   };
 
-  const selectedActiveMatter =
-    selectableMatters.find((m) => m.id === selectedMatterId && m.status !== 'ARCHIVED') ?? null;
+  const selectedMatter = selectableMatters.find((m) => m.id === selectedMatterId);
+  const selectedActiveMatter = selectedMatter && selectedMatter.status !== 'ARCHIVED' ? selectedMatter : null;
+  const selectedParty = selectableParties.find((p) => p.id === selectedPartyId);
 
   const handleToggleScanner = () => {
     if (isScannerOpen && !canLeavePage()) return;
@@ -587,8 +588,8 @@ export function DocumentsView({
         data-testid="documents-filter-form"
         className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-3 min-w-0 max-w-full print:hidden"
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 min-w-0">
-          <div className="min-w-0 sm:col-span-2 xl:col-span-1">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))] gap-3 min-w-0">
+          <div className="min-w-0">
             <label
               htmlFor="documents-search-input"
               className="block text-xs font-semibold text-[#586B65] mb-1"
@@ -601,7 +602,7 @@ export function DocumentsView({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="ابحث بعنوان المستند أو اسم الملف..."
+              placeholder="عنوان المستند أو اسم الملف"
               className="w-full max-w-full min-w-0 min-h-[44px] px-3 py-2 text-base bg-white text-[#182E2A] border border-[#6E828C] rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
             />
           </div>
@@ -709,7 +710,7 @@ export function DocumentsView({
             </select>
           </div>
 
-          <div className="flex items-end gap-2">
+          <div className="flex flex-wrap min-w-0 items-end gap-2">
             <button
               type="submit"
               data-testid="documents-filter-submit"
@@ -731,7 +732,17 @@ export function DocumentsView({
           </div>
         </div>
 
-        <div className="flex items-center justify-between text-xs text-[#586B65] pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#586B65] pt-1">
+          {selectedMatter && (
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+              القضية: <bdi dir="ltr">{selectedMatter.fileCode}</bdi> — <bdi>{selectedMatter.title}</bdi>
+            </span>
+          )}
+          {selectedParty && (
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+              الطرف: <bdi>{selectedParty.name}</bdi>
+            </span>
+          )}
           <span
             data-testid="documents-total-count"
             role="status"

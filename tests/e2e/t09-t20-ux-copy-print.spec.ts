@@ -594,6 +594,20 @@ test.describe('T20 UX-B E2E: Court roll heading, Home print removal, Hearing sum
           document.documentElement.style.fontSize = '200%';
         });
         await expectNoPageOverflow(page);
+        const filters = page.getByTestId('documents-filter-form');
+        const controls = filters.locator('input[type="search"], select');
+        await expect(controls).toHaveCount(4);
+        const widthsFit = await controls.evaluateAll((fields) => fields.every((field) => {
+          const grid = field.parentElement!.parentElement!;
+          const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+          return field.getBoundingClientRect().width >= Math.min(grid.clientWidth, 18 * rem) - 1;
+        }));
+        expect(widthsFit).toBe(true);
+        await expect(filters.getByText(`دعوى تجربة UXB ${runId}`, { exact: true })).toBeVisible();
+        const search = page.getByTestId('documents-search-input');
+        await search.focus();
+        await page.keyboard.press('Tab');
+        await expect(page.getByTestId('documents-type-filter')).toBeFocused();
         await page.screenshot({ path: artifactPath(testInfo, 'b4-documents-list-200pct.png'), fullPage: true });
       } finally {
         await page.evaluate(() => {
@@ -626,5 +640,55 @@ test.describe('T20 UX-B E2E: Court roll heading, Home print removal, Hearing sum
     await page.goto('/settings/operations');
     await expectShellReady(page);
     await expect(page.getByTestId('ops-scan-badge')).toContainText(UNSCANNED_POLICY_NOTICE_AR);
+  });
+
+  test('B2: Home labels recent, pinned and visited matters by kind @responsive @a11y', async ({ page }) => {
+    const prisma = getPrismaClient();
+    const kinds = [
+      ['LITIGATION', 'قضايا ومنازعات'],
+      ['CONSULTATION', 'استشارات قانونية'],
+      ['CONTRACT', 'عقود وصياغة'],
+      ['OTHER', 'أعمال أخرى'],
+    ] as const;
+    const rows: { id: string; title: string; label: string }[] = [];
+    for (const [kind, label] of kinds) {
+      const title = `ملف اختبار ${runId} ${kind}`;
+      const { id } = await prisma.matter.create({
+        data: {
+          fileCode: `B-${runId}-${rows.length}`,
+          title, titleNormalized: title.toLowerCase(), kind, status: 'ACTIVE',
+          verificationStatus: 'VERIFIED', createdById: owner.id, updatedById: owner.id,
+        },
+      });
+      createdMatterIds.push(id);
+      rows.push({ id, title, label });
+    }
+    await signInWithTotp(page, owner);
+    await page.goto('/');
+    await expectShellReady(page);
+    const panel = page.locator('#home-matters-tabpanel');
+    const recentTab = page.getByTestId('home-matters-tab-recent');
+    await recentTab.click();
+    for (const row of rows) {
+      const link = panel.locator(`a[href="/matters/${row.id}"]`);
+      await expect(link.getByText(row.label, { exact: true })).toBeVisible();
+    }
+    const consultation = rows[1];
+    await panel.getByRole('button', { name: `تثبيت ${consultation.title}`, exact: true }).click();
+    await page.getByTestId('home-matters-tab-pinned').click();
+    const pinned = page.getByTestId(`home-pinned-matter-${consultation.id}`);
+    await expect(pinned.getByText(consultation.label, { exact: true })).toBeVisible();
+    await expectNoPageOverflow(page);
+    await pinned.getByRole('button').click();
+    await expect(pinned).toHaveCount(0);
+    await recentTab.click();
+    const contract = rows[2];
+    const contractLink = panel.locator(`a[href="/matters/${contract.id}"]`);
+    await contractLink.click();
+    await expect(page.locator('main')).toContainText(contract.title);
+    await page.goBack();
+    await recentTab.click();
+    await expect(panel.locator('a[href^="/matters/"]')).toHaveCount(1);
+    await expect(contractLink.getByText(contract.label, { exact: true })).toBeVisible();
   });
 });
