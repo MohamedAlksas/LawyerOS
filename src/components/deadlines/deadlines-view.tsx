@@ -1,6 +1,7 @@
 'use client';
 
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 import React, { Suspense, useState, useRef, useCallback, useEffect, useLayoutEffect } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -561,6 +562,8 @@ export function DeadlinesView({
     );
   const conflictPrimaryActionRef = useRef<HTMLButtonElement>(null);
   const [draftFieldErrors, setDraftFieldErrors] = useState<Record<string, string>>({});
+  const [draftDateValidityError, setDraftDateValidityError] = useState<string | null>(null);
+  const [draftDateErrorTrigger, setDraftDateErrorTrigger] = useState(0);
   const pendingDraftOpRef = useRef<PendingDeadlineDraftOp | undefined>(
     initialDraftMissing ? undefined : draftModalDraft.restored
   );
@@ -787,6 +790,7 @@ export function DeadlinesView({
       setDraftFormError(null);
       setDraftConflictError(null);
       setDraftFieldErrors({});
+      setDraftDateValidityError(null);
       const target = parseReturnMatterTarget(safeCreateReturnHref);
       if (target) {
         setPendingReturnFocus({
@@ -826,6 +830,7 @@ export function DeadlinesView({
     }
     setDraftConflictError(null);
     setDraftFieldErrors({});
+    setDraftDateValidityError(null);
     clearCreateQueryParam();
   }, [
     isSubmittingDraftModal,
@@ -1294,6 +1299,7 @@ export function DeadlinesView({
       setFrozenDraftKind(pending.kind);
       setDraftConflictError(null);
       setDraftFieldErrors({});
+      setDraftDateValidityError(null);
       setDraftFormError((prev) => prev ?? 'توجد عملية مجمّدة لم تُحسم بعد. يمكنك إعادة المحاولة بنفس المفتاح أو بدء طلب جديد.');
       setIsDraftModalOpen(true);
       return;
@@ -1312,6 +1318,7 @@ export function DeadlinesView({
     setDraftFormError(null);
     setDraftConflictError(null);
     setDraftFieldErrors({});
+    setDraftDateValidityError(null);
 
     if (options?.restoreEditable) {
       const restored = revalidateCreateDraft(editableCreateDraft.read(), {
@@ -1412,6 +1419,7 @@ export function DeadlinesView({
           setIsDraftModalOpen(false);
           setDraftConflictError(null);
           setDraftFieldErrors({});
+          setDraftDateValidityError(null);
         }
       }
     },
@@ -1500,6 +1508,7 @@ export function DeadlinesView({
       setFrozenDraftKind(pending.kind);
       setDraftConflictError(null);
       setDraftFieldErrors({});
+      setDraftDateValidityError(null);
       setDraftFormError((prev) => prev ?? 'توجد عملية مجمّدة لم تُحسم بعد. يمكنك إعادة المحاولة بنفس المفتاح أو بدء طلب جديد.');
       setIsDraftModalOpen(true);
       return;
@@ -1512,6 +1521,7 @@ export function DeadlinesView({
     setDraftSessionExpired(false);
     setDraftFormError(null);
     setDraftFieldErrors({});
+    setDraftDateValidityError(null);
 
     const saved = editableReviewDraft.read(deadline.id);
     const revalidated = revalidateReviewDraft(saved?.draft, {
@@ -1824,6 +1834,7 @@ export function DeadlinesView({
       setFrozenDraftKind(null);
       setDraftSessionExpired(false);
       setIsDraftModalOpen(false);
+      setDraftDateValidityError(null);
       setEditingDeadline(null);
       setDraftBaseVersion(null);
       setStaleConflictReason(null);
@@ -1967,6 +1978,13 @@ export function DeadlinesView({
       document.getElementById('deadline-matter-select')?.focus();
       return;
     }
+    if (draftDateValidityError) {
+      setDraftFieldErrors({ dueDate: draftDateValidityError });
+      setDraftFormError(draftDateValidityError);
+      setDraftDateErrorTrigger((c) => c + 1);
+      dateInputRef.current?.focus();
+      return;
+    }
     if (trimmedTime && !trimmedDate) {
       setDraftFieldErrors({ dueTime: 'لا يمكن تحديد وقت بدون تحديد التاريخ.' });
       setDraftFormError('لا يمكن تحديد وقت بدون تحديد التاريخ.');
@@ -2065,6 +2083,13 @@ export function DeadlinesView({
       setDraftFieldErrors({ matterId: 'يجب اختيار ملف القضية للموعد القانوني.' });
       setDraftFormError('يجب اختيار ملف القضية للموعد القانوني.');
       document.getElementById('deadline-matter-select')?.focus();
+      return;
+    }
+    if (draftDateValidityError) {
+      setDraftFieldErrors({ dueDate: draftDateValidityError });
+      setDraftFormError(draftDateValidityError);
+      setDraftDateErrorTrigger((c) => c + 1);
+      dateInputRef.current?.focus();
       return;
     }
     if (!trimmedDate) {
@@ -3531,21 +3556,35 @@ export function DeadlinesView({
                     <label htmlFor="deadline-date-input" className="block text-sm font-bold text-[#182E2A]">
                       التاريخ النهائي للموعد (مطلوب للاعتماد)
                     </label>
-                    <input
+                    <ArabicDateField
                       ref={dateInputRef}
                       id="deadline-date-input"
-                      data-testid="deadline-date-input"
-                      type="date"
-                      dir="ltr"
+                      dataTestId="deadline-date-input"
                       value={dueDate}
-                      onChange={(e) => setDueDate(e.target.value)}
+                      onChange={setDueDate}
+                      onValidityChange={(isValid, err) => {
+                        setDraftDateValidityError(isValid ? null : (err ?? 'تاريخ الموعد غير صالح.'));
+                        if (isValid) {
+                          setDraftFieldErrors((prev) => {
+                            if (!prev.dueDate) return prev;
+                            const next = { ...prev };
+                            delete next.dueDate;
+                            return next;
+                          });
+                        }
+                      }}
+                      showErrorTrigger={draftDateErrorTrigger}
                       disabled={isDraftFieldsDisabled}
-                      aria-invalid={Boolean(draftFieldErrors.dueDate)}
-                      aria-describedby={draftFieldErrors.dueDate ? 'deadline-date-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                      ariaInvalid={Boolean(draftFieldErrors.dueDate)}
+                      ariaDescribedBy={
+                        draftFieldErrors.dueDate && draftFieldErrors.dueDate !== draftDateValidityError
+                          ? 'deadline-date-error'
+                          : undefined
+                      }
+                      inputClassName="border-[#7B909B]"
                     />
-                    {draftFieldErrors.dueDate && (
-                      <p id="deadline-date-error" className="text-xs text-[#A4262C] font-medium mt-1">
+                    {draftFieldErrors.dueDate && draftFieldErrors.dueDate !== draftDateValidityError && (
+                      <p id="deadline-date-error" role="alert" className="text-[0.875rem] text-[#A4262C] font-medium mt-1">
                         {draftFieldErrors.dueDate}
                       </p>
                     )}
@@ -3879,18 +3918,16 @@ export function DeadlinesView({
                     <label htmlFor="change-dl-date" className="block text-sm font-bold text-[#182E2A]">
                       التاريخ الجديد
                     </label>
-                    <input
+                    <ArabicDateField
                       ref={changeDateInputRef}
                       id="change-dl-date"
-                      data-testid="deadline-date-input"
-                      type="date"
-                      dir="ltr"
+                      dataTestId="deadline-date-input"
                       value={newDueDate}
-                      onChange={(e) => setNewDueDate(e.target.value)}
+                      onChange={setNewDueDate}
                       disabled={isSubmittingDateChange || isFrozenDateRetry}
-                      aria-invalid={dateChangeErrorField === 'dueDate'}
-                      aria-describedby={dateChangeErrorField === 'dueDate' ? 'deadline-date-change-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                      ariaInvalid={dateChangeErrorField === 'dueDate'}
+                      ariaDescribedBy={dateChangeErrorField === 'dueDate' ? 'deadline-date-change-error' : undefined}
+                      inputClassName="border-[#7B909B]"
                     />
                   </div>
                   <div className="space-y-1">
@@ -4057,18 +4094,16 @@ export function DeadlinesView({
                   <label htmlFor="deadline-completion-date-input" className="block text-sm font-bold text-[#182E2A]">
                     تاريخ التنفيذ الفعلي <span className="text-[#A4262C]">*</span>
                   </label>
-                  <input
+                  <ArabicDateField
                     ref={completionDateInputRef}
                     id="deadline-completion-date-input"
-                    data-testid="deadline-completion-date-input"
-                    type="date"
-                    dir="ltr"
+                    dataTestId="deadline-completion-date-input"
                     value={completionDate}
-                    onChange={(e) => setCompletionDate(e.target.value)}
+                    onChange={setCompletionDate}
                     disabled={isSubmittingComplete || isFrozenCompleteRetry}
-                    aria-invalid={completeErrorField === 'completionDate'}
-                    aria-describedby={completeErrorField === 'completionDate' ? 'deadline-completion-error' : undefined}
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                    ariaInvalid={completeErrorField === 'completionDate'}
+                    ariaDescribedBy={completeErrorField === 'completionDate' ? 'deadline-completion-error' : undefined}
+                    inputClassName="border-[#7B909B]"
                   />
                 </div>
 

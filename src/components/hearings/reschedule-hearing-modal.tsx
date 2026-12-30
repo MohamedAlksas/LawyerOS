@@ -15,6 +15,7 @@ import {
 } from '@/components/accessible-dialog';
 import { HearingDTO, formatHearingDateDisplay } from './hearing-ui-types';
 import { generateClientRequestId, getCairoTodayDate, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 interface RescheduleHearingModalProps {
   actorId: string;
@@ -280,21 +281,19 @@ export function RescheduleHearingModal({
             <label htmlFor="reschedule-new-date" className="block font-bold text-[#182E2A]">
               الموعد الجديد للجلسة <span className="text-red-600">*</span>
             </label>
-            <input
+            <ArabicDateField
               ref={firstInputRef}
               id="reschedule-new-date"
               name="newHearingDate"
-              type="date"
-              dir="ltr"
               required
               value={newHearingDate}
-              onChange={(e) => setNewHearingDate(e.target.value)}
+              onChange={setNewHearingDate}
               disabled={isSubmitting || isFrozenRetry}
-              aria-invalid={Boolean(fieldErrors.newHearingDate)}
-              aria-describedby={fieldErrors.newHearingDate ? 'reschedule-new-date-error' : undefined}
-              data-testid="reschedule-new-date-input"
-              className={`w-full p-2.5 bg-white border rounded-[9px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px] ${
-                fieldErrors.newHearingDate ? 'border-red-500' : 'border-[#E1E5DF]'
+              ariaInvalid={Boolean(fieldErrors.newHearingDate)}
+              ariaDescribedBy={fieldErrors.newHearingDate ? 'reschedule-new-date-error' : undefined}
+              dataTestId="reschedule-new-date-input"
+              inputClassName={`p-2.5 text-base sm:text-sm text-[#182E2A] ${
+                fieldErrors.newHearingDate ? 'border-red-500' : 'border-[#74877E]'
               }`}
             />
             {fieldErrors.newHearingDate && (
@@ -422,16 +421,15 @@ export function RescheduleHearingModal({
                       نقل {task.title} (الموعد الحالي: {task.dueDate ? formatHearingDateDisplay(task.dueDate) : 'غير محدد'})
                     </label>
                     {selected && (
-                      <input
-                        type="date"
-                        dir="ltr"
-                        aria-label={`الموعد الجديد لمهمة ${task.title}`}
+                      <ArabicDateField
+                        ariaLabel={`الموعد الجديد لمهمة ${task.title}`}
                         value={selected.dueDate ?? ''}
-                        onChange={(event) => {
+                        onChange={(nextIso) => {
                           setTaskChanges(taskChanges.map((change) => change.taskId === task.id
-                            ? { ...change, dueDate: event.target.value || null } : change));
+                            ? { ...change, dueDate: nextIso || null } : change));
                         }}
-                        className="mt-1.5 w-full p-2 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                        className="mt-1.5"
+                        inputClassName="p-2 border-[#74877E] text-base sm:text-sm text-[#182E2A]"
                       />
                     )}
                   </div>

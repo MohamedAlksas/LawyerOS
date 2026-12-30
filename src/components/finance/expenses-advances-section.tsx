@@ -15,6 +15,7 @@ import type {
 } from '@/modules/finance/finance-types';
 import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
 import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
   COURT_FEES: 'رسوم قضائية ومحاكم',
@@ -917,15 +918,13 @@ export function ExpensesAdvancesSection({
               <label htmlFor="exp-date" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 تاريخ الصرف
               </label>
-              <input
+              <ArabicDateField
                 id="exp-date"
-                type="date"
-                dir="ltr"
-                data-testid="exp-date-input"
+                dataTestId="exp-date-input"
                 value={expDate}
-                onChange={(e) => setExpDate(e.target.value)}
+                onChange={setExpDate}
                 required
-                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
+                inputClassName="border-[#74877E] text-base sm:text-sm"
               />
             </div>
           </div>
@@ -1209,14 +1208,12 @@ export function ExpensesAdvancesSection({
             </div>
             <div>
               <label htmlFor="adv-date" className="block text-xs font-semibold mb-1">التاريخ</label>
-              <input
+              <ArabicDateField
                 id="adv-date"
-                type="date"
-                dir="ltr"
                 value={advDate}
-                onChange={(e) => setAdvDate(e.target.value)}
+                onChange={setAdvDate}
                 required
-                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
+                inputClassName="border-[#74877E] text-base sm:text-sm"
               />
             </div>
             <div>
@@ -1316,7 +1313,7 @@ export function ExpensesAdvancesSection({
             </div>
             <div>
               <label htmlFor="reimb-date" className="block text-xs font-semibold mb-1">تاريخ السداد</label>
-              <input id="reimb-date" type="date" dir="ltr" value={reimbDate} onChange={(e) => setReimbDate(e.target.value)} required className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]" />
+              <ArabicDateField id="reimb-date" value={reimbDate} onChange={setReimbDate} required inputClassName="border-[#74877E] text-base sm:text-sm" />
             </div>
             <div>
               <label htmlFor="reimb-method" className="block text-xs font-semibold mb-1">وسيلة السداد</label>
@@ -1457,7 +1454,7 @@ export function ExpensesAdvancesSection({
             </div>
             <div>
               <label htmlFor="atf-date" className="block text-xs font-semibold mb-1">التاريخ</label>
-              <input id="atf-date" type="date" dir="ltr" value={atfDate} onChange={(e) => setAtfDate(e.target.value)} required className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]" />
+              <ArabicDateField id="atf-date" value={atfDate} onChange={setAtfDate} required inputClassName="border-[#74877E] text-base sm:text-sm" />
             </div>
             <div>
               <label htmlFor="atf-amount" className="block text-xs font-semibold mb-1">المبلغ المحول (ج.م.)</label>

@@ -14,6 +14,7 @@ import {
 } from '@/components/accessible-dialog';
 import { HearingDTO } from './hearing-ui-types';
 import { generateClientRequestId, getCairoTodayDate, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 interface ScheduleHearingModalProps {
   actorId: string;
@@ -264,21 +265,19 @@ export function ScheduleHearingModal({
             <label htmlFor="schedule-hearing-date" className="block font-bold text-[#182E2A]">
               تاريخ الجلسة <span className="text-red-600">*</span>
             </label>
-            <input
+            <ArabicDateField
               ref={firstInputRef}
               id="schedule-hearing-date"
               name="hearingDate"
-              type="date"
-              dir="ltr"
               required
               value={hearingDate}
-              onChange={(e) => setHearingDate(e.target.value)}
+              onChange={setHearingDate}
               disabled={isSubmitting || isFrozenRetry}
-              aria-invalid={Boolean(fieldErrors.hearingDate)}
-              aria-describedby={fieldErrors.hearingDate ? 'schedule-hearing-date-error' : undefined}
-              data-testid="schedule-hearing-date-input"
-              className={`w-full p-2.5 bg-white border rounded-[9px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px] ${
-                fieldErrors.hearingDate ? 'border-red-500' : 'border-[#E1E5DF]'
+              ariaInvalid={Boolean(fieldErrors.hearingDate)}
+              ariaDescribedBy={fieldErrors.hearingDate ? 'schedule-hearing-date-error' : undefined}
+              dataTestId="schedule-hearing-date-input"
+              inputClassName={`p-2.5 text-base sm:text-sm text-[#182E2A] ${
+                fieldErrors.hearingDate ? 'border-red-500' : 'border-[#74877E]'
               }`}
             />
             {fieldErrors.hearingDate && (

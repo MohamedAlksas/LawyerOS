@@ -24,6 +24,7 @@ import {
 } from '@/components/stitch-icons';
 import { isAuthErrorResponse } from './productivity-ui-types';
 import { CourtRollSheet, collectCourtRollReviewNotices } from './court-roll-sheet';
+import { ArabicDateRangeField } from '@/components/ui/arabic-date-range-picker';
 import styles from './court-roll.module.css';
 
 interface CourtRollWorkspaceProps {
@@ -195,6 +196,9 @@ export function CourtRollWorkspace({
   const [customDateErrorField, setCustomDateErrorField] = useState<
     CustomDateError['field'] | null
   >(null);
+  const [dateDraftErrors, setDateDraftErrors] = useState<{ from?: string; to?: string }>({});
+  const [fromErrorTrigger, setFromErrorTrigger] = useState(0);
+  const [toErrorTrigger, setToErrorTrigger] = useState(0);
 
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isValidatingPrint, setIsValidatingPrint] = useState<boolean>(false);
@@ -362,6 +366,22 @@ export function CourtRollWorkspace({
     [handleFailureResponse, setValidationError, syncUrl]
   );
 
+  const hasInvalidCustomDraft = useCallback(() => {
+    if (dateDraftErrors.from) {
+      setValidationError({ field: 'from', message: dateDraftErrors.from });
+      setFromErrorTrigger((c) => c + 1);
+      focusInvalidDateField('from');
+      return true;
+    }
+    if (dateDraftErrors.to) {
+      setValidationError({ field: 'to', message: dateDraftErrors.to });
+      setToErrorTrigger((c) => c + 1);
+      focusInvalidDateField('to');
+      return true;
+    }
+    return false;
+  }, [dateDraftErrors, setValidationError, focusInvalidDateField]);
+
   const selectPreset = (nextPreset: CourtRollDatePreset) => {
     if (isBusy) return;
     setPreset(nextPreset);
@@ -375,6 +395,7 @@ export function CourtRollWorkspace({
       syncUrl({ preset: 'CUSTOM', dateFrom: nextFrom, dateTo: nextTo, courtId });
       return;
     }
+    setDateDraftErrors({});
     setValidationError(null);
     void fetchRoll({ preset: nextPreset, dateFrom, dateTo, courtId });
   };
@@ -383,9 +404,11 @@ export function CourtRollWorkspace({
     if (isValidatingPrint || isDownloadingPdf) return;
     setCourtId(nextCourtId);
     if (preset === 'CUSTOM') {
+      if (hasInvalidCustomDraft()) return;
       const rangeErr = validateCustomRange(dateFrom, dateTo);
       if (rangeErr) {
         setValidationError(rangeErr);
+        focusInvalidDateField(rangeErr.field);
         return;
       }
     }
@@ -395,6 +418,7 @@ export function CourtRollWorkspace({
   const handleCustomSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (isBusy) return;
+    if (hasInvalidCustomDraft()) return;
     const rangeErr = validateCustomRange(dateFrom, dateTo);
     if (rangeErr) {
       setValidationError(rangeErr);
@@ -406,6 +430,7 @@ export function CourtRollWorkspace({
 
   const handleRefresh = () => {
     if (isBusy) return;
+    if (preset === 'CUSTOM' && hasInvalidCustomDraft()) return;
     void fetchRoll({ preset, dateFrom, dateTo, courtId });
   };
 
@@ -413,6 +438,8 @@ export function CourtRollWorkspace({
     setPreset('CUSTOM');
     setDateFrom(splitFrom);
     setDateTo(splitTo);
+    setDateDraftErrors({});
+    setValidationError(null);
     void fetchRoll({
       preset: 'CUSTOM',
       dateFrom: splitFrom,
@@ -733,63 +760,58 @@ export function CourtRollWorkspace({
             noValidate
             className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-3 items-end pt-3 border-t border-[#E8F2ED]"
           >
-            <div className="space-y-1 min-w-0">
-              <label
-                htmlFor="court-roll-date-from"
-                className="block text-sm font-bold text-[#162E2A]"
-              >
-                من تاريخ
-              </label>
-              <input
-                ref={dateFromRef}
-                id="court-roll-date-from"
-                data-testid="court-roll-date-from"
-                type="date"
-                dir="ltr"
-                value={dateFrom}
-                disabled={isBusy}
-                aria-invalid={Boolean(
-                  customDateError &&
-                    (customDateErrorField === 'from' || customDateErrorField === 'both')
-                )}
-                aria-describedby={customDateError ? 'court-roll-date-error' : undefined}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setDateFrom(val);
-                  if (customDateError) setValidationError(validateCustomRange(val, dateTo));
-                }}
-                className={`w-full min-w-0 min-h-[44px] px-3 py-2 text-base bg-white text-[#162E2A] border border-[#74877E] rounded-[10px] ${FOCUS_RING}`}
-              />
-            </div>
-
-            <div className="space-y-1 min-w-0">
-              <label
-                htmlFor="court-roll-date-to"
-                className="block text-sm font-bold text-[#162E2A]"
-              >
-                إلى تاريخ
-              </label>
-              <input
-                ref={dateToRef}
-                id="court-roll-date-to"
-                data-testid="court-roll-date-to"
-                type="date"
-                dir="ltr"
-                value={dateTo}
-                disabled={isBusy}
-                aria-invalid={Boolean(
-                  customDateError &&
-                    (customDateErrorField === 'to' || customDateErrorField === 'both')
-                )}
-                aria-describedby={customDateError ? 'court-roll-date-error' : undefined}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setDateTo(val);
-                  if (customDateError) setValidationError(validateCustomRange(dateFrom, val));
-                }}
-                className={`w-full min-w-0 min-h-[44px] px-3 py-2 text-base bg-white text-[#162E2A] border border-[#74877E] rounded-[10px] ${FOCUS_RING}`}
-              />
-            </div>
+            <ArabicDateRangeField
+              fromId="court-roll-date-from"
+              toId="court-roll-date-to"
+              fromTestId="court-roll-date-from"
+              toTestId="court-roll-date-to"
+              fromRef={dateFromRef}
+              toRef={dateToRef}
+              fromValue={dateFrom}
+              toValue={dateTo}
+              disabled={isBusy}
+              fromAriaInvalid={Boolean(
+                customDateError &&
+                  (customDateErrorField === 'from' || customDateErrorField === 'both')
+              )}
+              toAriaInvalid={Boolean(
+                customDateError &&
+                  (customDateErrorField === 'to' || customDateErrorField === 'both')
+              )}
+              fromAriaDescribedBy={customDateError ? 'court-roll-date-error' : undefined}
+              toAriaDescribedBy={customDateError ? 'court-roll-date-error' : undefined}
+              onChangeFrom={(val) => {
+                setDateFrom(val);
+                if (customDateError) setValidationError(validateCustomRange(val, dateTo));
+              }}
+              onChangeTo={(val) => {
+                setDateTo(val);
+                if (customDateError) setValidationError(validateCustomRange(dateFrom, val));
+              }}
+              onChangeRange={(nextFrom, nextTo) => {
+                setDateFrom(nextFrom);
+                setDateTo(nextTo);
+                setDateDraftErrors({});
+                if (customDateError) setValidationError(validateCustomRange(nextFrom, nextTo));
+              }}
+              fromShowErrorTrigger={fromErrorTrigger}
+              toShowErrorTrigger={toErrorTrigger}
+              onValidityChange={(side, isValid, err) => {
+                setDateDraftErrors((prev) => {
+                  if (isValid) {
+                    if (!(side in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[side];
+                    return next;
+                  }
+                  const msg = err ?? 'تاريخ غير صالح.';
+                  return prev[side] === msg ? prev : { ...prev, [side]: msg };
+                });
+              }}
+              labelClassName="block text-sm font-bold text-[#162E2A] mb-1"
+              inputClassName="border-[#74877E] text-[#162E2A] rounded-[10px]"
+              className="sm:col-span-2"
+            />
 
             <button
               type="submit"
