@@ -551,7 +551,8 @@ async function startDriveDouble({ driveRootFolderId, quotaBytes = 500_000_000, f
         return;
       }
       const id = `sess-${crypto.randomBytes(6).toString('hex')}`;
-      sessions.set(id, { name: meta.name, parents: meta.parents, appProperties: meta.appProperties ?? {}, total, chunks: [], received: 0 });
+      if (meta.id && files.has(meta.id)) { res.writeHead(409); res.end(); return; }
+      sessions.set(id, { fileId: meta.id, name: meta.name, parents: meta.parents, appProperties: meta.appProperties ?? {}, total, chunks: [], received: 0 });
       createRequestCount += 1;
       res.writeHead(200, { Location: `${baseUrl}/upload/drive/v3/files?uploadType=resumable&upload_id=${id}` });
       res.end();
@@ -568,7 +569,8 @@ async function startDriveDouble({ driveRootFolderId, quotaBytes = 500_000_000, f
       if (sess.received < total) { res.writeHead(308, { Range: `bytes=0-${sess.received - 1}` }); res.end(); return; }
       const full = Buffer.concat(sess.chunks);
       sessions.delete(id);
-      const fid = `drv-${seq++}`;
+      const fid = sess.fileId ?? `drv-${seq++}`;
+      if (files.has(fid)) { res.writeHead(409); res.end(); return; }
       const rec = { id: fid, name: sess.name, parents: sess.parents, appProperties: sess.appProperties, body: full, size: full.length, sha256Checksum: sha256Hex(full), md5Checksum: md5Hex(full) };
       files.set(fid, rec);
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -576,6 +578,21 @@ async function startDriveDouble({ driveRootFolderId, quotaBytes = 500_000_000, f
       return;
     }
     if (!okBearer(req)) { res.writeHead(401); res.end(); return; }
+    if (method === 'GET' && u.pathname === '/drive/v3/files/generateIds') {
+      const count = Number(u.searchParams.get('count') || 10);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ids: Array.from({ length: count }, () => 'reserved-' + seq++) }));
+      return;
+    }
+    if (method === 'GET' && u.pathname.startsWith('/drive/v3/changes')) {
+      const token = sha256Hex(Buffer.from(JSON.stringify(Array.from(files.values(), f => [f.id, f.sha256Checksum, f.parents, f.appProperties]))));
+      const changed = u.searchParams.get('pageToken') !== token;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(u.pathname.endsWith('/startPageToken')
+        ? { startPageToken: token }
+        : { changes: changed ? [{ fileId: 'changed' }] : [], newStartPageToken: token }));
+      return;
+    }
     if (method === 'GET' && u.pathname === '/drive/v3/files') {
       const q = u.searchParams.get('q') || '';
       const pm = /'([^']+)'\s+in\s+parents/i.exec(q);
@@ -609,6 +626,13 @@ async function startDriveDouble({ driveRootFolderId, quotaBytes = 500_000_000, f
       downloadedBytes += rec.body.length;
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(rec.body.length) });
       res.end(rec.body);
+      return;
+    }
+    if (fm && method === 'GET') {
+      const rec = files.get(decodeURIComponent(fm[1]));
+      if (!rec) { res.writeHead(404); res.end(); return; }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ...rec, body: undefined, trashed: false }));
       return;
     }
     if (fm && method === 'DELETE') {

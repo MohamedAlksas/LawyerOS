@@ -1884,6 +1884,96 @@ describe('R2-01 Worker authoritative Drive completeness verification & drift rep
     );
   }
 
+  // Round 3: keep the production request/page caps. Only the synthetic clock advances.
+  it.each([
+    { history: 5769, fault: 'none' }, // 30 pages
+    { history: 5969, fault: 'none' }, // 31 pages
+    { history: 6169, fault: 'none' }, // 32 pages
+    { history: 5969, fault: 'delete' },
+    { history: 5969, fault: 'combined' },
+    { history: 0, fault: 'legacy' },
+    { history: 0, fault: 'manifest.json' },
+    { history: 0, fault: 'COMPLETE.json' },
+    { history: 0, fault: 'repo/data/' },
+  ])('R3 bounded publication, drift and ambiguous creation ($history, $fault)', async ({ history, fault }) => {
+    const dir = makeTempDir();
+    const { repoDir } = makePackRepo(dir, history ? 27 : 1);
+    const exportDir = path.join(dir, 'export');
+    const wk = { accessKeyId: 'w-r21a', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+    const rk = { accessKeyId: 'r-r21a', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+    const oci = await startOciObjectStorageDouble({ writerKey: wk, readerKey: rk });
+    const drv = await startGoogleDriveDouble({ driveRootFolderId: 'r201aRoot', quotaBytes: 50_000_000 });
+    const ociCfg = { namespace: 'ns1', bucketName: oci.bucket, region: 'me-jeddah-1', identityRole: 'backup-writer', endpointOverride: oci.url, allowLoopbackEndpoint: true };
+    try {
+      const g = await publishLocalGeneration({ repoDir, exportDir, generationId: 'gen-20261101T000000Z-0000210a', backupSetId: 'drill:local:t20', backupHostId: 'h1', sourceBackupId: 'b21a', resticSnapshotId: '11111111', snapshotConsistentAt: '2026-11-01T00:00:00.000Z', appReleaseVersion: relVer, gitRevision: gitRev, hmacKey });
+      await replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: wk.accessKeyId, secretAccessKey: wk.secretAccessKey, exportDir, generationId: g.generationId, hmacKey, requireHmac: true, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: makeFreshUsageSnapshot({ capturedAtUtc: new Date().toISOString() }) });
+      const env = makeWorkerEnv(oci, drv, rk, 'r201aRoot');
+      for (let i = 0; i < history; i++) {
+        drv.injectDuplicateFile({ name: 'old-' + i, content: Buffer.from('x'), appProperties: { diwanRepoPath: 'old/' + i } });
+      }
+      const deletePack = fault === 'delete' || fault === 'combined';
+      if (!['none', 'delete', 'legacy'].includes(fault)) {
+        drv.injectDropResponseAfterCreateOnce(fault === 'combined' ? 'manifest.json' : fault);
+        drv.setDelayedListVisibility(fault === 'repo/data/' ? 12 : 6);
+      }
+      let clock = Date.parse('2026-11-01T20:15:00Z');
+      let coordinator = createInMemorySyncCoordinator();
+      if (fault === 'legacy') {
+        // Previous versions could save a complete set with a null cursor.
+        coordinator = createInMemorySyncCoordinator({ initialCheckpoint: {
+          status: 'IN_PROGRESS', generationId: g.generationId, phase: 'VERIFYING', verifyMode: 'PRE_COMPLETE',
+          lastKnownGoodGenerationId: null, verifyPageToken: null, completedKeys: [],
+          verifiedPaths: ['repo/config', 'generations/' + g.generationId + '/manifest.json'],
+        } });
+      }
+      let removed = false;
+      const expected = history ? 33 : 7;
+      const current = () => Array.from(drv.files.values()).map(f => f.appProperties.diwanRepoPath).filter(p => !p.startsWith('old/'));
+      let result;
+      for (let tick = 1; tick <= 18; tick++) {
+        result = await runOciToDriveSync(env, {
+          coordinator, nowFn: () => clock, sleepFn: async () => {},
+          // Allocation changes the exact tick at which the budget runs out. Interrupt
+          // the first finalization check so deletion still lands BETWEEN executions.
+          fetchImpl: async (url: string, init: RequestInit) => {
+            if (deletePack && !removed && url.includes('/changes?')) throw new Error('synthetic interruption');
+            return fetch(url, init);
+          },
+        });
+        expect(result.subrequestsUsed).toBeLessThanOrEqual(36);
+        const cp = (await coordinator.inspect()).checkpoint;
+        const paths = current();
+        expect(new Set(paths).size).toBe(paths.length);
+        if (paths.length < expected) {
+          expect(paths.some(p => p.endsWith('/COMPLETE.json'))).toBe(false);
+          expect(result.driveVerified).toBe(false);
+          expect(cp.lastKnownGoodGenerationId).toBeNull();
+        }
+        if (result.status === 'COMPLETE') break;
+        if (deletePack && !removed && cp.phase === 'VERIFYING' && !cp.verifyPageToken && cp.verifiedPaths.length === 32) {
+          const pack = cp.verifiedPaths.find((p: string) => p.startsWith('repo/data/'));
+          expect(drv.deleteFileByRepoPath(pack)).toBe(true);
+          removed = true;
+        }
+        // Simulate a fresh worker and coordinator process with only persisted JSON.
+        coordinator = createInMemorySyncCoordinator({ initialCheckpoint: JSON.parse(JSON.stringify(cp)) });
+        clock += tick < 4 ? 3600000 : tick === 4 ? 2700000 : 300000;
+      }
+      expect(removed).toBe(deletePack);
+      expect(result?.status).toBe('COMPLETE');
+      expect(result?.driveVerified).toBe(true);
+      expect(current()).toHaveLength(expected);
+      expect(drv.deletedFileIds).toHaveLength(0);
+      await oci.close();
+      const adapter = createGoogleDriveRecoveryAdapter({ allowLoopbackEndpoints: true, tokenEndpoint: drv.tokenEndpoint, driveApiBaseUrl: drv.apiBaseUrl, clientId: 'c', clientSecret: 's', refreshToken: 'r', driveRootFolderId: 'r201aRoot', strictNoDuplicates: true });
+      const recon = await reconstructRepositoryFromTarget({ target: 'google_drive', adapter, generationId: g.generationId, hmacKey, requireHmac: true });
+      try { expect(recon.ok).toBe(true); } finally { recon.cleanup(); }
+    } finally {
+      await oci.close().catch(() => {});
+      await drv.close();
+    }
+  }, 60000);
+
   it('Case A: detects and repairs deleted already-copied pack on resume (12-pack -> 18/18) and restores after oci.close()', async () => {
     const dir = makeTempDir();
     const { repoDir } = makePackRepo(dir, 12);

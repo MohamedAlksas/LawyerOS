@@ -288,3 +288,17 @@ All three required specialists ran in distinct native Antigravity sessions with 
 - Host **`systemd-analyze verify`** and live Linux `systemd` timer/unit execution (`NOT RUN` — `systemd-analyze` unavailable in local containers on Windows host).
 - Live **Telegram** bot alert delivery (`NOT RUN` — deferred by owner; disabled by default).
 - Disconnected/offline **USB backup media** (`DEPARTED` per ADR 0007 — not present in pilot; no offline copy claimed).
+
+## Round 3 — Drive publication and recovery
+
+Reviewed baseline `aa5a025f0838aa741ffd4dd04fdd4f508de4eadc`. The owner authorized direct Codex implementation without subagents for this correction. Independent review of this revision is pending. Earlier agent evidence applies only to its original revisions. Keep PR #50 in draft.
+
+- R3-01. The old inventory retained verified paths across independent listings. A synthetic 32/33-file copy returned COMPLETE and then failed Drive-only recovery with REPLICA_OBJECT_MISSING. A sweep now binds its evidence to the root, generation, manifest digest, marker digest, verification mode and a Drive changes token. Legacy sweeps restart. A change or incomplete feed invalidates the sweep before publication. A multi-tick regression interrupts finalization, removes a verified pack, restarts from serialized state and requires repair, 33 unique paths and strict Drive-only reconstruction with OCI stopped.
+- R3-02. With 5,969 historical files the baseline repeatedly scanned 31 pages and still lacked a marker on tick 53. An explicit end-of-list flag lets the next tick check for changes and finalize with reserved budget. The 30, 31 and 32 page regressions enforce at most 36 requests per invocation and an 18-tick test bound, including a combined failure case.
+- R3-03. The baseline created eight files for seven paths after a lost manifest response. Persist the assigned Drive ID under the current lease before starting an upload. Check the same ID directly after ambiguous responses and reuse it for retries. Require marker list visibility before reporting success. Exercise lost responses on packs, manifest and marker with delayed listings, followed by strict recovery.
+
+The isolated replication suite passed 48/48, including nine new cases. A local SQLite smoke test of BackupSyncCoordinator verified checkpoint persistence after reopening, lease expiry, handoff and stale-write/release rejection. This test used a local SQLite adapter. No live Cloudflare Durable Object, Oracle, Drive, LAN, Telegram, systemd or office machine was used. See the PR checks for the final commit and full CI evidence.
+
+Limitations. Drive does not provide an atomic directory snapshot and marker write. The check covers changes visible to the app through the final pre-publication read. Later changes require subsequent drift checks. Unrelated app-visible mutations can also invalidate a sweep. Keep the backup integration isolated and disabled pending separate approval. No deployment or T21 activity.
+
+Project skills read from `.agents/skills/` include `lawoffice-delivery/SKILL.md`, `lawoffice-security-operations/SKILL.md` and `lawoffice-testing/SKILL.md`. API references are [Drive pre-generated IDs](https://developers.google.com/workspace/drive/api/guides/create-file) and [Drive changes](https://developers.google.com/workspace/drive/api/reference/rest/v3/changes/list).

@@ -609,7 +609,6 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
   let repairedObjects = 0;
   let skippedObjects = 0;
   let skippedMetadataObjects = 0;
-  let driveVerified = false;
   let fencingEpoch = 0;
   let checkpoint = null;
   let madeProgress = false;
@@ -633,7 +632,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
     replayNoop: uploadedObjects === 0 && uploadedMetadataObjects === 0,
     pendingGenerationId: extra.pendingGenerationId ?? checkpoint?.pendingGenerationId ?? null,
     fencingEpoch,
-    driveVerified: extra.driveVerified ?? driveVerified,
+    driveVerified: extra.driveVerified ?? false,
     independentRestoreVerified: false,
     lastVerifiedAtUtc: extra.lastVerifiedAtUtc ?? checkpoint?.lastVerifiedAtUtc ?? null,
     lastKnownGoodGenerationId: extra.lastKnownGoodGenerationId ?? checkpoint?.lastKnownGoodGenerationId ?? null,
@@ -750,6 +749,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       else if (kind === 'drive') driveApiRequestsUsed += 1;
       else if (kind === 'oauth') oauthRequestsUsed += 1;
       let res;
+      if (kind === 'drive' && ['POST', 'PUT', 'DELETE'].includes(init.method)) await assertLeaseOrAbort();
       try { res = await fetchImpl(url, init); } catch (err) {
         lastErr = Object.assign(new Error('NETWORK_ERROR'), { code: 'NETWORK_ERROR', cause: err });
         if (attempt < maxRetries) continue;
@@ -824,6 +824,8 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
 
   const switchToGeneration = (newGenId, prevCp) => {
     const next = defaultCheckpointForNewGen(newGenId, nowFn());
+    // Retain unacknowledged creates for shared immutable packs across generations.
+    next.createIds = prevCp?.createIds ?? {};
     next.lastKnownGoodGenerationId = prevCp?.lastKnownGoodGenerationId ?? null;
     next.lastVerifiedAtUtc = prevCp?.lastVerifiedAtUtc ?? null;
     next.lastVerifiedAtMs = prevCp?.lastVerifiedAtMs ?? null;
@@ -921,6 +923,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       if (checkpoint && latestId === checkpoint.generationId && (checkpoint.status === 'COMPLETE' || checkpoint.status === 'DEGRADED')) {
         checkpoint.status = 'IN_PROGRESS';
         checkpoint.phase = 'VERIFYING';
+        checkpoint.verifyFence = null;
         checkpoint.verifyMode = 'DRIFT_CHECK';
         checkpoint.verifyPageToken = null;
         checkpoint.verifySeenTokens = [];
@@ -1000,6 +1003,9 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
     const completeMarker = JSON.parse(completeText);
     const manifest = JSON.parse(manifestText);
     await verifyManifestAndMarker(manifest, completeMarker, { hmacKey, requireHmac });
+    if (manifest.generationId !== activeGenerationId) {
+      throw Object.assign(new Error('OCI_SOURCE_CORRUPT'), { code: 'OCI_SOURCE_CORRUPT' });
+    }
 
     const manifestBytes = encoder.encode(manifestText);
     const completeBytes = encoder.encode(completeText);
@@ -1013,20 +1019,53 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
     expectedMap.set(manifestRepoPath, { sizeBytes: manifestBytes.length, sha256: manifestSha, isMetadata: true });
     expectedMap.set(completeRepoPath, { sizeBytes: completeBytes.length, sha256: completeSha, isMetadata: true });
 
-    async function findAllDriveObjectsByRepoPath(repoPath) {
+    const driveHeaders = { Authorization: `Bearer ${accessToken}` };
+    async function driveGet(path) {
+      const response = await countedFetch(`${driveApiBase}/${path}`, { method: 'GET', headers: driveHeaders }, { kind: 'drive' });
+      if (!response.ok) {
+        checkDriveError(response, await response.text().catch(() => ''));
+        throw Object.assign(new Error('DRIVE_READ_FAILED'), { code: `DRIVE_READ_HTTP_${response.status}` });
+      }
+      return response.json();
+    }
+
+    // A list miss is not proof that a previous create failed. Reserve the Drive
+    // ID durably before opening a session, including for the two metadata files.
+    // Unused IDs are disposable. The assigned one survives restart and fencing.
+    checkpoint.createIds ??= {};
+    const createIds = checkpoint.createIds;
+    let unusedIds = [];
+    async function reserveId(repoPath) {
+      if (createIds[repoPath]) return createIds[repoPath];
+      if (!unusedIds.length) {
+        const response = await driveGet('files/generateIds?count=16&space=drive');
+        unusedIds = response.ids;
+        if (!Array.isArray(unusedIds) || !unusedIds.length || !unusedIds.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id))) {
+          throw Object.assign(new Error('INVALID_DRIVE_IDS'), { code: 'INVALID_DRIVE_IDS' });
+        }
+      }
+      createIds[repoPath] = unusedIds.pop();
+      await saveCheckpoint(checkpoint);
+      return createIds[repoPath];
+    }
+
+    async function findAllDriveObjectsByRepoPath(repoPath, allowReserved = true) {
       const q = `'${escapeDriveQueryValue(rootFolderId)}' in parents and trashed = false and appProperties has { key='diwanRepoPath' and value='${escapeDriveQueryValue(repoPath)}' }`;
       const all = [];
       const seenTokens = new Set();
       let pageToken = null;
       do {
-        const url = `${driveApiBase}/files?q=${encodeURIComponent(q)}&pageSize=${driveListPageSize}&fields=nextPageToken,files(id,name,size,sha256Checksum,parents,trashed,appProperties)${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+        const url = `${driveApiBase}/files?q=${encodeURIComponent(q)}&pageSize=${driveListPageSize}&fields=incompleteSearch,nextPageToken,files(id,name,size,sha256Checksum,parents,trashed,appProperties)${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
         const res = await countedFetch(url, { method: 'GET', headers: { Authorization: `Bearer ${accessToken}` } }, { kind: 'drive' });
         if (!res.ok) {
           checkDriveError(res, await res.text().catch(() => ''));
           throw Object.assign(new Error('DRIVE_LIST_FAILED'), { code: `DRIVE_LIST_HTTP_${res.status}` });
         }
         const data = await res.json();
-        for (const f of data.files ?? []) all.push(f);
+        if (!Array.isArray(data.files) || data.incompleteSearch) {
+          throw Object.assign(new Error('DRIVE_INCOMPLETE_LIST'), { code: 'DRIVE_INCOMPLETE_LIST' });
+        }
+        for (const f of data.files) all.push(f);
         if (data.nextPageToken) {
           if (seenTokens.has(data.nextPageToken)) throw Object.assign(new Error('DRIVE_LIST_PAGINATION_ERROR'), { code: 'DRIVE_LIST_PAGINATION_ERROR' });
           seenTokens.add(data.nextPageToken);
@@ -1035,6 +1074,10 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
           pageToken = null;
         }
       } while (pageToken);
+      if (allowReserved && !all.length && createIds[repoPath]) {
+        const direct = await getReservedFile(repoPath);
+        if (direct) all.push(direct);
+      }
       return all;
     }
 
@@ -1049,26 +1092,37 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       await countedFetch(`${driveApiBase}/files/${encodeURIComponent(fileId)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${accessToken}` } }, { kind: 'drive' }).catch(() => {});
     }
 
-    async function reconcileUncertainCreate(repoPath, sizeBytes, sha256, isMetadata) {
-      for (let i = 0; i < 2; i += 1) {
-        if (!hasBudget(1)) return null;
-        if (i > 0) await sleepFn(50);
-        const matches = await findAllDriveObjectsByRepoPath(repoPath).catch(() => []);
-        if (matches.length > 0) return validateMatchesStrict(matches, { repoPath, sizeBytes, sha256, isMetadata });
+    async function getReservedFile(repoPath) {
+      const id = createIds[repoPath];
+      if (!id || !hasBudget()) return null;
+      const url = `${driveApiBase}/files/${encodeURIComponent(id)}?fields=id,size,sha256Checksum,parents,trashed,appProperties`;
+      const response = await countedFetch(url, { method: 'GET', headers: driveHeaders }, { kind: 'drive' });
+      if (response.status === 404) return null; // A retry must still use this same ID.
+      if (!response.ok) {
+        checkDriveError(response, await response.text().catch(() => ''));
+        throw Object.assign(new Error('DRIVE_RECONCILE_FAILED'), { code: 'DRIVE_RECONCILE_FAILED' });
       }
-      return null;
+      const file = await response.json();
+      if (file.id !== id) throw Object.assign(new Error('DRIVE_IMMUTABLE_CONFLICT'), { code: 'DRIVE_IMMUTABLE_CONFLICT' });
+      return file;
+    }
+
+    async function reconcileUncertainCreate(repoPath, sizeBytes, sha256, isMetadata) {
+      const file = await getReservedFile(repoPath);
+      return file && validateMatchesStrict([file], { repoPath, sizeBytes, sha256, isMetadata });
     }
 
     async function ensureMetadataFileIdempotent({ repoPath, name, contentBytes, sha256 }) {
       const matches = await findAllDriveObjectsByRepoPath(repoPath);
       const existing = validateMatchesStrict(matches, { repoPath, sizeBytes: contentBytes.length, sha256, isMetadata: true });
       if (existing) { skippedMetadataObjects += 1; return existing; }
+      const fileId = await reserveId(repoPath);
       await assertLeaseOrAbort();
       driveCreateRequests += 1;
       const initRes = await countedFetch(`${driveUploadBase}/files?uploadType=resumable&fields=id,name,size,sha256Checksum,md5Checksum,parents,appProperties`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${accessToken}`, 'content-type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'application/json', 'X-Upload-Content-Length': String(contentBytes.length) },
-        body: JSON.stringify({ name, parents: [rootFolderId], appProperties: { diwanRepoPath: repoPath, diwanSha256: sha256, diwanGenerationId: activeGenerationId } }),
+        body: JSON.stringify({ id: fileId, name, parents: [rootFolderId], appProperties: { diwanRepoPath: repoPath, diwanSha256: sha256, diwanGenerationId: activeGenerationId } }),
       }, { kind: 'drive' });
       if (!initRes.ok) {
         checkDriveError(initRes, await initRes.text().catch(() => ''));
@@ -1084,7 +1138,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
         if (adopted) { uploadedMetadataObjects += 1; madeProgress = true; return adopted; }
         throw err;
       }
-      if (putRes.status >= 500) {
+      if ([404, 409, 410].includes(putRes.status) || putRes.status >= 500) {
         const adopted = await reconcileUncertainCreate(repoPath, contentBytes.length, sha256, true);
         if (adopted) { uploadedMetadataObjects += 1; madeProgress = true; return adopted; }
       }
@@ -1095,12 +1149,15 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       driveBytesUploaded += contentBytes.length;
       const created = await putRes.json();
       try {
-        if (!created || typeof created.id !== 'string' || !created.id.trim()) {
+        if (!created?.id || created.id !== createIds[repoPath]) {
           throw Object.assign(new Error('DRIVE_METADATA_CONFLICT'), { code: 'DRIVE_METADATA_CONFLICT' });
         }
         validateDriveObjectStrict(created, { rootFolderId, repoPath, expectedSize: contentBytes.length, expectedSha256: sha256, isMetadata: true });
       } catch (verErr) {
-        await deleteBadUploadById(created?.id);
+        if (created?.id && created.id === createIds[repoPath]) {
+          await deleteBadUploadById(created.id);
+          delete createIds[repoPath];
+        }
         const errCode = verErr?.code === 'DRIVE_CHECKSUM_UNAVAILABLE' ? 'DRIVE_CHECKSUM_UNAVAILABLE' : 'DRIVE_CHECKSUM_MISMATCH';
         throw Object.assign(new Error(errCode), { code: errCode });
       }
@@ -1131,6 +1188,16 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
           return makeResult('IN_PROGRESS', { generationId: activeGenerationId });
         }
 
+        if (checkpoint.activeUpload?.repoPath === repoPath && !checkpoint.activeUpload.fileId) {
+          // A pre-upgrade session has no reserved ID. Do not blindly create a replacement.
+          const legacy = await findAllDriveObjectsByRepoPath(repoPath);
+          if (!validateMatchesStrict(legacy, { repoPath, sizeBytes: obj.sizeBytes, sha256: obj.sha256 })) {
+            throw Object.assign(new Error('LEGACY_UPLOAD_UNCERTAIN'), { code: 'LEGACY_UPLOAD_UNCERTAIN' });
+          }
+          checkpoint.activeUpload = null;
+          doneSet.add(repoPath);
+          continue;
+        }
         if (!(checkpoint.activeUpload && checkpoint.activeUpload.repoPath === repoPath)) {
           const matches = await findAllDriveObjectsByRepoPath(repoPath);
           const existing = validateMatchesStrict(matches, { repoPath, sizeBytes: obj.sizeBytes, sha256: obj.sha256, isMetadata: false });
@@ -1141,12 +1208,13 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
             madeProgress = true;
             continue;
           }
+          const fileId = await reserveId(repoPath);
           await assertLeaseOrAbort();
           driveCreateRequests += 1;
           const initRes = await countedFetch(`${driveUploadBase}/files?uploadType=resumable&fields=id,name,size,sha256Checksum,md5Checksum,parents,appProperties`, {
             method: 'POST',
             headers: { Authorization: `Bearer ${accessToken}`, 'content-type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'application/octet-stream', 'X-Upload-Content-Length': String(obj.sizeBytes) },
-            body: JSON.stringify({ name: repoPath.replace(/\//g, '__'), parents: [rootFolderId], appProperties: { diwanRepoPath: repoPath, diwanSha256: obj.sha256, diwanGenerationId: activeGenerationId } }),
+            body: JSON.stringify({ id: fileId, name: repoPath.replace(/\//g, '__'), parents: [rootFolderId], appProperties: { diwanRepoPath: repoPath, diwanSha256: obj.sha256, diwanGenerationId: activeGenerationId } }),
           }, { kind: 'drive' });
           if (!initRes.ok) {
             checkDriveError(initRes, await initRes.text().catch(() => ''));
@@ -1154,7 +1222,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
           }
           const sessionUrl = initRes.headers.get('location');
           if (!sessionUrl) throw Object.assign(new Error('DRIVE_MISSING_SESSION'), { code: 'DRIVE_MISSING_SESSION' });
-          checkpoint.activeUpload = { repoPath, sha256: obj.sha256, sizeBytes: obj.sizeBytes, offset: 0, sessionUrl };
+          checkpoint.activeUpload = { fileId, repoPath, sha256: obj.sha256, sizeBytes: obj.sizeBytes, offset: 0, sessionUrl };
         }
 
         while (checkpoint.activeUpload && checkpoint.activeUpload.repoPath === repoPath) {
@@ -1193,8 +1261,16 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
             }
             throw err;
           }
-          if (putRes.status === 404 || putRes.status === 410) {
+          if ([404, 409, 410].includes(putRes.status)) {
             checkpoint.activeUpload = null;
+            const adopted = await reconcileUncertainCreate(repoPath, obj.sizeBytes, obj.sha256, false);
+            if (adopted) {
+              doneSet.add(repoPath);
+              if (repairSet.delete(repoPath)) repairedObjects += 1;
+              uploadedObjects += 1;
+              madeProgress = true;
+              break;
+            }
             syncCheckpointFields();
             await saveCheckpoint(checkpoint);
             return makeResult('IN_PROGRESS', { generationId: activeGenerationId, errorCode: 'DRIVE_SESSION_EXPIRED_RESET' });
@@ -1224,12 +1300,15 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
           driveBytesUploaded += chunkBytes.length;
           const created = await putRes.json();
           try {
-            if (!created || typeof created.id !== 'string' || !created.id.trim()) {
+            if (!created?.id || created.id !== createIds[repoPath]) {
               throw Object.assign(new Error('DRIVE_IMMUTABLE_CONFLICT'), { code: 'DRIVE_IMMUTABLE_CONFLICT' });
             }
             validateDriveObjectStrict(created, { rootFolderId, repoPath, expectedSize: obj.sizeBytes, expectedSha256: obj.sha256, isMetadata: false });
           } catch (verErr) {
-            await deleteBadUploadById(created?.id);
+            if (created?.id && created.id === createIds[repoPath]) {
+              await deleteBadUploadById(created.id);
+              delete createIds[repoPath];
+            }
             checkpoint.activeUpload = null;
             const code = verErr?.code === 'DRIVE_CHECKSUM_UNAVAILABLE' ? 'DRIVE_CHECKSUM_UNAVAILABLE' : 'DRIVE_CHECKSUM_MISMATCH';
             throw Object.assign(new Error(code), { code });
@@ -1250,6 +1329,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       }
       await ensureMetadataFileIdempotent({ repoPath: manifestRepoPath, name: `generations__${activeGenerationId}__manifest.json`, contentBytes: manifestBytes, sha256: manifestSha });
       checkpoint.phase = 'VERIFYING';
+      checkpoint.verifyFence = null;
       checkpoint.verifyMode = 'PRE_COMPLETE';
       checkpoint.verifyPageToken = null;
       checkpoint.verifySeenTokens = [];
@@ -1258,8 +1338,36 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       verifiedSet = new Set();
     }
 
+    // Inventory pages belong to exactly one sweep. Keep the Drive change cursor
+    // from BEFORE its first page until publication, even across worker restarts.
+    // A null list cursor alone cannot distinguish a new sweep from a finished one.
+    const scope = [rootFolderId, activeGenerationId, manifestSha, completeSha, checkpoint.verifyMode].join(':');
+    function resetSweep() {
+      checkpoint.verifyFence = null;
+      checkpoint.verifyPageToken = null;
+      checkpoint.verifySeenTokens = [];
+      checkpoint.verifiedPaths = [];
+      checkpoint.verifyStartedAtMs = nowFn();
+      verifiedSet = new Set();
+    }
+
+    async function deferSweep() {
+      syncCheckpointFields();
+      await saveCheckpoint(checkpoint);
+      return makeResult('IN_PROGRESS', { generationId: activeGenerationId });
+    }
+
+    if (checkpoint.verifyFence?.scope !== scope || !checkpoint.verifyFence.token) {
+      resetSweep();
+      if (!hasBudget(1)) return await deferSweep();
+      const { startPageToken } = await driveGet('changes/startPageToken');
+      if (typeof startPageToken !== 'string' || !startPageToken) {
+        throw Object.assign(new Error('DRIVE_CHANGE_TOKEN_MISSING'), { code: 'DRIVE_CHANGE_TOKEN_MISSING' });
+      }
+      checkpoint.verifyFence = { scope, token: startPageToken, listed: false };
+    }
     const seenVerifyTokens = new Set(Array.isArray(checkpoint.verifySeenTokens) ? checkpoint.verifySeenTokens : []);
-    while (checkpoint.phase === 'VERIFYING') {
+    while (!checkpoint.verifyFence.listed) {
       if (!hasBudget(2)) {
         checkpoint.verifySeenTokens = Array.from(seenVerifyTokens);
         syncCheckpointFields();
@@ -1268,19 +1376,23 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       }
       const q = `'${escapeDriveQueryValue(rootFolderId)}' in parents and trashed = false`;
       const pt = checkpoint.verifyPageToken;
-      const url = `${driveApiBase}/files?q=${encodeURIComponent(q)}&pageSize=${driveListPageSize}&fields=nextPageToken,files(id,name,size,sha256Checksum,parents,trashed,appProperties)${pt ? `&pageToken=${encodeURIComponent(pt)}` : ''}`;
+      const url = `${driveApiBase}/files?q=${encodeURIComponent(q)}&pageSize=${driveListPageSize}&fields=incompleteSearch,nextPageToken,files(id,name,size,sha256Checksum,parents,trashed,appProperties)${pt ? `&pageToken=${encodeURIComponent(pt)}` : ''}`;
       const res = await countedFetch(url, { method: 'GET', headers: { Authorization: `Bearer ${accessToken}` } }, { kind: 'drive' });
       if (!res.ok) {
         checkDriveError(res, await res.text().catch(() => ''));
         throw Object.assign(new Error('DRIVE_LIST_FAILED'), { code: `DRIVE_LIST_HTTP_${res.status}` });
       }
       const data = await res.json();
-      for (const f of data.files ?? []) {
+      if (!Array.isArray(data.files) || data.incompleteSearch) {
+        throw Object.assign(new Error('DRIVE_INCOMPLETE_LIST'), { code: 'DRIVE_INCOMPLETE_LIST' });
+      }
+      for (const f of data.files) {
         const rp = f?.appProperties?.diwanRepoPath;
         if (!rp || !expectedMap.has(rp)) continue;
         const exp = expectedMap.get(rp);
         validateDriveObjectStrict(f, { rootFolderId, repoPath: rp, expectedSize: exp.sizeBytes, expectedSha256: exp.sha256, isMetadata: exp.isMetadata });
         verifiedSet.add(rp);
+        if (createIds[rp] === f.id) delete createIds[rp];
       }
       madeProgress = true;
       if (data.nextPageToken) {
@@ -1294,6 +1406,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       } else {
         checkpoint.verifyPageToken = null;
         checkpoint.verifySeenTokens = [];
+        checkpoint.verifyFence.listed = true;
         break;
       }
     }
@@ -1319,19 +1432,32 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       return makeResult('IN_PROGRESS', { generationId: activeGenerationId, errorCode: 'DRIVE_DRIFT_REPAIR_PENDING' });
     }
 
-    if (checkpoint.verifyMode !== 'DRIFT_CHECK') {
-      if (!hasBudget(3)) {
-        syncCheckpointFields();
-        await saveCheckpoint(checkpoint);
-        return makeResult('IN_PROGRESS', { generationId: activeGenerationId });
-      }
+    // Reserve enough for the change check, lookup, optional ID batch and upload.
+    // Defer just the finalization, never repeat the full inventory for budget alone.
+    const publishing = checkpoint.verifyMode !== 'DRIFT_CHECK';
+    if (!hasBudget(publishing ? 6 : 1)) return await deferSweep();
+    const token = encodeURIComponent(checkpoint.verifyFence.token);
+    const delta = await driveGet(`changes?pageToken=${token}&pageSize=1&fields=nextPageToken,newStartPageToken,changes(fileId)`);
+    if (!Array.isArray(delta.changes) || delta.changes.length || delta.nextPageToken || !delta.newStartPageToken) {
+      // Conservative invalidation also covers moves, removals and truncated feeds.
+      resetSweep();
+      return await deferSweep();
+    }
+
+    if (publishing) {
       await ensureMetadataFileIdempotent({ repoPath: completeRepoPath, name: `generations__${activeGenerationId}__COMPLETE.json`, contentBytes: completeBytes, sha256: completeSha });
+      // The recovery adapter discovers markers via list, not files.get. Do not
+      // declare success while a committed marker is still hidden from listings.
+      const visible = await findAllDriveObjectsByRepoPath(completeRepoPath, false);
+      if (!validateMatchesStrict(visible, { repoPath: completeRepoPath, sizeBytes: completeBytes.length, sha256: completeSha, isMetadata: true })) {
+        return await deferSweep();
+      }
+      delete createIds[completeRepoPath];
     }
 
     const verifiedAtMs = nowFn();
     const verifiedAtUtc = new Date(verifiedAtMs).toISOString();
-    driveVerified = true;
-    checkpoint = {
+    const completed = {
       status: 'COMPLETE',
       phase: 'IDLE',
       generationId: activeGenerationId,
@@ -1344,6 +1470,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       verifyMode: null,
       repairPaths: [],
       activeUpload: null,
+      createIds,
       metadataUploaded: true,
       progressTicks: Number(checkpoint.progressTicks ?? 0) + (madeProgress ? 1 : 0),
       consecutiveFailures: 0,
@@ -1359,7 +1486,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       health: 'HEALTHY',
       failedGenerations: checkpoint.failedGenerations ?? [],
     };
-    await saveCheckpoint(checkpoint);
+    await saveCheckpoint(completed);
     return makeResult('COMPLETE', { generationId: activeGenerationId, driveVerified: true, lastVerifiedAtUtc: verifiedAtUtc, lastKnownGoodGenerationId: activeGenerationId, health: 'HEALTHY' });
   } catch (err) {
     const code = err?.code || 'WORKER_SYNC_FAILED';

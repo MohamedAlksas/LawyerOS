@@ -657,6 +657,7 @@ export async function startGoogleDriveDouble(opts: DriveDoubleOptions): Promise<
   const expiredTokens = new Set<string>();
   const sessions = new Map<string, {
     id: string;
+    fileId?: string;
     name: string;
     parents: string[];
     appProperties: Record<string, string>;
@@ -771,6 +772,7 @@ export async function startGoogleDriveDouble(opts: DriveDoubleOptions): Promise<
         }
         createRequestCount += 1;
         const meta = JSON.parse(bodyBuf.toString('utf8') || '{}') as {
+          id?: string;
           name?: string;
           parents?: string[];
           appProperties?: Record<string, string>;
@@ -790,7 +792,12 @@ export async function startGoogleDriveDouble(opts: DriveDoubleOptions): Promise<
           return;
         }
         const uploadId = `sess-${crypto.randomBytes(8).toString('hex')}`;
+        if (meta.id && files.has(meta.id)) {
+          send(409, {}, '{}');
+          return;
+        }
         sessions.set(uploadId, {
+          fileId: meta.id,
           id: uploadId,
           name: String(meta.name || 'unnamed'),
           parents,
@@ -844,7 +851,11 @@ export async function startGoogleDriveDouble(opts: DriveDoubleOptions): Promise<
           }));
           return;
         }
-        const fileId = `drv-${idSeq++}-${crypto.randomBytes(4).toString('hex')}`;
+        const fileId = sess.fileId ?? `drv-${idSeq++}-${crypto.randomBytes(4).toString('hex')}`;
+        if (files.has(fileId)) {
+          send(409, {}, '{}');
+          return;
+        }
         const realSha = sha256Hex(fullBuf);
         const reportedSha = corruptNextChecksum ? '0'.repeat(64) : realSha;
         if (corruptNextChecksum) corruptNextChecksum = false;
@@ -915,6 +926,22 @@ export async function startGoogleDriveDouble(opts: DriveDoubleOptions): Promise<
         return;
       }
 
+      if (method === 'GET' && parsedUrl.pathname === '/drive/v3/files/generateIds') {
+        const count = Number(parsedUrl.searchParams.get('count') || 10);
+        send(200, {}, JSON.stringify({ ids: Array.from({ length: count }, () => 'reserved-' + idSeq++) }));
+        return;
+      }
+      if (method === 'GET' && parsedUrl.pathname.startsWith('/drive/v3/changes')) {
+        // Opaque test cursor changes on insertion, removal, content or metadata mutation.
+        const digest = crypto.createHash('sha256');
+        for (const f of files.values()) digest.update(JSON.stringify([f.id, f.parents, f.trashed, f.sha256Checksum, f.appProperties]));
+        const token = digest.digest('hex');
+        const changed = parsedUrl.searchParams.get('pageToken') !== token;
+        send(200, {}, JSON.stringify(parsedUrl.pathname.endsWith('/startPageToken')
+          ? { startPageToken: token }
+          : { changes: changed ? [{ fileId: 'changed' }] : [], newStartPageToken: token }));
+        return;
+      }
       if (method === 'GET' && parsedUrl.pathname === '/drive/v3/files') {
         listPollCounter += 1;
         const q = parsedUrl.searchParams.get('q') || '';
