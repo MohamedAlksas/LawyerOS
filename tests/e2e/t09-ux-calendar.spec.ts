@@ -440,13 +440,13 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     const today = getCairoTodayDateString();
     const tomorrow = addCairoDays(today, 1);
 
-    await surface.getByRole('button', { name: 'غدًا' }).click();
+    await surface.getByRole('button', { name: 'غدًا', exact: true }).click();
     await expect(surface).toBeHidden();
     await expect(page.getByTestId('schedule-hearing-submit-button')).toBeVisible();
     await expect(dateInput).toHaveAttribute('data-iso-value', tomorrow);
 
     await triggerBtn.click();
-    await surface.getByRole('button', { name: 'اليوم' }).click();
+    await surface.getByRole('button', { name: 'اليوم', exact: true }).click();
     await expect(surface).toBeHidden();
     await expect(dateInput).toHaveAttribute('data-iso-value', today);
 
@@ -476,11 +476,11 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     const taskTrigger = page.getByRole('button', { name: 'فتح التقويم' }).first();
     await taskTrigger.click();
     await expect(surface).toBeVisible();
-    await surface.getByRole('button', { name: 'اليوم' }).click();
+    await surface.getByRole('button', { name: 'اليوم', exact: true }).click();
     await expect(taskDateInput).toHaveAttribute('data-iso-value', today);
     await taskTrigger.click();
     await expect(surface).toBeVisible();
-    await surface.getByRole('button', { name: 'مسح' }).click();
+    await surface.getByRole('button', { name: 'مسح', exact: true }).click();
     await expect(surface).toBeHidden();
     await expect(taskDateInput).toHaveAttribute('data-iso-value', '');
     await expect(taskDateInput).toHaveValue('');
@@ -828,6 +828,10 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     await expect(zoomedSurface).toBeVisible();
     const zoomedGridVisible = await zoomedSurface.locator('.diwan-rdp-month-grid').isVisible();
     expect(zoomedGridVisible).toBe(true);
+    const zoomedBox = await zoomedSurface.boundingBox();
+    expect(zoomedBox).not.toBeNull();
+    expect(zoomedBox!.y).toBeGreaterThanOrEqual(-1);
+    expect(zoomedBox!.y + zoomedBox!.height).toBeLessThanOrEqual(originalViewport.height + 1);
     if (testInfo.project.name === 'desktop-1440') {
       await page.screenshot({ path: path.join(EVIDENCE_DIR, 'zoom-200.png') });
     }

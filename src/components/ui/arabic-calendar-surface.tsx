@@ -753,7 +753,7 @@ export function ArabicCalendarSurface(props: ArabicCalendarSurfaceProps) {
               restoreOnCloseRef.current = false;
             }}
             onCloseAutoFocus={handleCloseAutoFocus}
-            className="diwan-date-popover z-[62] w-[min(22rem,calc(100vw-1.5rem))] rounded-[16px] border border-[#DFE6DF] bg-white p-3 text-[#162E2A] shadow-xl outline-none print:hidden"
+            className="diwan-date-popover z-[62] w-[min(22rem,calc(100vw-1.5rem))] max-h-[min(calc(100dvh-1.5rem),var(--radix-popover-content-available-height,calc(100dvh-1.5rem)))] overflow-y-auto overscroll-contain rounded-[16px] border border-[#DFE6DF] bg-white p-3 text-[#162E2A] shadow-xl outline-none print:hidden"
           >
             <p id={descriptionId} className="sr-only">
               استخدم أزرار الأسهم للتنقل بين الأيام، PageUp وPageDown للتنقل بين الشهور، Enter للاختيار، وEscape للإغلاق.
