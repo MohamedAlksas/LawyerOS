@@ -861,5 +861,305 @@ html[data-diwan-launch="pending"] body {
     padding: 0 !important;
     width: 100% !important;
   }
+
+  .diwan-date-popover,
+  .diwan-date-sheet,
+  .diwan-date-backdrop {
+    display: none !important;
+  }
+}
+
+/* Diwan 2.3 • Shared Arabic Gregorian Date Picker & Popover */
+@keyframes diwanDatePopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.diwan-date-popover {
+  transform-origin: var(--radix-popover-content-transform-origin, top right);
+  pointer-events: auto;
+}
+
+.diwan-date-sheet {
+  pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .diwan-date-popover {
+    animation: diwanDatePopoverIn 170ms var(--ease) both;
+  }
+}
+
+.diwan-rdp {
+  --diwan-rdp-cell: 44px;
+  direction: rtl;
+  width: 100%;
+  font-family: var(--diwan-font);
+  color: var(--ink);
+}
+
+.diwan-rdp-months {
+  display: block;
+  width: 100%;
+}
+
+.diwan-rdp-month {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  grid-template-areas:
+    "prev caption next"
+    "grid grid grid";
+  align-items: center;
+  gap: 8px 4px;
+  width: 100%;
+}
+
+.diwan-rdp-prev {
+  grid-area: prev;
+}
+
+.diwan-rdp-next {
+  grid-area: next;
+}
+
+.diwan-rdp-month-caption {
+  grid-area: caption;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+.diwan-rdp-dropdowns {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.diwan-rdp-dropdown-root {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.diwan-rdp-dropdown {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  z-index: 2;
+  font-size: 1rem;
+}
+
+.diwan-rdp-caption-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid #d7e0d9;
+  background: #f5f6f2;
+  color: #162e2a;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.diwan-rdp-dropdown:hover + .diwan-rdp-caption-label {
+  background: #e9f3ed;
+  border-color: #b6c7bf;
+}
+
+.diwan-rdp-dropdown:focus-visible + .diwan-rdp-caption-label {
+  outline: 3px solid #b67a21;
+  outline-offset: 2px;
+}
+
+.diwan-rdp-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 10px;
+  border: 1px solid #d7e0d9;
+  background: #ffffff;
+  color: #15594b;
+  cursor: pointer;
+  transition: background-color 150ms var(--ease), border-color 150ms var(--ease);
+}
+
+.diwan-rdp-nav-btn:hover:not([aria-disabled="true"]) {
+  background: #e9f3ed;
+  border-color: #b6c7bf;
+}
+
+.diwan-rdp-nav-btn[aria-disabled="true"] {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.diwan-rdp-month-grid {
+  grid-area: grid;
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.diwan-rdp-weekday {
+  padding: 4px 0 6px;
+  text-align: center;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: #586e68;
+}
+
+.diwan-rdp-day {
+  padding: 1px;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.diwan-rdp-day-btn {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #162e2a;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+}
+
+.diwan-rdp-day-btn:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: #e9f3ed;
+  color: #102f2b;
+}
+
+.diwan-rdp-day-btn:focus-visible {
+  outline: 3px solid #b67a21;
+  outline-offset: 1px;
+  z-index: 2;
+}
+
+.diwan-rdp-outside .diwan-rdp-day-btn {
+  color: #74877e;
+  opacity: 0.65;
+}
+
+.diwan-rdp-today .diwan-rdp-day-btn {
+  background: #f5f9f6;
+  border-color: #15594b;
+  box-shadow: inset 0 0 0 1px #15594b;
+  font-weight: 700;
+}
+
+.diwan-rdp-today-dot {
+  position: absolute;
+  bottom: 5px;
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: #15594b;
+}
+
+.diwan-rdp-range-middle .diwan-rdp-day-btn {
+  background: #e9f3ed;
+  color: #102f2b;
+  border-radius: 0;
+  border-top: 1px dashed #15594b;
+  border-bottom: 1px dashed #15594b;
+}
+
+.diwan-rdp-selected .diwan-rdp-day-btn,
+.diwan-rdp-range-start .diwan-rdp-day-btn,
+.diwan-rdp-range-end .diwan-rdp-day-btn {
+  background: #15594b;
+  color: #ffffff;
+  border-color: #102f2b;
+  font-weight: 700;
+  opacity: 1;
+}
+
+.diwan-rdp-selected .diwan-rdp-today-dot,
+.diwan-rdp-range-start .diwan-rdp-today-dot,
+.diwan-rdp-range-end .diwan-rdp-today-dot {
+  background: #efce89;
+}
+
+.diwan-rdp-selected .diwan-rdp-day-btn:hover:not(:disabled),
+.diwan-rdp-range-start .diwan-rdp-day-btn:hover:not(:disabled),
+.diwan-rdp-range-end .diwan-rdp-day-btn:hover:not(:disabled) {
+  background: #0d473b;
+  color: #ffffff;
+}
+
+.diwan-rdp-range-start .diwan-rdp-day-btn {
+  border-start-start-radius: 12px;
+  border-end-start-radius: 12px;
+  border-start-end-radius: 4px;
+  border-end-end-radius: 4px;
+}
+
+.diwan-rdp-range-end .diwan-rdp-day-btn {
+  border-start-end-radius: 12px;
+  border-end-end-radius: 12px;
+  border-start-start-radius: 4px;
+  border-end-start-radius: 4px;
+}
+
+.diwan-rdp-range-start.diwan-rdp-range-end .diwan-rdp-day-btn {
+  border-radius: 10px;
+}
+
+.diwan-rdp-disabled .diwan-rdp-day-btn,
+.diwan-rdp-day-btn:disabled,
+.diwan-rdp-day-btn[aria-disabled="true"] {
+  color: #8b9a94;
+  text-decoration: line-through;
+  cursor: not-allowed;
+  opacity: 0.55;
+  background: transparent;
+}
+
+@media (max-width: 359px) {
+  .diwan-rdp-caption-label {
+    padding: 0 6px;
+    font-size: 0.875rem;
+  }
+  .diwan-rdp-day-btn {
+    min-width: 38px;
+    font-size: 0.875rem;
+  }
+}
+
+[data-diwan-reduced-motion="true"] .diwan-date-popover,
+[data-diwan-reduced-motion="true"] .diwan-month-slide-next,
+[data-diwan-reduced-motion="true"] .diwan-month-slide-prev {
+  animation: none !important;
+  transition: none !important;
 }
 

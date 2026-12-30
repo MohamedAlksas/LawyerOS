@@ -5,6 +5,7 @@ import { isAuthFailureResponse } from '@/components/matters/matter-ui-types';
 import { formatCairoInstantArabic } from '@/lib/cairo-date';
 import { EgpAmount, useMaskedMoney } from '@/components/finance/finance-ui-helpers';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
+import { ArabicDateRangeField } from '@/components/ui/arabic-date-range-picker';
 import type {
   ExportFormat,
   ExportJobDTO,
@@ -933,36 +934,32 @@ export function ReportsWorkspace({
         <form onSubmit={handlePreview} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {showDateRange && (
-              <>
-                <label className="block space-y-1 text-sm">
-                  <span className="font-semibold text-[#182E2A]">من تاريخ</span>
-                  <input
-                    type="date"
-                    data-testid="filter-date-from"
-                    value={dateFrom}
-                    onChange={(e) => {
-                      if (e.target.value === dateFrom) return;
-                      invalidatePreviewScope();
-                      setDateFrom(e.target.value);
-                    }}
-                    className="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
-                  />
-                </label>
-                <label className="block space-y-1 text-sm">
-                  <span className="font-semibold text-[#182E2A]">إلى تاريخ</span>
-                  <input
-                    type="date"
-                    data-testid="filter-date-to"
-                    value={dateTo}
-                    onChange={(e) => {
-                      if (e.target.value === dateTo) return;
-                      invalidatePreviewScope();
-                      setDateTo(e.target.value);
-                    }}
-                    className="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
-                  />
-                </label>
-              </>
+              <ArabicDateRangeField
+                fromTestId="filter-date-from"
+                toTestId="filter-date-to"
+                fromValue={dateFrom}
+                toValue={dateTo}
+                clearable={true}
+                onChangeFrom={(nextIso) => {
+                  if (nextIso === dateFrom) return;
+                  invalidatePreviewScope();
+                  setDateFrom(nextIso);
+                }}
+                onChangeTo={(nextIso) => {
+                  if (nextIso === dateTo) return;
+                  invalidatePreviewScope();
+                  setDateTo(nextIso);
+                }}
+                onChangeRange={(nextFrom, nextTo) => {
+                  if (nextFrom === dateFrom && nextTo === dateTo) return;
+                  invalidatePreviewScope();
+                  setDateFrom(nextFrom);
+                  setDateTo(nextTo);
+                }}
+                labelClassName="block text-sm font-semibold text-[#182E2A] mb-1"
+                inputClassName="border-[#E1E5DF] text-[#182E2A]"
+                className="sm:col-span-2"
+              />
             )}
 
             {showMatterPicker && (

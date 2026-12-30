@@ -22,6 +22,7 @@ import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } fr
 import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
 import { DiwanCheckmark, DiwanDetailsDisclosure } from '@/components/diwan-motion';
 import { IconRefresh } from '@/components/stitch-icons';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 interface FollowUpTaskItem {
   id: string;
@@ -1277,23 +1278,22 @@ export function HearingResultClient({
                 <label htmlFor="next-hearing-date-input" className="block font-bold text-[#182E2A] mb-1">
                   تاريخ الجلسة القادمة <span className="text-red-600">*</span>
                 </label>
-                <input
+                <ArabicDateField
                   id="next-hearing-date-input"
                   name="nextHearingDate"
-                  type="date"
-                  dir="ltr"
                   required
                   value={nextHearingDate}
-                  onChange={(e) => {
-                    setNextHearingDate(e.target.value);
+                  onChange={(nextIso) => {
+                    setNextHearingDate(nextIso);
                     if (validationField === 'nextHearingDate') setValidationField(null);
                   }}
                   disabled={resultFieldsDisabled}
                   min={hearingDate}
-                  aria-invalid={validationField === 'nextHearingDate'}
-                  aria-describedby={validationField === 'nextHearingDate' ? 'hearing-result-validation-error' : undefined}
-                  data-testid="next-hearing-date-input"
-                  className="w-full sm:w-64 p-2 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                  ariaInvalid={validationField === 'nextHearingDate'}
+                  ariaDescribedBy={validationField === 'nextHearingDate' ? 'hearing-result-validation-error' : undefined}
+                  dataTestId="next-hearing-date-input"
+                  className="w-full sm:w-72"
+                  inputClassName="p-2 border-[#E1E5DF] text-base sm:text-xs text-[#182E2A]"
                 />
                 <label className="mt-2 block font-bold text-[#182E2A]">
                   وقت الجلسة القادمة (اختياري)
@@ -1368,16 +1368,14 @@ export function HearingResultClient({
                         <label htmlFor={`task-due-${task.id}`} className="block text-[11px] font-semibold text-[#182E2A]">
                           تاريخ الاستحقاق (اختياري)
                         </label>
-                        <input
+                        <ArabicDateField
                           id={`task-due-${task.id}`}
-                          type="date"
-                          dir="ltr"
                           name={`task_due_${idx}`}
                           value={task.dueDate}
-                          onChange={(e) => handleUpdateTaskDue(task.id, e.target.value)}
+                          onChange={(nextIso) => handleUpdateTaskDue(task.id, nextIso)}
                           disabled={resultFieldsDisabled}
-                          data-testid={`task-due-${idx}`}
-                          className="w-full p-2 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                          dataTestId={`task-due-${idx}`}
+                          inputClassName="p-2 border-[#E1E5DF] text-base sm:text-xs text-[#182E2A]"
                         />
                       </div>
                     </div>

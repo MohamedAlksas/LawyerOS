@@ -1,6 +1,7 @@
 'use client';
 
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 import React, { Suspense, useState, useRef, useCallback, useEffect, useLayoutEffect } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -3531,18 +3532,16 @@ export function DeadlinesView({
                     <label htmlFor="deadline-date-input" className="block text-sm font-bold text-[#182E2A]">
                       التاريخ النهائي للموعد (مطلوب للاعتماد)
                     </label>
-                    <input
+                    <ArabicDateField
                       ref={dateInputRef}
                       id="deadline-date-input"
-                      data-testid="deadline-date-input"
-                      type="date"
-                      dir="ltr"
+                      dataTestId="deadline-date-input"
                       value={dueDate}
-                      onChange={(e) => setDueDate(e.target.value)}
+                      onChange={setDueDate}
                       disabled={isDraftFieldsDisabled}
-                      aria-invalid={Boolean(draftFieldErrors.dueDate)}
-                      aria-describedby={draftFieldErrors.dueDate ? 'deadline-date-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                      ariaInvalid={Boolean(draftFieldErrors.dueDate)}
+                      ariaDescribedBy={draftFieldErrors.dueDate ? 'deadline-date-error' : undefined}
+                      inputClassName="border-[#7B909B]"
                     />
                     {draftFieldErrors.dueDate && (
                       <p id="deadline-date-error" className="text-xs text-[#A4262C] font-medium mt-1">
@@ -3879,18 +3878,16 @@ export function DeadlinesView({
                     <label htmlFor="change-dl-date" className="block text-sm font-bold text-[#182E2A]">
                       التاريخ الجديد
                     </label>
-                    <input
+                    <ArabicDateField
                       ref={changeDateInputRef}
                       id="change-dl-date"
-                      data-testid="deadline-date-input"
-                      type="date"
-                      dir="ltr"
+                      dataTestId="deadline-date-input"
                       value={newDueDate}
-                      onChange={(e) => setNewDueDate(e.target.value)}
+                      onChange={setNewDueDate}
                       disabled={isSubmittingDateChange || isFrozenDateRetry}
-                      aria-invalid={dateChangeErrorField === 'dueDate'}
-                      aria-describedby={dateChangeErrorField === 'dueDate' ? 'deadline-date-change-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                      ariaInvalid={dateChangeErrorField === 'dueDate'}
+                      ariaDescribedBy={dateChangeErrorField === 'dueDate' ? 'deadline-date-change-error' : undefined}
+                      inputClassName="border-[#7B909B]"
                     />
                   </div>
                   <div className="space-y-1">
@@ -4057,18 +4054,16 @@ export function DeadlinesView({
                   <label htmlFor="deadline-completion-date-input" className="block text-sm font-bold text-[#182E2A]">
                     تاريخ التنفيذ الفعلي <span className="text-[#A4262C]">*</span>
                   </label>
-                  <input
+                  <ArabicDateField
                     ref={completionDateInputRef}
                     id="deadline-completion-date-input"
-                    data-testid="deadline-completion-date-input"
-                    type="date"
-                    dir="ltr"
+                    dataTestId="deadline-completion-date-input"
                     value={completionDate}
-                    onChange={(e) => setCompletionDate(e.target.value)}
+                    onChange={setCompletionDate}
                     disabled={isSubmittingComplete || isFrozenCompleteRetry}
-                    aria-invalid={completeErrorField === 'completionDate'}
-                    aria-describedby={completeErrorField === 'completionDate' ? 'deadline-completion-error' : undefined}
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                    ariaInvalid={completeErrorField === 'completionDate'}
+                    ariaDescribedBy={completeErrorField === 'completionDate' ? 'deadline-completion-error' : undefined}
+                    inputClassName="border-[#7B909B]"
                   />
                 </div>
 

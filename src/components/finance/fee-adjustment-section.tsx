@@ -20,6 +20,7 @@ import {
   isUncertainMutationOutcome,
 } from '@/components/productivity/productivity-ui-types';
 import { IconCheck, IconRefresh, IconWarning } from '@/components/stitch-icons';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 function createClientIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -600,15 +601,14 @@ export function FeeAdjustmentSection({
                 >
                   تاريخ التسوية <span className="text-rose-700">*</span>
                 </label>
-                <input
+                <ArabicDateField
                   id="adj-date"
-                  data-testid="adj-date-input"
-                  type="date"
-                  dir="ltr"
+                  dataTestId="adj-date-input"
+                  required
                   disabled={isSubmitting || frozenPayload !== null}
                   value={transactionDate}
-                  onChange={(e) => setTransactionDate(e.target.value)}
-                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
+                  onChange={setTransactionDate}
+                  inputClassName="text-base sm:text-sm border-[#E1E5DF] text-[#182E2A] disabled:bg-[#F3F6F8]"
                 />
               </div>
               <div className="sm:col-span-2">

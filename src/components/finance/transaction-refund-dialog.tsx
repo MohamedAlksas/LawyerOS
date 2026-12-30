@@ -10,6 +10,7 @@ import type {
 } from '@/modules/finance/finance-types';
 import { PaymentMethod } from '@/modules/finance/finance-types';
 import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 import {
   parseEgpToPiastres,
   piastresToEgpDecimalString,
@@ -664,23 +665,22 @@ export function TransactionRefundDialog({
                   >
                     تاريخ الصرف <span className="text-rose-700">*</span>
                   </label>
-                  <input
+                  <ArabicDateField
                     ref={dateInputRef}
                     id="refund-date"
-                    data-testid="refund-date-input"
-                    type="date"
-                    dir="ltr"
+                    dataTestId="refund-date-input"
+                    required
                     disabled={isSubmitting || frozenPayload !== null}
                     value={transactionDate}
-                    onChange={(e) => {
-                      setTransactionDate(e.target.value);
+                    onChange={(nextIso) => {
+                      setTransactionDate(nextIso);
                       if (fieldErrors.transactionDate) {
                         setFieldErrors((p) => ({ ...p, transactionDate: undefined }));
                       }
                     }}
-                    aria-invalid={Boolean(fieldErrors.transactionDate)}
-                    aria-describedby={fieldErrors.transactionDate ? 'refund-date-error' : undefined}
-                    className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
+                    ariaInvalid={Boolean(fieldErrors.transactionDate)}
+                    ariaDescribedBy={fieldErrors.transactionDate ? 'refund-date-error' : undefined}
+                    inputClassName="text-base sm:text-sm border-[#E1E5DF] text-[#182E2A] disabled:bg-[#F3F6F8]"
                   />
                   {fieldErrors.transactionDate && (
                     <p id="refund-date-error" role="alert" className="text-xs text-rose-700 mt-1">

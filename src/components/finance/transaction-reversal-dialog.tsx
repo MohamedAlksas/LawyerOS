@@ -8,6 +8,7 @@ import type {
   TransactionDTO,
 } from '@/modules/finance/finance-types';
 import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 import { EgpAmount } from './finance-ui-helpers';
 import {
   AccessibleDialog,
@@ -500,12 +501,11 @@ export function TransactionReversalDialog({
           >
             تاريخ قيد العكس
           </label>
-          <input
+          <ArabicDateField
             ref={dateInputRef}
             id="reversal-date-input"
-            data-testid="reversal-date-input"
-            type="date"
-            dir="ltr"
+            dataTestId="reversal-date-input"
+            required
             value={transactionDate}
             disabled={
               isSubmitting ||
@@ -514,16 +514,16 @@ export function TransactionReversalDialog({
               Boolean(previewError) ||
               !preview?.canReverse
             }
-            onChange={(e) => {
-              setTransactionDate(e.target.value);
+            onChange={(nextIso) => {
+              setTransactionDate(nextIso);
               if (fieldErrors.transactionDate) {
                 setFieldErrors((prev) => ({ ...prev, transactionDate: undefined }));
               }
               if (submitError) setSubmitError(null);
             }}
-            aria-invalid={Boolean(fieldErrors.transactionDate)}
-            aria-describedby={fieldErrors.transactionDate ? 'reversal-date-error' : undefined}
-            className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm text-[#182E2A] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+            ariaInvalid={Boolean(fieldErrors.transactionDate)}
+            ariaDescribedBy={fieldErrors.transactionDate ? 'reversal-date-error' : undefined}
+            inputClassName="border-[#E1E5DF] text-base sm:text-sm text-[#182E2A]"
           />
           {fieldErrors.transactionDate && (
             <p id="reversal-date-error" className="text-xs text-red-700 font-semibold">

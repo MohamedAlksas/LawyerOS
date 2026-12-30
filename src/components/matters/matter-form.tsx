@@ -21,6 +21,7 @@ import {
   getCairoTodayDate,
   isAuthRecoveryCode,
 } from './matter-ui-types';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 interface OptionItem {
   id: string;
@@ -670,16 +671,14 @@ export function MatterForm({
               <label htmlFor={`${formId}-openingDate`} className="block text-xs font-bold text-[#182E2A]">
                 تاريخ فتح الملف بالمكتب
               </label>
-              <input
+              <ArabicDateField
                 id={`${formId}-openingDate`}
-                type="date"
-                dir="ltr"
                 value={openingDate}
-                onChange={(e) => setOpeningDate(e.target.value)}
-                data-testid="matter-opening-date-input"
-                aria-invalid={Boolean(fieldErrors.openingDate)}
-                aria-describedby={fieldErrors.openingDate ? `${formId}-openingDate-error` : undefined}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                onChange={setOpeningDate}
+                dataTestId="matter-opening-date-input"
+                ariaInvalid={Boolean(fieldErrors.openingDate)}
+                ariaDescribedBy={fieldErrors.openingDate ? `${formId}-openingDate-error` : undefined}
+                inputClassName="text-base sm:text-sm border-[#E1E5DF] text-[#182E2A]"
               />
               {fieldErrors.openingDate && <p id={`${formId}-openingDate-error`} className="text-xs text-red-700">{fieldErrors.openingDate}</p>}
             </div>
@@ -724,16 +723,14 @@ export function MatterForm({
               <label htmlFor={`${formId}-closingDate`} className="block text-xs font-bold text-[#182E2A]">
                 تاريخ إغلاق الملف
               </label>
-              <input
+              <ArabicDateField
                 id={`${formId}-closingDate`}
-                type="date"
-                dir="ltr"
                 value={closingDate}
-                onChange={(e) => setClosingDate(e.target.value)}
-                data-testid="matter-closing-date-input"
-                aria-invalid={Boolean(fieldErrors.closingDate)}
-                aria-describedby={fieldErrors.closingDate ? `${formId}-closingDate-error` : undefined}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                onChange={setClosingDate}
+                dataTestId="matter-closing-date-input"
+                ariaInvalid={Boolean(fieldErrors.closingDate)}
+                ariaDescribedBy={fieldErrors.closingDate ? `${formId}-closingDate-error` : undefined}
+                inputClassName="text-base sm:text-sm border-[#E1E5DF] text-[#182E2A]"
               />
               {fieldErrors.closingDate && <p id={`${formId}-closingDate-error`} className="text-xs text-red-700">{fieldErrors.closingDate}</p>}
             </div>

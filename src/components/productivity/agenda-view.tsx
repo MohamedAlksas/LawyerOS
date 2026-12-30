@@ -22,6 +22,7 @@ import {
   validateStrictCalendarDate,
 } from '@/lib/cairo-date';
 import { LoadingIndicator, EmptyStateContainer } from '@/components/presentation-state';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 import {
   IconBack,
   IconCalendar,
@@ -1567,16 +1568,17 @@ export function AgendaView({
               <label htmlFor="agenda-date-input" className="sr-only">
                 تاريخ الأجندة المرجعي
               </label>
-              <input
+              <ArabicDateField
                 id="agenda-date-input"
-                data-testid="agenda-date-input"
-                type="date"
-                dir="ltr"
+                dataTestId="agenda-date-input"
                 value={anchorDate}
-                onChange={(e) => {
-                  if (e.target.value) applyFilterChange({ anchorDate: e.target.value });
+                compact
+                clearable={false}
+                onChange={(nextIso) => {
+                  if (nextIso) applyFilterChange({ anchorDate: nextIso });
                 }}
-                className="px-3 py-2 text-base bg-white border border-[#74877E] rounded-[9px] min-h-[44px] min-w-0 max-w-full w-full sm:w-auto focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                className="w-full sm:w-[12.5rem]"
+                inputClassName="border-[#74877E]"
               />
               <button
                 type="button"

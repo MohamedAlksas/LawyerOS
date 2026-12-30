@@ -20,6 +20,7 @@ import {
   getCairoCurrentWallTime,
   cairoWallTimeToUtcIso,
 } from './party-types';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 interface CommunicationNotesSectionProps {
   ownerId: string;
@@ -343,14 +344,13 @@ export function CommunicationNotesSection({
                 <label htmlFor="followUpDate" className="block text-xs font-semibold text-[#182E2A] mb-1">
                   تاريخ المتابعة المطلوب
                 </label>
-                <input
+                <ArabicDateField
                   id="followUpDate"
-                  data-testid="note-follow-up-date-input"
-                  type="date"
-                  dir="ltr"
+                  dataTestId="note-follow-up-date-input"
                   value={followUpDate}
-                  onChange={(e) => setFollowUpDate(e.target.value)}
-                  className="px-3 py-1.5 rounded-[9px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                  onChange={setFollowUpDate}
+                  className="w-full sm:w-72"
+                  inputClassName="py-1.5 border-[#A7B9C1] text-base sm:text-sm text-[#182E2A]"
                 />
               </div>
             )}
