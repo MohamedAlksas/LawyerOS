@@ -685,8 +685,10 @@ test.describe('T20 UX-B E2E: Court roll heading, Home print removal, Hearing sum
     const contract = rows[2];
     const contractLink = panel.locator(`a[href="/matters/${contract.id}"]`);
     await contractLink.click();
-    await expect(page.locator('main')).toContainText(contract.title);
-    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/matters/${contract.id}(?:[?#]|$)`));
+    await expect(page.getByRole('heading', { level: 1, name: contract.title, exact: true })).toBeVisible();
+    await page.getByTestId('nav-link-home').filter({ visible: true }).click();
+    await expect(recentTab).toBeVisible();
     await recentTab.click();
     await expect(panel.locator('a[href^="/matters/"]')).toHaveCount(1);
     await expect(contractLink.getByText(contract.label, { exact: true })).toBeVisible();
