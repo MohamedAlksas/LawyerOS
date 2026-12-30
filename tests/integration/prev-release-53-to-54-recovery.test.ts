@@ -885,7 +885,9 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
         ],
       });
 
+      // Legacy source schemas predate recovery columns. Return only the stable primary key.
       await srcPrisma.matter.create({
+        select: { id: true },
         data: {
           id: matterId,
           fileCode: `R201-${tag.slice(-6)}`,
@@ -918,6 +920,7 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
         },
       });
       await srcPrisma.proceeding.create({
+        select: { id: true },
         data: {
           id: procId,
           matterId,
@@ -929,6 +932,7 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
         },
       });
       await srcPrisma.hearing.create({
+        select: { id: true },
         data: {
           id: hearingId,
           proceedingId: procId,

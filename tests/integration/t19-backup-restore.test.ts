@@ -5718,7 +5718,9 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           { id: crypto.randomUUID(), partyId: p2Id, identificationType: 'NATIONAL_ID', ciphertext: encCur.ciphertext, iv: encCur.iv, authTag: encCur.authTag, keyId: encCur.keyId, encryptionVersion: encCur.encryptionVersion, lastFour: encCur.lastFour, createdById: uId },
         ],
       });
+      // Legacy source schemas predate recovery columns. Return only the stable primary key.
       await src52Prisma.matter.create({
+        select: { id: true },
         data: { id: mId, fileCode: `R303-${suffix.slice(-5)}`, title: 'قضية أرشيفية R3-03', kind: 'LITIGATION', status: 'ACTIVE', createdById: uId, updatedById: uId },
       });
       await src52Prisma.matterParty.create({
@@ -5728,9 +5730,11 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         data: { id: cId, name: 'محكمة الجيزة الابتدائية', nameNormalized: 'محكمه الجيزه الابتدائيه', createdById: uId, updatedById: uId },
       });
       await src52Prisma.proceeding.create({
+        select: { id: true },
         data: { id: prId, matterId: mId, courtId: cId, instance: 'FIRST_INSTANCE', status: 'ACTIVE', createdById: uId, updatedById: uId },
       });
       await src52Prisma.hearing.create({
+        select: { id: true },
         data: { id: hId, proceedingId: prId, hearingDate: new Date('2026-11-15T00:00:00.000Z'), status: 'SCHEDULED', createdById: uId, updatedById: uId },
       });
 
@@ -5859,6 +5863,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
 
       // Add a post-snapshot sentinel to source DB to prove restore comes strictly from the snapshot
       await src52Prisma.party.create({
+        select: { id: true },
         data: { id: pPostSentinelId, kind: 'PERSON', name: 'POST_SNAPSHOT_SENTINEL_R303', nameNormalized: 'post_snapshot_sentinel_r303', createdById: uId, updatedById: uId },
       });
 
