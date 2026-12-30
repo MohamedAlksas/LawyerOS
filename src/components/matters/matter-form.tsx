@@ -678,7 +678,7 @@ export function MatterForm({
                 dataTestId="matter-opening-date-input"
                 ariaInvalid={Boolean(fieldErrors.openingDate)}
                 ariaDescribedBy={fieldErrors.openingDate ? `${formId}-openingDate-error` : undefined}
-                inputClassName="text-base sm:text-sm border-[#E1E5DF] text-[#182E2A]"
+                inputClassName="text-base sm:text-sm border-[#74877E] text-[#182E2A]"
               />
               {fieldErrors.openingDate && <p id={`${formId}-openingDate-error`} className="text-xs text-red-700">{fieldErrors.openingDate}</p>}
             </div>
@@ -730,7 +730,7 @@ export function MatterForm({
                 dataTestId="matter-closing-date-input"
                 ariaInvalid={Boolean(fieldErrors.closingDate)}
                 ariaDescribedBy={fieldErrors.closingDate ? `${formId}-closingDate-error` : undefined}
-                inputClassName="text-base sm:text-sm border-[#E1E5DF] text-[#182E2A]"
+                inputClassName="text-base sm:text-sm border-[#74877E] text-[#182E2A]"
               />
               {fieldErrors.closingDate && <p id={`${formId}-closingDate-error`} className="text-xs text-red-700">{fieldErrors.closingDate}</p>}
             </div>

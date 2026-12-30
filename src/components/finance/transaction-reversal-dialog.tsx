@@ -523,7 +523,7 @@ export function TransactionReversalDialog({
             }}
             ariaInvalid={Boolean(fieldErrors.transactionDate)}
             ariaDescribedBy={fieldErrors.transactionDate ? 'reversal-date-error' : undefined}
-            inputClassName="border-[#E1E5DF] text-base sm:text-sm text-[#182E2A]"
+            inputClassName="border-[#74877E] text-base sm:text-sm text-[#182E2A]"
           />
           {fieldErrors.transactionDate && (
             <p id="reversal-date-error" className="text-xs text-red-700 font-semibold">

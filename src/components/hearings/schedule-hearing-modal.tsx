@@ -277,7 +277,7 @@ export function ScheduleHearingModal({
               ariaDescribedBy={fieldErrors.hearingDate ? 'schedule-hearing-date-error' : undefined}
               dataTestId="schedule-hearing-date-input"
               inputClassName={`p-2.5 text-base sm:text-sm text-[#182E2A] ${
-                fieldErrors.hearingDate ? 'border-red-500' : 'border-[#E1E5DF]'
+                fieldErrors.hearingDate ? 'border-red-500' : 'border-[#74877E]'
               }`}
             />
             {fieldErrors.hearingDate && (

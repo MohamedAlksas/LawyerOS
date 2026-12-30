@@ -30,6 +30,8 @@ export interface ArabicDateRangeFieldProps {
   required?: boolean;
   fromError?: string | null;
   toError?: string | null;
+  fromShowErrorTrigger?: number;
+  toShowErrorTrigger?: number;
   onValidityChange?: (side: 'from' | 'to', isValid: boolean, error: string | null) => void;
   className?: string;
   inputClassName?: string;
@@ -64,6 +66,8 @@ export function ArabicDateRangeField({
   required = false,
   fromError,
   toError,
+  fromShowErrorTrigger = 0,
+  toShowErrorTrigger = 0,
   onValidityChange,
   className,
   inputClassName,
@@ -76,19 +80,27 @@ export function ArabicDateRangeField({
   const calendarId = `${fromId ?? reactId}-range-calendar`;
   const resolvedFromId = fromId ?? `${reactId}-from`;
   const resolvedToId = toId ?? `${reactId}-to`;
+  const fromCallerErrorId = `${resolvedFromId}-caller-error`;
+  const toCallerErrorId = `${resolvedToId}-caller-error`;
 
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   const [open, setOpen] = useState(false);
   const [draftFrom, setDraftFrom] = useState('');
   const [draftTo, setDraftTo] = useState('');
+  const [syncVersion, setSyncVersion] = useState(0);
 
-  const handleOpen = useCallback(() => {
-    if (disabled) return;
-    setDraftFrom(fromValue);
-    setDraftTo(toValue);
-    setOpen(true);
-  }, [disabled, fromValue, toValue]);
+  const handleOpen = useCallback(
+    (opener: HTMLElement | null) => {
+      if (disabled) return;
+      openerRef.current = opener ?? triggerRef.current;
+      setDraftFrom(fromValue);
+      setDraftTo(toValue);
+      setOpen(true);
+    },
+    [disabled, fromValue, toValue]
+  );
 
   const handleToggle = useCallback(() => {
     if (disabled) return;
@@ -96,7 +108,7 @@ export function ArabicDateRangeField({
       setOpen(false);
       return;
     }
-    handleOpen();
+    handleOpen(triggerRef.current);
   }, [disabled, open, handleOpen]);
 
   const handleCancel = useCallback(() => {
@@ -125,17 +137,23 @@ export function ArabicDateRangeField({
       nextTo = nextFrom;
     } else if (!nextFrom && nextTo) {
       nextFrom = nextTo;
-    } else if (nextFrom && nextTo && nextFrom > nextTo) {
-      [nextFrom, nextTo] = [nextTo, nextFrom];
     }
+    setSyncVersion((v) => v + 1);
     onChangeRange(nextFrom, nextTo);
   }, [draftError, draftFrom, draftTo, onChangeRange]);
 
-  const defaultLabelClass = labelClassName ?? 'block text-xs font-medium text-[#586E68] mb-1';
+  const defaultLabelClass =
+    labelClassName ?? 'block text-[0.875rem] font-medium text-[#586E68] mb-1';
+  const resolvedFromDescribedBy = [fromAriaDescribedBy, fromError ? fromCallerErrorId : undefined]
+    .filter(Boolean)
+    .join(' ') || undefined;
+  const resolvedToDescribedBy = [toAriaDescribedBy, toError ? toCallerErrorId : undefined]
+    .filter(Boolean)
+    .join(' ') || undefined;
 
   return (
     <div ref={anchorRef} className={`flex flex-wrap items-end gap-2 min-w-0 ${className ?? ''}`}>
-      <div className="min-w-[9.5rem] flex-1">
+      <div className="w-full min-w-0 sm:w-auto sm:min-w-[9.5rem] flex-1">
         <label htmlFor={resolvedFromId} className={defaultLabelClass}>
           {fromLabel}
         </label>
@@ -153,19 +171,21 @@ export function ArabicDateRangeField({
           hideTrigger
           onRequestOpenCalendar={handleOpen}
           ariaInvalid={fromAriaInvalid}
-          ariaDescribedBy={fromAriaDescribedBy}
+          ariaDescribedBy={resolvedFromDescribedBy}
           dataTestId={fromTestId}
           inputClassName={inputClassName}
+          showErrorTrigger={fromShowErrorTrigger}
+          syncVersion={syncVersion}
           onValidityChange={(isValid, err) => onValidityChange?.('from', isValid, err)}
         />
         {fromError && (
-          <p className="mt-1 text-xs font-medium text-[#A83828]" role="alert">
+          <p id={fromCallerErrorId} className="mt-1 text-[0.875rem] font-medium text-[#A83828]" role="alert">
             {fromError}
           </p>
         )}
       </div>
 
-      <div className="min-w-[9.5rem] flex-1">
+      <div className="w-full min-w-0 sm:w-auto sm:min-w-[9.5rem] flex-1">
         <label htmlFor={resolvedToId} className={defaultLabelClass}>
           {toLabel}
         </label>
@@ -183,13 +203,15 @@ export function ArabicDateRangeField({
           hideTrigger
           onRequestOpenCalendar={handleOpen}
           ariaInvalid={toAriaInvalid}
-          ariaDescribedBy={toAriaDescribedBy}
+          ariaDescribedBy={resolvedToDescribedBy}
           dataTestId={toTestId}
           inputClassName={inputClassName}
+          showErrorTrigger={toShowErrorTrigger}
+          syncVersion={syncVersion}
           onValidityChange={(isValid, err) => onValidityChange?.('to', isValid, err)}
         />
         {toError && (
-          <p className="mt-1 text-xs font-medium text-[#A83828]" role="alert">
+          <p id={toCallerErrorId} className="mt-1 text-[0.875rem] font-medium text-[#A83828]" role="alert">
             {toError}
           </p>
         )}
@@ -205,8 +227,8 @@ export function ArabicDateRangeField({
         aria-controls={open ? calendarId : undefined}
         data-testid={rangeTriggerTestId}
         onClick={handleToggle}
-        className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-[9px] border border-[#B6C7BF] bg-white px-3 text-sm font-medium text-[#15594B] transition-colors hover:bg-[#E9F3ED] disabled:cursor-not-allowed disabled:opacity-50 print:hidden ${
-          compact ? '' : 'mb-[1.15rem]'
+        className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-[9px] border border-[#74877E] bg-white px-3 text-sm font-medium text-[#15594B] transition-colors hover:bg-[#E9F3ED] disabled:cursor-not-allowed disabled:opacity-50 print:hidden ${
+          compact ? '' : 'mb-[1.45rem]'
         }`}
       >
         <svg
@@ -234,7 +256,7 @@ export function ArabicDateRangeField({
         open={open}
         onOpenChange={setOpen}
         anchorRef={anchorRef}
-        restoreFocusRef={triggerRef}
+        restoreFocusRef={openerRef}
         rangeFromIso={draftFrom}
         rangeToIso={draftTo}
         onSelectRangeDraft={(nextFrom, nextTo) => {

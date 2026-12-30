@@ -196,6 +196,9 @@ export function CourtRollWorkspace({
   const [customDateErrorField, setCustomDateErrorField] = useState<
     CustomDateError['field'] | null
   >(null);
+  const [dateDraftErrors, setDateDraftErrors] = useState<{ from?: string; to?: string }>({});
+  const [fromErrorTrigger, setFromErrorTrigger] = useState(0);
+  const [toErrorTrigger, setToErrorTrigger] = useState(0);
 
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isValidatingPrint, setIsValidatingPrint] = useState<boolean>(false);
@@ -363,6 +366,22 @@ export function CourtRollWorkspace({
     [handleFailureResponse, setValidationError, syncUrl]
   );
 
+  const hasInvalidCustomDraft = useCallback(() => {
+    if (dateDraftErrors.from) {
+      setValidationError({ field: 'from', message: dateDraftErrors.from });
+      setFromErrorTrigger((c) => c + 1);
+      focusInvalidDateField('from');
+      return true;
+    }
+    if (dateDraftErrors.to) {
+      setValidationError({ field: 'to', message: dateDraftErrors.to });
+      setToErrorTrigger((c) => c + 1);
+      focusInvalidDateField('to');
+      return true;
+    }
+    return false;
+  }, [dateDraftErrors, setValidationError, focusInvalidDateField]);
+
   const selectPreset = (nextPreset: CourtRollDatePreset) => {
     if (isBusy) return;
     setPreset(nextPreset);
@@ -376,6 +395,7 @@ export function CourtRollWorkspace({
       syncUrl({ preset: 'CUSTOM', dateFrom: nextFrom, dateTo: nextTo, courtId });
       return;
     }
+    setDateDraftErrors({});
     setValidationError(null);
     void fetchRoll({ preset: nextPreset, dateFrom, dateTo, courtId });
   };
@@ -384,9 +404,11 @@ export function CourtRollWorkspace({
     if (isValidatingPrint || isDownloadingPdf) return;
     setCourtId(nextCourtId);
     if (preset === 'CUSTOM') {
+      if (hasInvalidCustomDraft()) return;
       const rangeErr = validateCustomRange(dateFrom, dateTo);
       if (rangeErr) {
         setValidationError(rangeErr);
+        focusInvalidDateField(rangeErr.field);
         return;
       }
     }
@@ -396,6 +418,7 @@ export function CourtRollWorkspace({
   const handleCustomSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (isBusy) return;
+    if (hasInvalidCustomDraft()) return;
     const rangeErr = validateCustomRange(dateFrom, dateTo);
     if (rangeErr) {
       setValidationError(rangeErr);
@@ -407,6 +430,7 @@ export function CourtRollWorkspace({
 
   const handleRefresh = () => {
     if (isBusy) return;
+    if (preset === 'CUSTOM' && hasInvalidCustomDraft()) return;
     void fetchRoll({ preset, dateFrom, dateTo, courtId });
   };
 
@@ -765,7 +789,22 @@ export function CourtRollWorkspace({
               onChangeRange={(nextFrom, nextTo) => {
                 setDateFrom(nextFrom);
                 setDateTo(nextTo);
+                setDateDraftErrors({});
                 if (customDateError) setValidationError(validateCustomRange(nextFrom, nextTo));
+              }}
+              fromShowErrorTrigger={fromErrorTrigger}
+              toShowErrorTrigger={toErrorTrigger}
+              onValidityChange={(side, isValid, err) => {
+                setDateDraftErrors((prev) => {
+                  if (isValid) {
+                    if (!(side in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[side];
+                    return next;
+                  }
+                  const msg = err ?? 'تاريخ غير صالح.';
+                  return prev[side] === msg ? prev : { ...prev, [side]: msg };
+                });
               }}
               labelClassName="block text-sm font-bold text-[#162E2A] mb-1"
               inputClassName="border-[#74877E] text-[#162E2A] rounded-[10px]"

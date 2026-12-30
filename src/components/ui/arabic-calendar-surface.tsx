@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Popover from '@radix-ui/react-popover';
 import {
@@ -21,6 +21,7 @@ import {
   EGYPTIAN_WEEKDAYS_SHORT_SAT_FIRST,
   dateToCairoIso,
   formatCairoAccessibleDayLabel,
+  formatIsoMonthYearArabic,
   formatIsoToArabicDmy,
   getCairoTodayAndTomorrow,
   isIsoWithinBounds,
@@ -200,6 +201,8 @@ export function ArabicCalendarSurface(props: ArabicCalendarSurfaceProps) {
     title,
   } = props;
 
+  const reactId = useId();
+  const descriptionId = `${id ?? reactId}-calendar-desc`;
   const isMobile = useIsMobileCalendarViewport();
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
   const [insideDialog, setInsideDialog] = useState(false);
@@ -366,11 +369,18 @@ export function ArabicCalendarSurface(props: ArabicCalendarSurfaceProps) {
           rangeMiddle: Boolean(modifiers.range_middle),
           disabled: Boolean(modifiers.disabled),
         }),
-      labelPrevious: () => 'الشهر السابق',
-      labelNext: () => 'الشهر التالي',
+      labelPrevious: (month: Date | undefined) =>
+        month
+          ? `الشهر السابق، ${formatIsoMonthYearArabic(dateToCairoIso(month))}`
+          : 'الشهر السابق',
+      labelNext: (month: Date | undefined) =>
+        month
+          ? `الشهر التالي، ${formatIsoMonthYearArabic(dateToCairoIso(month))}`
+          : 'الشهر التالي',
       labelMonthDropdown: () => 'اختر الشهر',
       labelYearDropdown: () => 'اختر السنة',
-      labelGrid: () => 'تقويم اختيار التاريخ',
+      labelGrid: (month: Date) =>
+        `تقويم ${formatIsoMonthYearArabic(dateToCairoIso(month))}`,
     }),
     []
   );
@@ -457,9 +467,9 @@ export function ArabicCalendarSurface(props: ArabicCalendarSurfaceProps) {
       {props.mode === 'single' ? (
         <DayPicker
           mode="single"
+          required
           selected={singleSelectedTz}
-          onSelect={(date) => {
-            if (!date) return;
+          onSelect={(date: Date) => {
             handleSinglePick(dateToCairoIso(date));
           }}
           locale={arEG}
@@ -635,7 +645,7 @@ export function ArabicCalendarSurface(props: ArabicCalendarSurfaceProps) {
         {mountedRoot && open && (
           <Dialog.Portal container={mountedRoot}>
             <Dialog.Overlay
-              className="diwan-backdrop-in fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden"
+              className="diwan-date-backdrop diwan-backdrop-in fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden"
               style={{ pointerEvents: 'auto' }}
             />
             <Dialog.Content
@@ -652,7 +662,7 @@ export function ArabicCalendarSurface(props: ArabicCalendarSurfaceProps) {
                 restoreOnCloseRef.current = false;
               }}
               onCloseAutoFocus={handleCloseAutoFocus}
-              className="diwan-sheet-in fixed inset-x-0 bottom-0 z-[61] max-h-[85dvh] overflow-y-auto rounded-t-[20px] border-t border-[#DFE6DF] bg-white px-3 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] text-[#162E2A] shadow-2xl outline-none print:hidden"
+              className="diwan-date-sheet diwan-sheet-in fixed inset-x-0 bottom-0 z-[61] max-h-[85dvh] overflow-y-auto rounded-t-[20px] border-t border-[#DFE6DF] bg-white px-3 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] text-[#162E2A] shadow-2xl outline-none print:hidden"
             >
               <div
                 aria-hidden="true"
@@ -663,7 +673,7 @@ export function ArabicCalendarSurface(props: ArabicCalendarSurfaceProps) {
                   {title}
                 </Dialog.Title>
                 <Dialog.Description className="sr-only">
-                  استخدم أزرار الأسهم أو القوائم لاختيار التاريخ الميلادي بتوقيت القاهرة.
+                  استخدم أزرار الأسهم للتنقل بين الأيام، PageUp وPageDown للتنقل بين الشهور، Enter للاختيار، وEscape للإغلاق.
                 </Dialog.Description>
                 <button
                   type="button"
@@ -720,6 +730,7 @@ export function ArabicCalendarSurface(props: ArabicCalendarSurfaceProps) {
             collisionPadding={12}
             avoidCollisions={true}
             aria-label={title}
+            aria-describedby={descriptionId}
             style={{ pointerEvents: 'auto' }}
             onEscapeKeyDown={(e) => {
               e.stopPropagation();
@@ -744,6 +755,9 @@ export function ArabicCalendarSurface(props: ArabicCalendarSurfaceProps) {
             onCloseAutoFocus={handleCloseAutoFocus}
             className="diwan-date-popover z-[62] w-[min(22rem,calc(100vw-1.5rem))] rounded-[16px] border border-[#DFE6DF] bg-white p-3 text-[#162E2A] shadow-xl outline-none print:hidden"
           >
+            <p id={descriptionId} className="sr-only">
+              استخدم أزرار الأسهم للتنقل بين الأيام، PageUp وPageDown للتنقل بين الشهور، Enter للاختيار، وEscape للإغلاق.
+            </p>
             {renderBody()}
           </Popover.Content>
         </Popover.Portal>

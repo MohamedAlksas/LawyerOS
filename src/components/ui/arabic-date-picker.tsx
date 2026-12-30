@@ -4,8 +4,19 @@ import React, { forwardRef, useCallback, useEffect, useId, useRef, useState } fr
 import { ArabicCalendarSurface } from '@/components/ui/arabic-calendar-surface';
 import {
   formatIsoToArabicDmy,
+  normalizeToAsciiDigits,
   parseArabicDateInput,
+  stripDirectionalMarks,
 } from '@/lib/arabic-date-input';
+
+const DMY_PREFIX_RE = /^\s*\d{1,2}(?:([/.-])\s*\d{0,2}(?:\1\s*\d{0,3})?)?\s*$/;
+const ISO_PREFIX_RE = /^\s*\d{3,4}(?:([/.-])\s*\d{0,2}(?:\1\s*0?)?)?\s*$/;
+
+function isDateInputPrefix(raw: string): boolean {
+  const cleaned = normalizeToAsciiDigits(stripDirectionalMarks(raw)).trim();
+  if (!cleaned) return false;
+  return DMY_PREFIX_RE.test(cleaned) || ISO_PREFIX_RE.test(cleaned);
+}
 
 export interface ArabicDateFieldProps {
   id?: string;
@@ -29,7 +40,9 @@ export interface ArabicDateFieldProps {
   onValidityChange?: (isValid: boolean, error: string | null) => void;
   onBlur?: (e: React.FocusEvent<HTMLInputElement>) => void;
   hideTrigger?: boolean;
-  onRequestOpenCalendar?: () => void;
+  onRequestOpenCalendar?: (opener: HTMLElement | null) => void;
+  showErrorTrigger?: number;
+  syncVersion?: number;
 }
 
 export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps>(
@@ -57,6 +70,8 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
       onBlur,
       hideTrigger = false,
       onRequestOpenCalendar,
+      showErrorTrigger = 0,
+      syncVersion = 0,
     },
     forwardedRef
   ) {
@@ -72,18 +87,28 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
     const openerRef = useRef<HTMLElement | null>(null);
     const isFocusedRef = useRef(false);
     const localErrorRef = useRef<string | null>(null);
+    const onValidityChangeRef = useRef(onValidityChange);
+    onValidityChangeRef.current = onValidityChange;
 
     const [rawText, setRawText] = useState<string>(() => formatIsoToArabicDmy(value));
     const [localError, setLocalError] = useState<string | null>(null);
+    const [errorVisible, setErrorVisible] = useState(false);
     const [open, setOpen] = useState(false);
 
     const valueRef = useRef(value);
+    const rawTextRef = useRef(rawText);
     const prevValueRef = useRef(value);
+    const prevMinRef = useRef(min);
+    const prevMaxRef = useRef(max);
+    const prevSyncVersionRef = useRef(syncVersion);
+    const prevShowErrorTriggerRef = useRef(showErrorTrigger);
     valueRef.current = value;
+    rawTextRef.current = rawText;
 
-    const setErrorState = useCallback((nextError: string | null) => {
+    const setErrorState = useCallback((nextError: string | null, visible: boolean) => {
       localErrorRef.current = nextError;
       setLocalError(nextError);
+      setErrorVisible(Boolean(nextError) && visible);
       const inputEl = localInputRef.current;
       if (inputEl) {
         inputEl.setCustomValidity(nextError ?? '');
@@ -102,30 +127,70 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
       [forwardedRef]
     );
 
-    // Sync display text when external value prop changes, without clobbering active typing
-    // if the user's raw text already parses to that exact committed ISO date.
+    // Synchronize external value / syncVersion changes, and re-validate on min/max changes
+    // without wiping an unfocused invalid draft.
     useEffect(() => {
       const valueChanged = prevValueRef.current !== value;
+      const boundsChanged = prevMinRef.current !== min || prevMaxRef.current !== max;
+      const syncChanged = prevSyncVersionRef.current !== syncVersion;
       prevValueRef.current = value;
-      if (isFocusedRef.current && !valueChanged) {
+      prevMinRef.current = min;
+      prevMaxRef.current = max;
+      prevSyncVersionRef.current = syncVersion;
+
+      if (syncChanged) {
+        setRawText(formatIsoToArabicDmy(value));
+        if (localErrorRef.current !== null) {
+          setErrorState(null, false);
+          onValidityChangeRef.current?.(true, null);
+        }
         return;
       }
-      if (isFocusedRef.current) {
-        const parsedCurrent = parseArabicDateInput(rawText, { min, max });
-        if (
-          (parsedCurrent.status === 'valid' && parsedCurrent.iso === value) ||
-          (parsedCurrent.status === 'empty' && value === '')
-        ) {
-          return;
+
+      if (valueChanged) {
+        if (isFocusedRef.current) {
+          const parsedCurrent = parseArabicDateInput(rawTextRef.current, { min, max });
+          if (
+            (parsedCurrent.status === 'valid' && parsedCurrent.iso === value) ||
+            (parsedCurrent.status === 'empty' && value === '')
+          ) {
+            return;
+          }
+        }
+        setRawText(formatIsoToArabicDmy(value));
+        if (localErrorRef.current !== null) {
+          setErrorState(null, false);
+          onValidityChangeRef.current?.(true, null);
+        }
+        return;
+      }
+
+      if (boundsChanged && rawTextRef.current.trim()) {
+        const reparsed = parseArabicDateInput(rawTextRef.current, { min, max });
+        if (reparsed.status === 'valid' || reparsed.status === 'empty') {
+          if (localErrorRef.current !== null) {
+            setErrorState(null, false);
+            onValidityChangeRef.current?.(true, null);
+          }
+        } else {
+          const showNow =
+            reparsed.status === 'out_of_bounds' ||
+            !isFocusedRef.current ||
+            !isDateInputPrefix(rawTextRef.current);
+          setErrorState(reparsed.error, showNow);
+          onValidityChangeRef.current?.(false, reparsed.error);
         }
       }
-      setRawText(formatIsoToArabicDmy(value));
-      if (localErrorRef.current !== null) {
-        setErrorState(null);
-        onValidityChange?.(true, null);
+    }, [value, min, max, syncVersion, setErrorState]);
+
+    // Allow non-form callers to force revealing a suppressed partial-prefix error on Save/Confirm/Approve.
+    useEffect(() => {
+      if (prevShowErrorTriggerRef.current === showErrorTrigger) return;
+      prevShowErrorTriggerRef.current = showErrorTrigger;
+      if (localErrorRef.current) {
+        setErrorVisible(true);
       }
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [value, min, max]);
+    }, [showErrorTrigger]);
 
     // Capture-phase submit blocking (works even on <form noValidate>) + form reset handling.
     useEffect(() => {
@@ -138,13 +203,14 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
         if (inputEl.disabled || inputEl.matches(':disabled')) return;
         e.preventDefault();
         e.stopImmediatePropagation();
+        setErrorVisible(true);
         inputEl.focus();
       };
 
       const handleReset = () => {
         setRawText(formatIsoToArabicDmy(valueRef.current));
-        setErrorState(null);
-        onValidityChange?.(true, null);
+        setErrorState(null, false);
+        onValidityChangeRef.current?.(true, null);
       };
 
       form.addEventListener('submit', handleSubmit, true);
@@ -153,7 +219,7 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
         form.removeEventListener('submit', handleSubmit, true);
         form.removeEventListener('reset', handleReset);
       };
-    }, [setErrorState, onValidityChange]);
+    }, [setErrorState]);
 
     const isEffectivelyDisabled = useCallback(() => {
       return disabled || readOnly || Boolean(localInputRef.current?.matches(':disabled'));
@@ -163,7 +229,7 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
       (opener: HTMLElement | null) => {
         if (isEffectivelyDisabled()) return;
         if (onRequestOpenCalendar) {
-          onRequestOpenCalendar();
+          onRequestOpenCalendar(opener);
           return;
         }
         openerRef.current = opener;
@@ -179,8 +245,8 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
         const parsed = parseArabicDateInput(nextRaw, { min, max });
 
         if (parsed.status === 'empty') {
-          setErrorState(null);
-          onValidityChange?.(true, null);
+          setErrorState(null, false);
+          onValidityChangeRef.current?.(true, null);
           if (value !== '') {
             onChange('');
           }
@@ -188,16 +254,21 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
         }
 
         if (parsed.status === 'valid') {
-          setErrorState(null);
-          onValidityChange?.(true, null);
+          setErrorState(null, false);
+          onValidityChangeRef.current?.(true, null);
           onChange(parsed.iso);
           return;
         }
 
-        setErrorState(parsed.error);
-        onValidityChange?.(false, parsed.error);
+        // Suppress assertive role="alert" while actively typing a valid incomplete prefix.
+        const shouldShowAlert =
+          parsed.status === 'out_of_bounds' ||
+          !isFocusedRef.current ||
+          !isDateInputPrefix(nextRaw);
+        setErrorState(parsed.error, shouldShowAlert);
+        onValidityChangeRef.current?.(false, parsed.error);
       },
-      [min, max, value, onChange, onValidityChange, setErrorState]
+      [min, max, value, onChange, setErrorState]
     );
 
     const handleFocus = useCallback(() => {
@@ -207,26 +278,26 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
     const handleBlur = useCallback(
       (e: React.FocusEvent<HTMLInputElement>) => {
         isFocusedRef.current = false;
-        const parsed = parseArabicDateInput(rawText, { min, max });
+        const parsed = parseArabicDateInput(rawTextRef.current, { min, max });
         if (parsed.status === 'valid') {
           setRawText(formatIsoToArabicDmy(parsed.iso));
           if (localErrorRef.current !== null) {
-            setErrorState(null);
-            onValidityChange?.(true, null);
+            setErrorState(null, false);
+            onValidityChangeRef.current?.(true, null);
           }
         } else if (parsed.status === 'empty') {
           setRawText('');
           if (localErrorRef.current !== null) {
-            setErrorState(null);
-            onValidityChange?.(true, null);
+            setErrorState(null, false);
+            onValidityChangeRef.current?.(true, null);
           }
         } else {
-          setErrorState(parsed.error);
-          onValidityChange?.(false, parsed.error);
+          setErrorState(parsed.error, true);
+          onValidityChangeRef.current?.(false, parsed.error);
         }
         onBlur?.(e);
       },
-      [rawText, min, max, setErrorState, onValidityChange, onBlur]
+      [min, max, setErrorState, onBlur]
     );
 
     const handleKeyDown = useCallback(
@@ -244,27 +315,28 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
     const handleSelectSingle = useCallback(
       (nextIso: string) => {
         setRawText(formatIsoToArabicDmy(nextIso));
-        setErrorState(null);
-        onValidityChange?.(true, null);
+        setErrorState(null, false);
+        onValidityChangeRef.current?.(true, null);
         onChange(nextIso);
       },
-      [onChange, onValidityChange, setErrorState]
+      [onChange, setErrorState]
     );
 
     const handleClear = useCallback(() => {
       setRawText('');
-      setErrorState(null);
-      onValidityChange?.(true, null);
+      setErrorState(null, false);
+      onValidityChangeRef.current?.(true, null);
       onChange('');
-    }, [onChange, onValidityChange, setErrorState]);
+    }, [onChange, setErrorState]);
 
+    const visibleLocalError = errorVisible ? localError : null;
     const describedByParts = [
       ariaDescribedBy,
       hintId,
-      localError ? errorId : undefined,
+      visibleLocalError ? errorId : undefined,
     ].filter(Boolean);
     const describedBy = describedByParts.length > 0 ? describedByParts.join(' ') : undefined;
-    const effectiveInvalid = Boolean(localError) || Boolean(ariaInvalid);
+    const effectiveInvalid = Boolean(visibleLocalError) || Boolean(ariaInvalid);
     const isoTransportValue = localError ? '' : value;
 
     return (
@@ -285,16 +357,16 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
             required={required}
             disabled={disabled}
             readOnly={readOnly}
-            placeholder={placeholder ?? 'يوم/شهر/سنة'}
-            title={compact ? 'صيغة التاريخ: يوم/شهر/سنة مثل ٢٥/١٢/٢٠٢٦' : undefined}
+            placeholder={placeholder ?? '٢٥/١٢/٢٠٢٦'}
+            title={compact ? 'مثال: ٢٥/١٢/٢٠٢٦ (يوم ثم شهر ثم سنة)' : undefined}
             aria-label={ariaLabel}
             aria-invalid={effectiveInvalid || undefined}
             aria-describedby={describedBy}
             data-testid={dataTestId}
             data-iso-value={isoTransportValue}
-            className={`min-h-[44px] min-w-0 flex-1 rounded-[9px] border bg-white px-3 py-2 text-right text-base text-[#162E2A] placeholder:text-[#74877E] transition-colors focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:bg-[#F5F6F2] disabled:text-[#586E68] ${
-              effectiveInvalid ? 'border-[#A83828] bg-[#FCECE8]/40' : 'border-[#B6C7BF]'
-            } ${inputClassName ?? ''}`}
+            className={`min-h-[44px] min-w-0 flex-1 rounded-[9px] border border-[#74877E] bg-white px-3 py-2 text-right text-base text-[#162E2A] placeholder:text-[#586E68] transition-colors focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:bg-[#F5F6F2] disabled:text-[#586E68] ${
+              inputClassName ?? ''
+            } ${effectiveInvalid ? 'border-[#A83828] bg-[#FCECE8]/40' : ''}`}
           />
           {!hideTrigger && (
             <button
@@ -306,7 +378,7 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
               aria-haspopup="dialog"
               aria-controls={open ? calendarId : undefined}
               onClick={() => openCalendarFrom(triggerRef.current)}
-              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[9px] border border-[#B6C7BF] bg-white text-[#15594B] transition-colors hover:bg-[#E9F3ED] disabled:cursor-not-allowed disabled:opacity-50 print:hidden"
+              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[9px] border border-[#74877E] bg-white text-[#15594B] transition-colors hover:bg-[#E9F3ED] disabled:cursor-not-allowed disabled:opacity-50 print:hidden"
             >
               <svg
                 aria-hidden="true"
@@ -337,23 +409,23 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
           className={
             compact
               ? 'sr-only'
-              : 'mt-0.5 block text-[0.75rem] leading-snug text-[#586E68] print:hidden'
+              : 'mt-0.5 block text-[0.875rem] leading-snug text-[#586E68] print:hidden'
           }
         >
-          صيغة التاريخ: يوم/شهر/سنة
+          مثال: <bdi dir="ltr">٢٥/١٢/٢٠٢٦</bdi> (يوم ثم شهر ثم سنة)
         </span>
 
-        {localError && (
+        {visibleLocalError && (
           <p
             id={errorId}
             role="alert"
             className={
               compact
-                ? 'absolute right-0 top-full z-30 mt-1 w-[min(18rem,calc(100vw-2rem))] rounded-[9px] border border-[#E7C6BF] bg-[#FCECE8] px-2.5 py-1.5 text-xs font-medium text-[#A83828] shadow-md print:hidden'
-                : 'mt-1 text-xs font-medium text-[#A83828] print:hidden'
+                ? 'absolute right-0 top-full z-40 mt-1 w-[min(18rem,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] rounded-[9px] border border-[#E7C6BF] bg-[#FCECE8] px-2.5 py-1.5 text-[0.875rem] font-medium text-[#A83828] shadow-md print:hidden'
+                : 'mt-1 text-[0.875rem] font-medium text-[#A83828] print:hidden'
             }
           >
-            {localError}
+            {visibleLocalError}
           </p>
         )}
 

@@ -350,7 +350,7 @@ export function CommunicationNotesSection({
                   value={followUpDate}
                   onChange={setFollowUpDate}
                   className="w-full sm:w-72"
-                  inputClassName="py-1.5 border-[#A7B9C1] text-base sm:text-sm text-[#182E2A]"
+                  inputClassName="py-1.5 border-[#74877E] text-base sm:text-sm text-[#182E2A]"
                 />
               </div>
             )}

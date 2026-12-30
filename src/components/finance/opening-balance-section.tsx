@@ -414,7 +414,7 @@ export function OpeningBalanceSection({
                 setCutoverDate(nextIso);
                 setFrozenPayload(null);
               }}
-              inputClassName="border-[#C3D1D7] text-base sm:text-sm text-[#182E2A] disabled:bg-[#F3F6F8]"
+              inputClassName="border-[#74877E] text-base sm:text-sm text-[#182E2A] disabled:bg-[#F3F6F8]"
             />
           </div>
 

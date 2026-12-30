@@ -1185,7 +1185,7 @@ export function ProceedingForm({
                 dataTestId="proceeding-filing-date-input"
                 ariaInvalid={Boolean(fieldErrors.filingDate)}
                 ariaDescribedBy={fieldErrors.filingDate ? `${formId}-filingDate-error` : undefined}
-                inputClassName="text-base sm:text-sm border-[#E1E5DF] text-[#182E2A]"
+                inputClassName="text-base sm:text-sm border-[#74877E] text-[#182E2A]"
               />
               {renderFieldError('filingDate')}
             </div>

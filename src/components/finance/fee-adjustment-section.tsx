@@ -608,7 +608,7 @@ export function FeeAdjustmentSection({
                   disabled={isSubmitting || frozenPayload !== null}
                   value={transactionDate}
                   onChange={setTransactionDate}
-                  inputClassName="text-base sm:text-sm border-[#E1E5DF] text-[#182E2A] disabled:bg-[#F3F6F8]"
+                  inputClassName="text-base sm:text-sm border-[#74877E] text-[#182E2A] disabled:bg-[#F3F6F8]"
                 />
               </div>
               <div className="sm:col-span-2">

@@ -202,6 +202,7 @@ export function FinanceWorkspace({
   const [approvingAgreementId, setApprovingAgreementId] = useState<string | null>(null);
   const [approveDate, setApproveDate] = useState(defaultDate);
   const [dateValidityErrors, setDateValidityErrors] = useState<Record<string, string>>({});
+  const [approveDateErrorTrigger, setApproveDateErrorTrigger] = useState(0);
   const setDateValidityError = (key: string, isValid: boolean, error: string | null) => {
     setDateValidityErrors((prev) => {
       if (isValid) {
@@ -1013,11 +1014,17 @@ export function FinanceWorkspace({
     }
 
     if (Object.keys(nextErrors).length > 0) {
+      const hasDateValidityError = Boolean(
+        dateValidityErrors['approve-tx-date'] ||
+          approveInstallments.some((row) => dateValidityErrors[`inst-due-${row.key}`])
+      );
+      if (hasDateValidityError) {
+        setApproveDateErrorTrigger((c) => c + 1);
+      }
       setSessionExpired(false);
       setFieldErrors(nextErrors);
       setActionError(
-        dateValidityErrors['approve-tx-date'] ||
-          approveInstallments.some((row) => dateValidityErrors[`inst-due-${row.key}`])
+        hasDateValidityError
           ? 'تحقق من صحة التواريخ المدخلة قبل اعتماد الاتفاق.'
           : 'يجب أن يحتوي كل قسط على وصف صحيح ومبلغ موجب.'
       );
@@ -2219,7 +2226,7 @@ export function FinanceWorkspace({
                   ariaInvalid={Boolean(fieldErrors['draft-date-input'])}
                   ariaDescribedBy={fieldErrors['draft-date-input'] ? 'draft-date-input-error' : undefined}
                   onChange={setDraftDate}
-                  inputClassName="border-[#E1E5DF] text-base sm:text-sm text-[#182E2A]"
+                  inputClassName="border-[#74877E] text-base sm:text-sm text-[#182E2A]"
                 />
                 {fieldErrors['draft-date-input'] && (
                   <p id="draft-date-input-error" className="text-xs text-[#A4262C]">
@@ -2588,7 +2595,11 @@ export function FinanceWorkspace({
                               value={row.dueDate}
                               ariaInvalid={Boolean(fieldErrors[`inst-due-${row.key}`])}
                               ariaDescribedBy={
-                                fieldErrors[`inst-due-${row.key}`] ? `inst-due-${row.key}-error` : undefined
+                                fieldErrors[`inst-due-${row.key}`] &&
+                                fieldErrors[`inst-due-${row.key}`] !==
+                                  dateValidityErrors[`inst-due-${row.key}`]
+                                  ? `inst-due-${row.key}-error`
+                                  : undefined
                               }
                               onChange={(nextIso) =>
                                 setApproveInstallments((prev) =>
@@ -2598,10 +2609,13 @@ export function FinanceWorkspace({
                               onValidityChange={(isValid, err) =>
                                 setDateValidityError(`inst-due-${row.key}`, isValid, err)
                               }
-                              inputClassName="px-2.5 border-[#E1E5DF] text-base sm:text-sm"
+                              showErrorTrigger={approveDateErrorTrigger}
+                              inputClassName="px-2.5 border-[#74877E] text-base sm:text-sm"
                             />
-                            {fieldErrors[`inst-due-${row.key}`] && (
-                              <p id={`inst-due-${row.key}-error`} className="text-xs text-[#A4262C]">
+                            {fieldErrors[`inst-due-${row.key}`] &&
+                              fieldErrors[`inst-due-${row.key}`] !==
+                                dateValidityErrors[`inst-due-${row.key}`] && (
+                              <p id={`inst-due-${row.key}-error`} className="text-[0.875rem] text-[#A4262C]">
                                 {fieldErrors[`inst-due-${row.key}`]}
                               </p>
                             )}
@@ -2649,16 +2663,25 @@ export function FinanceWorkspace({
                           required
                           value={approveDate}
                           ariaInvalid={Boolean(fieldErrors['approve-tx-date'])}
-                          ariaDescribedBy={fieldErrors['approve-tx-date'] ? 'approve-tx-date-error' : undefined}
+                          ariaDescribedBy={
+                            fieldErrors['approve-tx-date'] &&
+                            fieldErrors['approve-tx-date'] !==
+                              dateValidityErrors['approve-tx-date']
+                              ? 'approve-tx-date-error'
+                              : undefined
+                          }
                           onChange={setApproveDate}
                           onValidityChange={(isValid, err) =>
                             setDateValidityError('approve-tx-date', isValid, err)
                           }
+                          showErrorTrigger={approveDateErrorTrigger}
                           className="w-full sm:w-56"
-                          inputClassName="px-2.5 py-1.5 border-[#E1E5DF] text-base sm:text-sm"
+                          inputClassName="px-2.5 py-1.5 border-[#74877E] text-base sm:text-sm"
                         />
-                        {fieldErrors['approve-tx-date'] && (
-                          <p id="approve-tx-date-error" className="text-xs text-[#A4262C]">
+                        {fieldErrors['approve-tx-date'] &&
+                          fieldErrors['approve-tx-date'] !==
+                            dateValidityErrors['approve-tx-date'] && (
+                          <p id="approve-tx-date-error" className="text-[0.875rem] text-[#A4262C]">
                             {fieldErrors['approve-tx-date']}
                           </p>
                         )}
@@ -2944,7 +2967,7 @@ export function FinanceWorkspace({
                     ariaInvalid={Boolean(fieldErrors['pay-date-input'])}
                     ariaDescribedBy={fieldErrors['pay-date-input'] ? 'pay-date-input-error' : undefined}
                     onChange={setPayDate}
-                    inputClassName="border-[#E1E5DF] text-base sm:text-sm disabled:opacity-60"
+                    inputClassName="border-[#74877E] text-base sm:text-sm disabled:opacity-60"
                   />
                   {fieldErrors['pay-date-input'] && (
                     <p id="pay-date-input-error" className="text-xs text-[#A4262C]">

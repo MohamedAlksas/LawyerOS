@@ -293,7 +293,7 @@ export function RescheduleHearingModal({
               ariaDescribedBy={fieldErrors.newHearingDate ? 'reschedule-new-date-error' : undefined}
               dataTestId="reschedule-new-date-input"
               inputClassName={`p-2.5 text-base sm:text-sm text-[#182E2A] ${
-                fieldErrors.newHearingDate ? 'border-red-500' : 'border-[#E1E5DF]'
+                fieldErrors.newHearingDate ? 'border-red-500' : 'border-[#74877E]'
               }`}
             />
             {fieldErrors.newHearingDate && (
@@ -429,7 +429,7 @@ export function RescheduleHearingModal({
                             ? { ...change, dueDate: nextIso || null } : change));
                         }}
                         className="mt-1.5"
-                        inputClassName="p-2 border-[#E1E5DF] text-base sm:text-sm text-[#182E2A]"
+                        inputClassName="p-2 border-[#74877E] text-base sm:text-sm text-[#182E2A]"
                       />
                     )}
                   </div>

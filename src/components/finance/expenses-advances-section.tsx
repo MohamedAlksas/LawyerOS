@@ -924,7 +924,7 @@ export function ExpensesAdvancesSection({
                 value={expDate}
                 onChange={setExpDate}
                 required
-                inputClassName="border-[#E1E5DF] text-base sm:text-sm"
+                inputClassName="border-[#74877E] text-base sm:text-sm"
               />
             </div>
           </div>
@@ -1213,7 +1213,7 @@ export function ExpensesAdvancesSection({
                 value={advDate}
                 onChange={setAdvDate}
                 required
-                inputClassName="border-[#E1E5DF] text-base sm:text-sm"
+                inputClassName="border-[#74877E] text-base sm:text-sm"
               />
             </div>
             <div>
@@ -1313,7 +1313,7 @@ export function ExpensesAdvancesSection({
             </div>
             <div>
               <label htmlFor="reimb-date" className="block text-xs font-semibold mb-1">تاريخ السداد</label>
-              <ArabicDateField id="reimb-date" value={reimbDate} onChange={setReimbDate} required inputClassName="border-[#E1E5DF] text-base sm:text-sm" />
+              <ArabicDateField id="reimb-date" value={reimbDate} onChange={setReimbDate} required inputClassName="border-[#74877E] text-base sm:text-sm" />
             </div>
             <div>
               <label htmlFor="reimb-method" className="block text-xs font-semibold mb-1">وسيلة السداد</label>
@@ -1454,7 +1454,7 @@ export function ExpensesAdvancesSection({
             </div>
             <div>
               <label htmlFor="atf-date" className="block text-xs font-semibold mb-1">التاريخ</label>
-              <ArabicDateField id="atf-date" value={atfDate} onChange={setAtfDate} required inputClassName="border-[#E1E5DF] text-base sm:text-sm" />
+              <ArabicDateField id="atf-date" value={atfDate} onChange={setAtfDate} required inputClassName="border-[#74877E] text-base sm:text-sm" />
             </div>
             <div>
               <label htmlFor="atf-amount" className="block text-xs font-semibold mb-1">المبلغ المحول (ج.م.)</label>

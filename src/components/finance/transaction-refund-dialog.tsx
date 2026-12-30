@@ -680,7 +680,7 @@ export function TransactionRefundDialog({
                     }}
                     ariaInvalid={Boolean(fieldErrors.transactionDate)}
                     ariaDescribedBy={fieldErrors.transactionDate ? 'refund-date-error' : undefined}
-                    inputClassName="text-base sm:text-sm border-[#E1E5DF] text-[#182E2A] disabled:bg-[#F3F6F8]"
+                    inputClassName="text-base sm:text-sm border-[#74877E] text-[#182E2A] disabled:bg-[#F3F6F8]"
                   />
                   {fieldErrors.transactionDate && (
                     <p id="refund-date-error" role="alert" className="text-xs text-rose-700 mt-1">

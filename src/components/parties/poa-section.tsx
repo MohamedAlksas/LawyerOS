@@ -464,7 +464,7 @@ export function PoaSection({
                 dataTestId="poa-date-input"
                 value={issueDate}
                 onChange={setIssueDate}
-                inputClassName="border-[#A7B9C1] text-base sm:text-sm text-[#182E2A]"
+                inputClassName="border-[#74877E] text-base sm:text-sm text-[#182E2A]"
               />
             </div>
           </div>

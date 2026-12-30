@@ -562,6 +562,8 @@ export function DeadlinesView({
     );
   const conflictPrimaryActionRef = useRef<HTMLButtonElement>(null);
   const [draftFieldErrors, setDraftFieldErrors] = useState<Record<string, string>>({});
+  const [draftDateValidityError, setDraftDateValidityError] = useState<string | null>(null);
+  const [draftDateErrorTrigger, setDraftDateErrorTrigger] = useState(0);
   const pendingDraftOpRef = useRef<PendingDeadlineDraftOp | undefined>(
     initialDraftMissing ? undefined : draftModalDraft.restored
   );
@@ -1968,6 +1970,13 @@ export function DeadlinesView({
       document.getElementById('deadline-matter-select')?.focus();
       return;
     }
+    if (draftDateValidityError) {
+      setDraftFieldErrors({ dueDate: draftDateValidityError });
+      setDraftFormError(draftDateValidityError);
+      setDraftDateErrorTrigger((c) => c + 1);
+      dateInputRef.current?.focus();
+      return;
+    }
     if (trimmedTime && !trimmedDate) {
       setDraftFieldErrors({ dueTime: 'لا يمكن تحديد وقت بدون تحديد التاريخ.' });
       setDraftFormError('لا يمكن تحديد وقت بدون تحديد التاريخ.');
@@ -2066,6 +2075,13 @@ export function DeadlinesView({
       setDraftFieldErrors({ matterId: 'يجب اختيار ملف القضية للموعد القانوني.' });
       setDraftFormError('يجب اختيار ملف القضية للموعد القانوني.');
       document.getElementById('deadline-matter-select')?.focus();
+      return;
+    }
+    if (draftDateValidityError) {
+      setDraftFieldErrors({ dueDate: draftDateValidityError });
+      setDraftFormError(draftDateValidityError);
+      setDraftDateErrorTrigger((c) => c + 1);
+      dateInputRef.current?.focus();
       return;
     }
     if (!trimmedDate) {
@@ -3538,13 +3554,29 @@ export function DeadlinesView({
                       dataTestId="deadline-date-input"
                       value={dueDate}
                       onChange={setDueDate}
+                      onValidityChange={(isValid, err) => {
+                        setDraftDateValidityError(isValid ? null : (err ?? 'تاريخ الموعد غير صالح.'));
+                        if (isValid) {
+                          setDraftFieldErrors((prev) => {
+                            if (!prev.dueDate) return prev;
+                            const next = { ...prev };
+                            delete next.dueDate;
+                            return next;
+                          });
+                        }
+                      }}
+                      showErrorTrigger={draftDateErrorTrigger}
                       disabled={isDraftFieldsDisabled}
                       ariaInvalid={Boolean(draftFieldErrors.dueDate)}
-                      ariaDescribedBy={draftFieldErrors.dueDate ? 'deadline-date-error' : undefined}
+                      ariaDescribedBy={
+                        draftFieldErrors.dueDate && draftFieldErrors.dueDate !== draftDateValidityError
+                          ? 'deadline-date-error'
+                          : undefined
+                      }
                       inputClassName="border-[#7B909B]"
                     />
-                    {draftFieldErrors.dueDate && (
-                      <p id="deadline-date-error" className="text-xs text-[#A4262C] font-medium mt-1">
+                    {draftFieldErrors.dueDate && draftFieldErrors.dueDate !== draftDateValidityError && (
+                      <p id="deadline-date-error" role="alert" className="text-[0.875rem] text-[#A4262C] font-medium mt-1">
                         {draftFieldErrors.dueDate}
                       </p>
                     )}

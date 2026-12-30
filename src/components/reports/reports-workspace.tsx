@@ -957,7 +957,7 @@ export function ReportsWorkspace({
                   setDateTo(nextTo);
                 }}
                 labelClassName="block text-sm font-semibold text-[#182E2A] mb-1"
-                inputClassName="border-[#E1E5DF] text-[#182E2A]"
+                inputClassName="border-[#74877E] text-[#182E2A]"
                 className="sm:col-span-2"
               />
             )}
