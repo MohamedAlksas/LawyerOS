@@ -295,6 +295,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
   let skippedObjects = 0;
   let skippedMetadataObjects = 0;
   let checkpoint = null;
+  let doneSet = null;
 
   const makeResult = (status, extra = {}) => ({
     status,
@@ -503,6 +504,46 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       return completedIds;
     };
 
+    let generationId = checkpoint?.status === 'IN_PROGRESS' ? checkpoint.generationId : null;
+    let pendingGenerationId = checkpoint?.pendingGenerationId ?? null;
+    let generationAttempts = checkpoint?.status === 'IN_PROGRESS' ? Number(checkpoint.generationAttempts ?? 0) + 1 : 1;
+    doneSet = new Set(checkpoint?.completedKeys ?? []);
+
+    if (!generationId) {
+      const completedIds = await listCompletedOciGenerations();
+      if (completedIds.length === 0) {
+        return makeResult('BLOCKED', { errorCode: 'NO_COMPLETED_GENERATION' });
+      }
+      const latestId = completedIds[completedIds.length - 1];
+      if (
+        checkpoint?.status === 'COMPLETE' &&
+        checkpoint?.metadataUploaded === true &&
+        latestId === checkpoint.generationId
+      ) {
+        checkpoint.lastOciCheckAtMs = nowFn();
+        checkpoint.pendingGenerationId = null;
+        await saveCheckpointOnce(checkpoint);
+        return makeResult('COMPLETE', { generationId: latestId, pendingGenerationId: null });
+      }
+      if (pendingGenerationId && completedIds.includes(pendingGenerationId) && pendingGenerationId > (checkpoint?.generationId ?? '')) {
+        generationId = latestId;
+        pendingGenerationId = null;
+      } else {
+        generationId = latestId;
+      }
+      doneSet = new Set();
+      checkpoint = {
+        status: 'IN_PROGRESS',
+        generationId,
+        pendingGenerationId: null,
+        generationAttempts: 1,
+        completedKeys: [],
+        activeUpload: null,
+        metadataUploaded: false,
+        lastOciCheckAtMs: nowFn(),
+      };
+    }
+
     const tokenRes = await countedFetch(googleTokenEndpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -526,47 +567,18 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
     const accessToken = tokenJson.access_token;
     if (!accessToken) return makeResult('AUTH_REVOKED', { errorCode: 'DRIVE_ACCESS_TOKEN_MISSING' });
 
-    let generationId = checkpoint?.status === 'IN_PROGRESS' ? checkpoint.generationId : null;
-    let pendingGenerationId = checkpoint?.pendingGenerationId ?? null;
-    let generationAttempts = checkpoint?.status === 'IN_PROGRESS' ? Number(checkpoint.generationAttempts ?? 0) + 1 : 1;
-
-    if (!generationId) {
+    if (generationAttempts > maxGenerationAttempts) {
+      await emitSanitizedAlert('REPLICA_DELIVERY_FAILED', 'GENERATION_ATTEMPTS_EXCEEDED', generationId);
+      return makeResult('FAILED', { errorCode: 'GENERATION_ATTEMPTS_EXCEEDED', generationId });
+    }
+    checkpoint.generationAttempts = generationAttempts;
+    if (generationAttempts > 1 && hasBudget(6) && (nowFn() - Number(checkpoint.lastOciCheckAtMs ?? 0)) >= idleRecheckIntervalMs) {
       const completedIds = await listCompletedOciGenerations();
-      if (completedIds.length === 0) {
-        return makeResult('BLOCKED', { errorCode: 'NO_COMPLETED_GENERATION' });
-      }
-      const latestId = completedIds[completedIds.length - 1];
-      if (pendingGenerationId && completedIds.includes(pendingGenerationId) && pendingGenerationId > (checkpoint?.generationId ?? '')) {
-        generationId = latestId;
-        pendingGenerationId = null;
-      } else {
-        generationId = latestId;
-      }
-      checkpoint = {
-        status: 'IN_PROGRESS',
-        generationId,
-        pendingGenerationId: null,
-        generationAttempts: 1,
-        completedKeys: [],
-        activeUpload: null,
-        metadataUploaded: false,
-        lastOciCheckAtMs: nowFn(),
-      };
-    } else {
-      if (generationAttempts > maxGenerationAttempts) {
-        await emitSanitizedAlert('REPLICA_DELIVERY_FAILED', 'GENERATION_ATTEMPTS_EXCEEDED', generationId);
-        return makeResult('FAILED', { errorCode: 'GENERATION_ATTEMPTS_EXCEEDED', generationId });
-      }
-      checkpoint.generationAttempts = generationAttempts;
-      // Periodically notice newer generation while keeping focus on finishing current one first
-      if (hasBudget(6) && (nowFn() - Number(checkpoint.lastOciCheckAtMs ?? 0)) >= idleRecheckIntervalMs) {
-        const completedIds = await listCompletedOciGenerations();
-        checkpoint.lastOciCheckAtMs = nowFn();
-        const latest = completedIds[completedIds.length - 1] ?? null;
-        if (latest && latest > generationId) {
-          pendingGenerationId = latest;
-          checkpoint.pendingGenerationId = latest;
-        }
+      checkpoint.lastOciCheckAtMs = nowFn();
+      const latest = completedIds[completedIds.length - 1] ?? null;
+      if (latest && latest > generationId) {
+        pendingGenerationId = latest;
+        checkpoint.pendingGenerationId = latest;
       }
     }
 
@@ -583,8 +595,6 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
     const completeMarker = JSON.parse(completeText);
     const manifest = JSON.parse(manifestText);
     await verifyManifestAndMarker(manifest, completeMarker, { hmacKey, requireHmac });
-
-    const doneSet = new Set(checkpoint.completedKeys ?? []);
 
     // R1-05: Query ALL non-trashed Drive objects matching diwanRepoPath inside rootFolderId (paginated)
     async function findAllDriveObjectsByRepoPath(repoPath) {
@@ -692,6 +702,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
         const existing = validateExistingDriveMatches(matches, { sizeBytes: obj.sizeBytes, sha256: obj.sha256, isMetadata: false });
         if (existing) {
           doneSet.add(repoPath);
+          checkpoint.completedKeys = Array.from(doneSet);
           skippedObjects += 1;
           continue;
         }
@@ -763,6 +774,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
           throw Object.assign(new Error('DRIVE_CHECKSUM_MISMATCH'), { code: 'DRIVE_CHECKSUM_MISMATCH' });
         }
         doneSet.add(repoPath);
+        checkpoint.completedKeys = Array.from(doneSet);
         checkpoint.activeUpload = null;
         uploadedObjects += 1;
       }
@@ -800,7 +812,12 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
     return makeResult('COMPLETE', { generationId, pendingGenerationId });
   } catch (err) {
     const code = err?.code || 'WORKER_SYNC_FAILED';
-    if (checkpoint) await saveCheckpointOnce(checkpoint).catch(() => {});
+    if (checkpoint) {
+      if (doneSet && checkpoint.status === 'IN_PROGRESS') {
+        checkpoint.completedKeys = Array.from(doneSet);
+      }
+      await saveCheckpointOnce(checkpoint).catch(() => {});
+    }
     if (code === 'SUBREQUEST_BUDGET_REACHED') {
       return makeResult('IN_PROGRESS', { generationId: checkpoint?.generationId ?? null });
     }

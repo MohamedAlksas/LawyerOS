@@ -22,6 +22,7 @@ import { restoreFromReplicatedTarget } from './reconstruct-and-restore.mjs';
 const DEFAULT_DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DEFAULT_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
+const DRIVE_FOLDER_ID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const COMPLETE_REL_RE = /^generations\/(gen-\d{8}T\d{6}Z-[0-9a-f]{8})\/COMPLETE\.json$/;
 
 function isLoopbackHost(hostname) {
@@ -85,6 +86,14 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function validateDriveRootFolderId(raw) {
+  const id = typeof raw === 'string' ? raw.trim() : '';
+  if (!DRIVE_FOLDER_ID_RE.test(id)) {
+    throw createCodedError('INVALID_DRIVE_ROOT_FOLDER_ID', 'driveRootFolderId must match /^[A-Za-z0-9_-]{4,128}$/');
+  }
+  return id;
+}
+
 function loadCredentials(opts) {
   if (opts.tokenBundlePath) {
     const resolved = path.resolve(opts.tokenBundlePath);
@@ -102,7 +111,7 @@ function loadCredentials(opts) {
       clientId: payload.clientId,
       clientSecret: payload.clientSecret,
       refreshToken: payload.refreshToken,
-      driveRootFolderId: opts.driveRootFolderId ?? payload.driveRootFolderId,
+      driveRootFolderId: validateDriveRootFolderId(opts.driveRootFolderId ?? payload.driveRootFolderId),
     };
   }
   for (const k of ['clientId', 'clientSecret', 'refreshToken', 'driveRootFolderId']) {
@@ -114,7 +123,7 @@ function loadCredentials(opts) {
     clientId: opts.clientId.trim(),
     clientSecret: opts.clientSecret.trim(),
     refreshToken: opts.refreshToken.trim(),
-    driveRootFolderId: opts.driveRootFolderId.trim(),
+    driveRootFolderId: validateDriveRootFolderId(opts.driveRootFolderId),
   };
 }
 
