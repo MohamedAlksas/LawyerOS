@@ -546,21 +546,33 @@ test.describe('T20 UX-A Inline Party Creation Suite @matters @ux-a', () => {
       await route.continue();
     });
     await dialog.getByTestId('inline-party-submit-button').click();
-    await expect(dialog.getByTestId('inline-party-retry-banner')).toBeVisible();
+    const retryBanner = dialog.getByTestId('inline-party-retry-banner');
+    const technicalCopy = /مفتاح|مجمّ?دة|الخادم|idempotency/i;
+    await expect(retryBanner).toBeVisible();
+    await expect(retryBanner).toContainText('تعذّر تأكيد الحفظ');
+    await expect(retryBanner).toContainText('إعادة المحاولة');
+    await expect(retryBanner).not.toContainText(technicalCopy);
+    await expect(dialog.getByTestId('inline-party-submit-button')).toHaveText('إعادة المحاولة');
 
     // QA-A-03: Resetting or closing a frozen uncertain request requires honest confirmation
     await dialog.getByTestId('inline-party-start-new-button').click();
     const confirmModal = page.getByTestId('confirm-modal');
     await expect(confirmModal).toBeVisible();
-    await expect(confirmModal).toContainText('قد يكون الطلب السابق قد حُفظ بالفعل');
+    await expect(confirmModal).toContainText('قد يكون الطرف مسجّلًا بالفعل');
+    await expect(confirmModal).toContainText('دليل الأطراف');
+    await expect(confirmModal).toContainText('تكرار');
+    await expect(confirmModal).not.toContainText(technicalCopy);
     await confirmModal.getByTestId('confirm-modal-cancel').click();
     await expect(confirmModal).toBeHidden();
     await expect(dialog.getByTestId('inline-party-retry-banner')).toBeVisible();
 
     await dialog.getByTestId('inline-party-cancel-button').click();
     await expect(confirmModal).toBeVisible();
-    await expect(confirmModal).toContainText('قد يكون الطرف قد حُفظ بالفعل');
-    await expect(confirmModal.getByTestId('confirm-modal-confirm')).toHaveText('إغلاق ومراجعة الدليل');
+    await expect(confirmModal).toContainText('قد يكون الطرف مسجّلًا بالفعل');
+    await expect(confirmModal).toContainText('لن تتمكن من إعادة المحاولة');
+    await expect(confirmModal).toContainText('دليل الأطراف');
+    await expect(confirmModal).not.toContainText(technicalCopy);
+    await expect(confirmModal.getByTestId('confirm-modal-confirm')).toHaveText('إغلاق النافذة');
     await confirmModal.getByTestId('confirm-modal-cancel').click();
     await expect(confirmModal).toBeHidden();
     await expect(dialog.getByTestId('inline-party-retry-banner')).toBeVisible();
@@ -657,6 +669,8 @@ test.describe('T20 UX-A Inline Party Creation Suite @matters @ux-a', () => {
     await expect(viewLock).toBeHidden();
 
     await expect(dialog.getByTestId('inline-party-session-alert')).toBeVisible();
+    await expect(dialog.getByTestId('inline-party-session-alert')).toContainText('إعادة المحاولة');
+    await expect(dialog.getByTestId('inline-party-session-alert')).not.toContainText(technicalCopy);
     await dialog.getByTestId('inline-party-submit-button').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await page.unroute('**/matters/new');

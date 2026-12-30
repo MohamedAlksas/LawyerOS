@@ -11,6 +11,12 @@
 - **Final submission commit / CI verification:** Live final `HEAD`, pushed SHA, synthetic merge parents, and all 16 expected GitHub Actions job URLs/attempts (`15 CI + 1 validate-planning`) are recorded in PR #54's body to avoid post-green evidence-only commits.
 - **Note on T20 pilot:** This PR covers only the scoped UX-A usability corrections. Genuine pilot observation and lawyer sign-off remain separate under `docs/tasks/T20.md`.
 
+### Owner-requested copy follow-up to 1d3462e
+
+The owner authorized Codex to make and self-review this correction without subagents on PR #54. The earlier independent reviews cover their recorded checkpoints only. The frontend scope is limited to Arabic recovery and privacy copy in `src/components/parties/inline-party-create-dialog.tsx`, related behavioral assertions in `tests/e2e/t06-ux-a-inline-party.spec.ts` and this note. Project guidance read from `.agents/skills/{lawoffice-arabic-ui,lawoffice-testing,lawoffice-domain,lawoffice-security-operations,lawoffice-delivery}/SKILL.md`.
+
+Acceptance includes understandable retry actions after a lost response or expired session, explicit duplicate risk on close or restart, and unchanged payload replay and single-record checks. No changes to persistence, authentication or retry semantics. Use the checks for the current PR head for this follow-up. The local results below refer to earlier checkpoints.
+
 ---
 
 ## Changed Files (19 code/test files + this submission report)

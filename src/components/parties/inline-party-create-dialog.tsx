@@ -341,7 +341,7 @@ export function InlinePartyCreateDialog({
         return 'error';
       }
       setDuplicateCheckError(
-        'تعذر الاتصال بالخادم لفحص الأطراف المشابهة. لم يتم الحفظ بعد — اضغط «إعادة فحص التكرار».'
+        'تعذّر البحث عن أطراف مشابهة. لم تُحفظ البيانات بعد. تحقّق من الاتصال ثم اضغط «إعادة فحص التكرار».'
       );
       requestAnimationFrame(() => errorSummaryRef.current?.focus());
       return 'error';
@@ -358,10 +358,10 @@ export function InlinePartyCreateDialog({
 
     if (pending?.identity && !pending.identity.number.trim() && !identityNumber.trim()) {
       const nextErrors = {
-        identityNumber: 'يرجى إعادة إدخال رقم الوثيقة لإتمام إعادة المحاولة بنفس الطلب.',
+        identityNumber: 'أدخل رقم الوثيقة الذي استخدمته أول مرة.',
       };
       setFieldErrors(nextErrors);
-      setGeneralError('يرجى إعادة إدخال رقم الوثيقة لإتمام إعادة المحاولة.');
+      setGeneralError('أدخل رقم الوثيقة قبل إعادة المحاولة.');
       focusFieldOrSummary(nextErrors);
       return;
     }
@@ -430,21 +430,23 @@ export function InlinePartyCreateDialog({
           setPending(blankIdentityForDraft(payload));
           setSessionExpired(true);
           setGeneralError(
-            'انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت بيانات الطرف ومفتاح الطلب مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.'
+            'لم يكتمل تأكيد الحفظ. بعد تسجيل الدخول، ارجع إلى هذه النافذة واضغط «إعادة المحاولة».'
           );
           return;
         }
         if (isUncertainMutationOutcome(result.code)) {
           setPending(blankIdentityForDraft(payload));
           setGeneralError(
-            result.error || 'تعذر تأكيد حفظ الطرف على الخادم. يمكنك إعادة المحاولة بنفس الطلب.'
+            result.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
+              ? 'الحفظ جارٍ بالفعل. انتظر قليلًا قبل إعادة المحاولة.'
+              : 'تعذّر تأكيد الحفظ.'
           );
           return;
         }
         if (result.code === 'IDEMPOTENCY_PAYLOAD_MISMATCH') {
           setPending(blankIdentityForDraft(payload));
           setGeneralError(
-            result.error || 'بيانات إعادة المحاولة لا تطابق الطلب الأصلي. تحقق من رقم الوثيقة أو ابدأ طلباً جديداً.'
+            'تختلف البيانات عن المحاولة الأولى. راجع رقم الوثيقة إن وُجد.'
           );
           setAlertFocusSeq((seq) => seq + 1);
           return;
@@ -477,7 +479,7 @@ export function InlinePartyCreateDialog({
     } catch {
       if (!draft.isGuardCurrent(guard)) return;
       setPending(blankIdentityForDraft(payload));
-      setGeneralError('تعذر تأكيد الحفظ. يمكنك إعادة محاولة نفس الطلب دون تكرار السجل.');
+      setGeneralError('تعذّر تأكيد الحفظ.');
     } finally {
       if (draft.isGuardCurrent(guard)) {
         savingRef.current = false;
@@ -732,9 +734,9 @@ export function InlinePartyCreateDialog({
             className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-amber-950 space-y-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
           >
             <p className="font-bold [overflow-wrap:anywhere]">
-              {generalError || 'تعذر تأكيد حفظ الطرف. يمكنك إعادة المحاولة بنفس الطلب.'}
+              {generalError || 'تعذّر تأكيد الحفظ.'}
             </p>
-            <p>أُبقيت بيانات الطرف ومفتاح الطلب مجمّدة لتفادي إنشاء سجل مكرر.</p>
+            <p>اضغط «إعادة المحاولة» لإتمام الحفظ دون إضافة الطرف مرتين.</p>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -992,7 +994,7 @@ export function InlinePartyCreateDialog({
                       <div className="min-w-0">
                         <span className="font-bold text-[#162E2A]">وثيقة إثبات الهوية (اختياري)</span>
                         <p className="text-xs text-[#586E68]">
-                          تُحفظ بيانات الهوية مشفرة على الخادم ولا تُخزن كنص صريح في مسودة الجلسة.
+                          تُحفظ بيانات الهوية مشفّرة. لا نحتفظ برقم الوثيقة في المسودة.
                         </p>
                       </div>
                       <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-[#15594B] min-h-[44px]">
@@ -1108,7 +1110,7 @@ export function InlinePartyCreateDialog({
           {needsIdentityReentry && (
             <div className="p-3 bg-sky-50 border border-sky-300 rounded-[9px] space-y-1.5">
               <label htmlFor={pendingIdentityNumberId} className="block font-bold text-[#162E2A]">
-                أعد إدخال رقم الوثيقة لإتمام الحفظ بنفس الطلب (لا يُخزن الرقم في مسودة الجلسة)
+                رقم الوثيقة المستخدم في المحاولة الأولى
               </label>
               <input
                 id={pendingIdentityNumberId}
@@ -1165,30 +1167,30 @@ export function InlinePartyCreateDialog({
         tone="danger"
         title={
           confirmAction === 'reset-pending'
-            ? 'بدء طلب جديد والتخلي عن مفتاح إعادة المحاولة؟'
+            ? 'بدء طلب جديد؟'
             : pending
-              ? 'إغلاق النافذة ومراجعة الدليل؟'
+              ? 'إغلاق النافذة قبل تأكيد الحفظ؟'
               : 'تجاهل البيانات المدخلة؟'
         }
         message={
           confirmAction === 'reset-pending'
-            ? 'قد يكون الطلب السابق قد حُفظ بالفعل على الخادم. التخلي عن مفتاح إعادة المحاولة قد يؤدي إلى إنشاء طرف مكرر إذا أعدت الحفظ. يُنصح بمراجعة دليل الأطراف أولاً قبل بدء طلب جديد.'
+            ? 'قد يكون الطرف مسجّلًا بالفعل. بدء طلب جديد ينهي المحاولة الحالية. راجع دليل الأطراف قبل الحفظ لتجنّب تكرار التسجيل.'
             : pending
-              ? 'قد يكون الطرف قد حُفظ بالفعل على الخادم لكن لم يتأكد الرد. إذا أغلقت النافذة الآن فستفقد مفتاح إعادة المحاولة لنفس الطلب. راجع دليل الأطراف قبل إعادة إضافة الطرف لتفادي التكرار.'
+              ? 'قد يكون الطرف مسجّلًا بالفعل. لن تتمكن من إعادة المحاولة بعد إغلاق النافذة. راجع دليل الأطراف قبل إضافته مرة أخرى لتجنّب التكرار.'
               : 'لديك بيانات غير محفوظة للطرف الجديد. إذا أغلقت النافذة الآن فلن يُضاف الطرف إلى دليل الأطراف.'
         }
         confirmLabel={
           confirmAction === 'reset-pending'
-            ? 'التخلي وبدء طلب جديد'
+            ? 'بدء طلب جديد'
             : pending
-              ? 'إغلاق ومراجعة الدليل'
+              ? 'إغلاق النافذة'
               : 'تجاهل وإغلاق'
         }
         cancelLabel={
           confirmAction === 'reset-pending'
-            ? 'إلغاء والإبقاء على الطلب'
+            ? 'الاحتفاظ بالمحاولة الحالية'
             : pending
-              ? 'البقاء وإعادة المحاولة'
+              ? 'البقاء في النافذة'
               : 'متابعة الإدخال'
         }
         shouldRestoreFocusRef={confirmDiscardShouldRestoreRef}
