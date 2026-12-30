@@ -645,7 +645,7 @@ export function TasksView({
       setEditStatus(pendingUpdate.status === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'OPEN');
       setUpdateError(
         updateSessionExpired
-          ? 'انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت تعديلات المهمة في هذه الصفحة فقط ولم تُحفظ بعد؛ سجّل الدخول ثم أعد المحاولة.'
+          ? 'انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت تعديلات المهمة في هذه الصفحة فقط ولم يتأكد حفظها بعد؛ سجّل الدخول ثم أعد المحاولة.'
           : 'تعذّر تأكيد التعديل. أعد المحاولة بنفس الطلب دون تكرار.'
       );
       setFieldErrors({});
@@ -725,7 +725,7 @@ export function TasksView({
             }
             setUpdateSessionExpired(true);
             setFrozenUpdateTaskId(editingTask.id);
-            setUpdateError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت تعديلات المهمة في هذه الصفحة فقط ولم تُحفظ بعد؛ سجّل الدخول ثم أعد المحاولة.');
+            setUpdateError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت تعديلات المهمة في هذه الصفحة فقط ولم يتأكد حفظها بعد؛ سجّل الدخول ثم أعد المحاولة.');
             return;
           }
           const uncertain = isUncertainMutationOutcome(res.code);
@@ -839,7 +839,7 @@ export function TasksView({
           }
           setCreateSessionExpired(true);
           setIsFrozenCreateRetry(true);
-          setCreateError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت بيانات المهمة في هذه الصفحة فقط ولم تُحفظ بعد؛ سجّل الدخول ثم أعد المحاولة.');
+          setCreateError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت بيانات المهمة في هذه الصفحة فقط ولم يتأكد حفظها بعد؛ سجّل الدخول ثم أعد المحاولة.');
           return;
         }
         const uncertain = isUncertainMutationOutcome(res.code);

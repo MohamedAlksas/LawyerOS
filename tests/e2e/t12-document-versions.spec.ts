@@ -987,7 +987,7 @@ test.describe('T12 E2E: Document Versions, Paper Originals, Links & Search', () 
         .getByTestId('hearing-decision-textarea')
         .fill(`حكم تمهيدي مرفق به صورة القرار ${runId}`);
       await hearingDocSelect.selectOption(decisionDoc.documentId);
-      await page.getByText('لا توجد جلسة أخرى (حكم منهي للخصومة)').click();
+      await page.getByText('لا توجد جلسة أخرى (انتهت الدعوى / حجز للحكم)').click();
       await page.getByTestId('save-hearing-result-btn').click();
 
       await expect(page.getByTestId('save-success-banner')).toBeVisible();

@@ -154,11 +154,6 @@ function makeFreshVersionKeys() {
   };
 }
 
-function formatShortSha256(sha256: string | null): string {
-  if (!sha256) return '—';
-  return sha256.length > 16 ? `${sha256.slice(0, 16)}…` : sha256;
-}
-
 export function DocumentDetailView({
   document: initialDocument,
   canWriteDocuments = false,
@@ -609,7 +604,7 @@ export function DocumentDetailView({
         const failure = classifyUploadFailure(
           response.status,
           body && !body.success ? body : null,
-          'تعذر إتمام التحقق من الإصدار الجديد على الخادم.'
+          'تعذر إتمام التحقق من الإصدار الجديد.'
         );
         syncCandidate((prev) => {
           if (!prev) return null;
@@ -835,7 +830,7 @@ export function DocumentDetailView({
             const failure = classifyUploadFailure(
               putRes.status,
               putBody && !putBody.success ? putBody : null,
-              'تعذر رفع محتوى الإصدار إلى الحجر الخاص.'
+              'تعذر حفظ الملف مؤقتاً أثناء التحقق.'
             );
             syncCandidate((prev) => {
               if (!prev) return null;
@@ -1678,9 +1673,9 @@ export function DocumentDetailView({
                               </span>
                             )}
                             {ver.sha256 && (
-                              <span className="break-all">
-                                <bdi dir="ltr" className="font-mono" title={ver.sha256}>
-                                  SHA-256: {formatShortSha256(ver.sha256)}
+                              <span className="break-all select-all">
+                                <bdi dir="ltr" className="font-mono">
+                                  SHA-256: {ver.sha256}
                                 </bdi>
                               </span>
                             )}

@@ -531,7 +531,7 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
       await route.abort('failed');
     });
     await page2.getByTestId('save-correction-btn').click();
-    await expect(page2.getByRole('alert').filter({ hasText: 'تعذر استلام تأكيد الحفظ' })).toBeVisible();
+    await expect(page2.getByRole('alert').filter({ hasText: 'تعذّر تأكيد الحفظ' })).toBeVisible();
     await expect(page2.getByLabel(/المنطوق المصحح/i)).toBeDisabled();
     await page2.getByTestId('save-correction-btn').click();
     await expect(page2.getByText(/تم حفظ التصحيح بنجاح/)).toBeVisible();

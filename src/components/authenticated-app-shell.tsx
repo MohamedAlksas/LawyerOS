@@ -475,7 +475,7 @@ export default function AuthenticatedAppShell({ children }: AuthenticatedAppShel
     <NavigationGuardProvider key={draftResetKey}>
       <div
         id="app-shell-content"
-        className="min-h-screen flex flex-col bg-[#F5F6F2] text-[#162E2A] overflow-x-clip max-w-full"
+        className="min-h-screen flex flex-col bg-[#F5F6F2] print:bg-white text-[#162E2A] overflow-x-clip max-w-full"
       >
         {/* 1. Skip to Content Link */}
         <SkipLink />

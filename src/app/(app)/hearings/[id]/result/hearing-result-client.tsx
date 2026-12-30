@@ -698,7 +698,7 @@ export function HearingResultClient({
             <span>انتهت صلاحية الجلسة أو يلزم استكمال التحقق</span>
           </div>
           <p className="leading-relaxed">
-            البيانات ما زالت في هذه الصفحة فقط ولم تُحفظ بعد — لا تغلق الصفحة. سجّل الدخول في نافذة جديدة ثم أعد المحاولة بنفس الطلب، وتحقق من سجل الجلسة قبل بدء طلب جديد.
+            البيانات ما زالت في هذه الصفحة فقط ولم يتأكد حفظها بعد — لا تغلق الصفحة. سجّل الدخول في نافذة جديدة ثم أعد المحاولة بنفس الطلب، وتحقق من سجل الجلسة قبل بدء طلب جديد.
           </p>
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <a
@@ -1072,7 +1072,7 @@ export function HearingResultClient({
                   <dl className="divide-y divide-[#D7E0D9] text-sm">
                     {correctionSummary.reason && (
                       <div className="px-4 py-2.5 space-y-0.5">
-                        <dt className="text-xs font-semibold text-[#586E68]">سبب التصحيح</dt>
+                        <dt className="text-sm font-semibold text-[#586E68]">سبب التصحيح</dt>
                         <dd className="text-[#162E2A] [overflow-wrap:anywhere] whitespace-pre-wrap">
                           <bdi dir="auto">{correctionSummary.reason}</bdi>
                         </dd>
@@ -1080,7 +1080,7 @@ export function HearingResultClient({
                     )}
                     {correctionSummary.decision && (
                       <div className="px-4 py-2.5 space-y-0.5">
-                        <dt className="text-xs font-semibold text-[#586E68]">المنطوق المصحح</dt>
+                        <dt className="text-sm font-semibold text-[#586E68]">المنطوق المصحح</dt>
                         <dd className="font-semibold text-[#162E2A] [overflow-wrap:anywhere] whitespace-pre-wrap">
                           <bdi dir="auto">{correctionSummary.decision}</bdi>
                         </dd>
@@ -1332,7 +1332,7 @@ export function HearingResultClient({
                 {nextDateDisposition === 'NONE' && (
                   <IconCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
                 )}
-                <span>لا توجد جلسة أخرى (حكم منهي للخصومة)</span>
+                <span>لا توجد جلسة أخرى (انتهت الدعوى / حجز للحكم)</span>
               </label>
             </div>
 
@@ -1469,7 +1469,7 @@ export function HearingResultClient({
                   <div className="px-4 py-3 flex items-start gap-2.5">
                     <IconGavel className="w-4 h-4 text-[#586E68] shrink-0 mt-0.5" aria-hidden="true" />
                     <div className="min-w-0 flex-1 space-y-0.5">
-                      <dt className="text-xs font-semibold text-[#586E68]">القرار</dt>
+                      <dt className="text-sm font-semibold text-[#586E68]">القرار</dt>
                       <dd className="font-semibold text-[#162E2A] [overflow-wrap:anywhere] whitespace-pre-wrap">
                         <bdi dir="auto">{outcomeSummary.decision}</bdi>
                       </dd>
@@ -1480,7 +1480,7 @@ export function HearingResultClient({
                   <div className="px-4 py-3 flex items-start gap-2.5">
                     <IconCalendar className="w-4 h-4 text-[#586E68] shrink-0 mt-0.5" aria-hidden="true" />
                     <div className="min-w-0 flex-1 space-y-0.5">
-                      <dt className="text-xs font-semibold text-[#586E68]">الجلسة القادمة</dt>
+                      <dt className="text-sm font-semibold text-[#586E68]">الجلسة القادمة</dt>
                       <dd className="text-[#162E2A] flex flex-wrap items-center gap-x-2 gap-y-0.5 [overflow-wrap:anywhere]">
                         <span className="font-semibold">{outcomeSummary.nextHearing.dateLabel}</span>
                         <span aria-hidden="true" className="text-[#586E68]">·</span>
@@ -1497,7 +1497,7 @@ export function HearingResultClient({
                   <div className="px-4 py-3 flex items-start gap-2.5">
                     <IconTask className="w-4 h-4 text-[#586E68] shrink-0 mt-0.5" aria-hidden="true" />
                     <div className="min-w-0 flex-1 space-y-1.5">
-                      <dt className="text-xs font-semibold text-[#586E68]">
+                      <dt className="text-sm font-semibold text-[#586E68]">
                         مهام المتابعة ({outcomeSummary.taskCountLabel})
                       </dt>
                       <dd>
@@ -1508,7 +1508,7 @@ export function HearingResultClient({
                                 <bdi dir="auto">{task.title}</bdi>
                               </span>
                               {task.dueDateLabel && (
-                                <span className="text-xs text-[#586E68]">
+                                <span className="text-sm text-[#586E68]">
                                   {' — '}
                                   {task.dueDateLabel}
                                 </span>

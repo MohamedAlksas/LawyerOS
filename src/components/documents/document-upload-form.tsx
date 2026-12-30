@@ -668,7 +668,7 @@ export function DocumentUploadForm({
           const failure = classifyUploadFailure(
             putRes.status,
             putBody && !putBody.success ? putBody : null,
-            'تعذر رفع محتوى الملف إلى الحجر الخاص.'
+            'تعذر حفظ الملف مؤقتاً أثناء التحقق.'
           );
           updateQueueItem(queueId, {
             ...(failure.isConcurrencyConflict ? freshAttemptPatch() : {}),

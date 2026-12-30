@@ -587,8 +587,8 @@ export function DocumentsView({
         data-testid="documents-filter-form"
         className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-3 min-w-0 max-w-full print:hidden"
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 min-w-0">
-          <div className="min-w-0">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 min-w-0">
+          <div className="min-w-0 sm:col-span-2 xl:col-span-1">
             <label
               htmlFor="documents-search-input"
               className="block text-xs font-semibold text-[#586B65] mb-1"
@@ -792,12 +792,21 @@ export function DocumentsView({
 
       {!isLoading && !loadError && documents.length > 0 && (
         <div className="space-y-3" data-testid="documents-list">
-          <p
-            data-testid="documents-safety-note"
-            className="text-xs text-[#586E68] px-1"
-          >
-            تحقّق من مصدر الملف قبل تحميله أو فتحه؛ تفاصيل حالة الفحص تظهر داخل صفحة المستند.
-          </p>
+          <div className="space-y-1.5 px-1">
+            <p
+              data-testid="documents-safety-note"
+              className="text-sm text-[#586E68] leading-relaxed"
+            >
+              الملفات لا تُفحص ضد الفيروسات تلقائياً؛ تحقّق من مصدر الملف قبل تحميله أو فتحه (تفاصيل الحالة داخل صفحة المستند).
+            </p>
+            <p
+              role="note"
+              data-testid="documents-device-retention-note"
+              className="text-sm text-[#586E68] leading-relaxed"
+            >
+              {DOWNLOAD_DEVICE_RETENTION_NOTICE_AR}
+            </p>
+          </div>
           {documents.map((doc) => {
             const ver = doc.currentVersion;
             const showScanAlert = shouldShowEverydayScanAlert(ver?.scanStatus);
@@ -923,11 +932,13 @@ export function DocumentsView({
                   </div>
 
                   {ver && (
-                    <div className="min-w-0 break-all">
+                    <div className="min-w-0">
                       <span className="font-semibold text-[#182E2A]">الملف: </span>
-                      <bdi dir="ltr">{ver.originalFilename}</bdi>
-                      <span aria-hidden="true" className="mx-1">•</span>
-                      <span>{formatFileSizeArabic(ver.sizeBytes)}</span>
+                      <bdi dir="ltr" className="[overflow-wrap:anywhere]">{ver.originalFilename}</bdi>
+                      <span className="whitespace-nowrap">
+                        <span aria-hidden="true" className="mx-1">•</span>
+                        <span>{formatFileSizeArabic(ver.sizeBytes)}</span>
+                      </span>
                     </div>
                   )}
 
@@ -938,14 +949,6 @@ export function DocumentsView({
                     </span>
                   </div>
                 </div>
-
-                <p
-                  role="note"
-                  data-testid={`document-device-retention-notice-${doc.id}`}
-                  className="text-xs text-[#586B65] bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] p-2 leading-relaxed"
-                >
-                  {doc.downloadDeviceNotice || DOWNLOAD_DEVICE_RETENTION_NOTICE_AR}
-                </p>
               </article>
             );
           })}

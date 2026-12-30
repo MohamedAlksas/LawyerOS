@@ -47,7 +47,7 @@ import {
 } from './export-types';
 
 export const COURT_ROLL_PRIVACY_NOTICE_AR =
-  'هذا الكشف يحتوي على بيانات سرية تخص المكتب والموكلين. يُولَّد للطباعة الفورية ولا يُحفظ على الخادم أو في ذاكرة المتصفح.';
+  'هذا الكشف يحتوي على بيانات سرية تخص المكتب والموكلين. يُولَّد للطباعة الفورية ولا يُحفظ داخل النظام أو في المتصفح.';
 
 const DEFAULT_OFFICE_NAME = 'مكتب المحاماة';
 const OFFICE_SETTINGS_FALLBACK_NOTICE_AR =
@@ -880,38 +880,40 @@ function collectRollWarnings(
   }
 
   if (multiCourtConflictDays > 0) {
+    const dayPrep =
+      multiCourtConflictDays === 1 ? 'به' : multiCourtConflictDays === 2 ? 'بهما' : 'بها';
     warnings.push(
-      `تنبيه تعارض محاكم: يوجد ${formatArabicIndicDaysCount(multiCourtConflictDays)} به جلسات أمام أكثر من محكمة في نفس اليوم.`
+      `تنبيه تعارض محاكم: يوجد ${formatArabicIndicDaysCount(multiCourtConflictDays)} ${dayPrep} جلسات أمام أكثر من محكمة في نفس اليوم.`
     );
   }
   if (unverifiedCount > 0) {
     warnings.push(
-      `يوجد ${formatArabicIndicHearingsCount(unverifiedCount)} في ملفات غير مراجعة أو محل خلاف؛ يُرجى مراجعة السجل قبل الطباعة.`
+      `توجد ${formatArabicIndicHearingsCount(unverifiedCount)} في ملفات غير مراجعة أو محل خلاف؛ يُرجى مراجعة السجل قبل الطباعة.`
     );
   }
   if (noPriorCount > 0) {
     warnings.push(
-      `يوجد ${formatArabicIndicHearingsCount(noPriorCount)} بدون جلسة سابقة مسجلة وبدون تأكيد مراجعة للسجل.`
+      `توجد ${formatArabicIndicHearingsCount(noPriorCount)} بدون جلسة سابقة مسجلة وبدون تأكيد مراجعة للسجل.`
     );
   }
   if (ambiguousCount > 0) {
     warnings.push(
-      `يوجد ${formatArabicIndicHearingsCount(ambiguousCount)} بها أكثر من جلسة مرشحة في نفس التاريخ دون ربط صريح.`
+      `توجد ${formatArabicIndicHearingsCount(ambiguousCount)} بها أكثر من جلسة مرشحة في نفس التاريخ دون ربط صريح.`
     );
   }
   if (cancelledOnlyCount > 0) {
     warnings.push(
-      `يوجد ${formatArabicIndicHearingsCount(cancelledOnlyCount)} أقرب جلسة سابقة لها ملغاة فقط.`
+      `توجد ${formatArabicIndicHearingsCount(cancelledOnlyCount)} أقرب جلسة سابقة لها ملغاة فقط.`
     );
   }
   if (missingPriorResultCount > 0) {
     warnings.push(
-      `يوجد ${formatArabicIndicHearingsCount(missingPriorResultCount)} لم تُسجّل نتيجة جلستها السابقة بعد.`
+      `توجد ${formatArabicIndicHearingsCount(missingPriorResultCount)} لم تُسجّل نتيجة جلستها السابقة بعد.`
     );
   }
   if (rescheduledLinkCount > 0) {
     warnings.push(
-      `يوجد ${formatArabicIndicHearingsCount(rescheduledLinkCount)} مُعاد جدولتها بدون نتيجة تأجيل سابقة مرتبطة بها.`
+      `توجد ${formatArabicIndicHearingsCount(rescheduledLinkCount)} مُعاد جدولتها بدون نتيجة تأجيل سابقة مرتبطة بها.`
     );
   }
 
