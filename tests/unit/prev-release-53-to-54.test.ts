@@ -385,7 +385,7 @@ describe('R2-01 unit: verifyReviewedPendingMigrations & runControlledDestination
     }
   });
 
-  it('validates the real repo 53 -> 55 upgrade plan ending at 20261229000000_add_remembered_browser', () => {
+  it('validates the real repo 53 -> 56 upgrade plan ending at 20261230000000_t20_reversible_entries', () => {
     const repoMigrations = readOrderedMigrations(MIGRATIONS_DIR);
     expect(repoMigrations).toHaveLength(56);
     const base53 = repoMigrations.slice(0, 53);

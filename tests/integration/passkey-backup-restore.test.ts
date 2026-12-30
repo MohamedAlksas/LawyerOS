@@ -374,6 +374,7 @@ describe('Passkey backup & clean restore compatibility (56 migrations)', () => {
 
     const srcPrisma = new PrismaClient({ adapter: createPrismaPgAdapter(srcDb.url) });
     const ownerId = randomUUID();
+    const retainedTaskId = randomUUID();
     const partyId = randomUUID();
     const matterId = randomUUID();
     const docId = randomUUID();
@@ -421,6 +422,13 @@ describe('Passkey backup & clean restore compatibility (56 migrations)', () => {
         identificationType: 'NATIONAL_ID',
         keyId,
         overrideKey: keyHex,
+      });
+      await srcPrisma.task.create({
+        data: {
+          id: retainedTaskId, title: 'اختبار استعادة سجل', createdById: ownerId,
+          updatedById: ownerId, trashedAt: new Date(), trashedById: ownerId,
+          trashReason: 'اختبار', version: 2,
+        },
       });
       await srcPrisma.party.create({
         data: {
@@ -622,6 +630,12 @@ describe('Passkey backup & clean restore compatibility (56 migrations)', () => {
     const dstClient = new Client({ connectionString: restoreDbUrl });
     await dstClient.connect();
     try {
+      const retained = await dstClient.query(
+        'SELECT version, trashed_at IS NOT NULL AS hidden, trashed_by_id, trash_reason FROM task WHERE id = $1',
+        [retainedTaskId]
+      );
+      expect(retained.rows).toEqual([{version: 2, hidden: true, trashed_by_id: ownerId, trash_reason: 'اختبار'}]);
+
       const dstPkRes = await dstClient.query(
         `SELECT "id", "userId", "credentialID", "publicKey", "name", "counter", "deviceType", "backedUp"
          FROM "passkey" WHERE "userId" = $1`,

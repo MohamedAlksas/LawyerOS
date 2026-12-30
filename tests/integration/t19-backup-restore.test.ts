@@ -237,6 +237,7 @@ const T19_MIG_1 = '20261221000000_t19_backup_runs_and_gate';
 const T19_MIG_2 = '20261221010000_t19_restore_drill_evidence';
 const T19_MIG_3 = '20261222000000_t19_restore_stage_metrics';
 const PASSKEY_MIG = '20261227000000_add_passkey';
+const RECOVERY_MIG = '20261230000000_t20_reversible_entries';
 const REMEMBERED_BROWSER_MIG = '20261229000000_add_remembered_browser';
 
 interface ExpectedRetentionInput {
@@ -961,7 +962,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         n !== T19_MIG_2 &&
         n !== T19_MIG_3 &&
         n !== PASSKEY_MIG &&
-        n !== REMEMBERED_BROWSER_MIG
+        n !== REMEMBERED_BROWSER_MIG && n !== RECOVERY_MIG
     );
     expect(preT19.length).toBe(50);
 
@@ -1037,7 +1038,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       );
       expect(idxRes.rowCount).toBe(4);
 
-      // Verify upgrade from T19 R1 (52 -> 55) preserving existing restore_verification_record & restore_drill_evidence
+      // Verify upgrade from T19 R1 (52 -> 56) preserving existing restore_verification_record & restore_drill_evidence
       const r1DbName = `lawoffice_t19_r1upg_${process.pid}_${Date.now()}`;
       createdExtraDbNames.push(r1DbName);
       const r1Url = await createEmptySiblingDb(baseTestDbUrl, r1DbName);
@@ -1057,7 +1058,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           )
         `);
         const preR2 = allMigDirs.filter(
-          (n) => n !== T19_MIG_3 && n !== PASSKEY_MIG && n !== REMEMBERED_BROWSER_MIG
+          (n) => n !== T19_MIG_3 && n !== PASSKEY_MIG && n !== REMEMBERED_BROWSER_MIG && n !== RECOVERY_MIG
         );
         expect(preR2.length).toBe(52);
         for (const name of preR2) {

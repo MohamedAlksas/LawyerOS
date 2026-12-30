@@ -554,7 +554,7 @@ function deriveErrorCode(err: unknown): string {
   return idx > 0 ? msg.slice(0, idx).trim() : msg;
 }
 
-describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -> controlled upgrade -> 54 migrations', () => {
+describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -> controlled upgrade -> 56 migrations', () => {
   const ownedEnvKeys = [
     'TEST_DATABASE_URL',
     'DATABASE_URL',
@@ -612,7 +612,7 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
     }
   }, 60_000);
 
-  it('recovers authentic 53-migration 6c7730e backup intact, rejects bad cert/bundles, upgrades destination-only to 54, and completes passkey lifecycle', async () => {
+  it('recovers authentic 53-migration 6c7730e backup intact, rejects bad cert/bundles, upgrades destination-only to 56, and completes passkey lifecycle', async () => {
     const tag = `${process.pid % 100000}_${Date.now().toString(36)}`;
     const src53DbName = `lo_r201_src53_${tag}_test`;
     const dst53DbName = `lo_r201_dst53_${tag}_test`;
@@ -1629,7 +1629,7 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       expect(certOk.buildArtifactSha256).toBe(histApp.releaseIdentity.buildArtifactSha256);
 
       // -----------------------------------------------------------------------
-      // Phase 3: R3-02 & R3-03 Real PostgreSQL Probes + Controlled Upgrade 53 -> 54
+      // Phase 3: R3-02 & R3-03 Real PostgreSQL Probes + Controlled Upgrade 53 -> 56
       // -----------------------------------------------------------------------
       const r302SecretPw = `SynthR302Secret_${randomBytes(6).toString('hex')}`;
       const dstParsed = new URL(dst53DbUrl);
@@ -2349,7 +2349,7 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
         historicalRuntimeVerifiedOverHttp: true,
         currentRuntimeVerifiedOverHttp: true,
         prevReleaseMigrationCount: 53,
-        upgradedMigrationCount: 54,
+        upgradedMigrationCount: dst54Check.names.length,
         excludedMigrations: [...EXCLUDED_POST_6C7730E_MIGRATIONS],
         recoveryMode: rstRes.recoveryMode,
         legacyReleaseMetadataWaived: rstRes.legacyReleaseMetadataWaived,
