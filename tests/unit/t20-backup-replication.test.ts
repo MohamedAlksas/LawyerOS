@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -8,6 +9,7 @@ import {
   buildGenerationManifest as buildGenerationManifestRaw,
   createEmptyStatusLedger,
   createOpaqueGenerationId,
+  readStatusLedger as readStatusLedgerRaw,
   redactReplicationSecrets,
   sha256Buffer,
   updateTargetStatus,
@@ -17,9 +19,13 @@ import {
 } from '../../ops/scripts/backup-replication/common.mjs';
 import {
   evaluateCloudBudgetGuard as evaluateCloudBudgetGuardRaw,
+  readBudgetLedger as readBudgetLedgerRaw,
   recordActualUsage,
   reserveBudget,
 } from '../../ops/scripts/backup-replication/budget-guard.mjs';
+import { createGoogleDriveRecoveryAdapter as createGoogleDriveRecoveryAdapterRaw } from '../../ops/scripts/backup-replication/drive-recovery-adapter.mjs';
+import { runLocalBackupAndPublish as runLocalBackupAndPublishRaw } from '../../ops/scripts/backup-replication/run-local-backup-and-publish.mjs';
+import { reconstructRepositoryFromTarget as reconstructRepositoryFromTargetRaw } from '../../ops/scripts/backup-replication/reconstruct-and-restore.mjs';
 import { estimateBackupReplicationUsage } from '../../ops/scripts/backup-replication/usage-estimator.mjs';
 import {
   buildOciS3Endpoint as buildOciS3EndpointRaw,
@@ -62,6 +68,11 @@ import workerDefault, {
 } from '../../ops/cloudflare/oci-to-drive-worker/src/index.mjs';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+const readStatusLedger = readStatusLedgerRaw as any;
+const readBudgetLedger = readBudgetLedgerRaw as any;
+const createGoogleDriveRecoveryAdapter = createGoogleDriveRecoveryAdapterRaw as any;
+const runLocalBackupAndPublish = runLocalBackupAndPublishRaw as any;
+const reconstructRepositoryFromTarget = reconstructRepositoryFromTargetRaw as any;
 const buildGenerationManifest = buildGenerationManifestRaw as any;
 const validateGenerationManifest = validateGenerationManifestRaw as any;
 const evaluateCloudBudgetGuard = evaluateCloudBudgetGuardRaw as any;
@@ -757,11 +768,16 @@ describe('T20 Cloudflare Worker OCI -> Drive copier', () => {
     const res = await workerDefault.fetch();
     expect(res.status).toBe(404);
 
-    const blockedSecret = await runOciToDriveSync({ RESTIC_PASSWORD: 'never-allow-this-in-worker' });
+    const disabledWorker = await runOciToDriveSync({});
+    expect(disabledWorker.status).toBe('BLOCKED');
+    expect(disabledWorker.errorCode).toBe('WORKER_SYNC_DISABLED');
+
+    const blockedSecret = await runOciToDriveSync({ WORKER_SYNC_ENABLED: 'true', RESTIC_PASSWORD: 'never-allow-this-in-worker' });
     expect(blockedSecret.status).toBe('BLOCKED');
     expect(blockedSecret.errorCode).toBe('FORBIDDEN_DECRYPTION_SECRET_IN_WORKER');
 
     const blockedRestore = await runOciToDriveSync({
+      WORKER_SYNC_ENABLED: 'true',
       RESTORE_MODE: 'true',
       DRIVE_ROOT_FOLDER_ID: 'folder_1234',
     });
@@ -842,6 +858,7 @@ describe('T20 Cloudflare Worker OCI -> Drive copier', () => {
         async delete(k: string) { kvMap.delete(k); },
       };
       const baseEnv = {
+        WORKER_SYNC_ENABLED: 'true',
         ALLOW_LOOPBACK_ENDPOINTS: 'true',
         OCI_REGION: 'me-jeddah-1',
         OCI_NAMESPACE: 'ns1',
@@ -963,9 +980,18 @@ describe('T20 Cloudflare Worker OCI -> Drive copier', () => {
       expect(authRes.status).toBe('AUTH_REVOKED');
       expect(drive.deletedFileIds.length).toBe(1);
 
-      // Wipe OCI completely -> prior Gen 1 remains intact on Google Drive!
+      // Wipe OCI completely -> prior Gen 1 remains intact on Google Drive via production HTTP adapter!
       oci.wipeAllObjects();
-      const driveAdapter = drive.createAdapter();
+      drive.revokeAuth(false);
+      const driveAdapter = createGoogleDriveRecoveryAdapter({
+        allowLoopbackEndpoints: true,
+        tokenEndpoint: drive.tokenEndpoint,
+        driveApiBaseUrl: drive.apiBaseUrl,
+        clientId: 'synth-client-id',
+        clientSecret: 'synth-client-secret',
+        refreshToken: 'synth-refresh-token',
+        driveRootFolderId: drive.driveRootFolderId,
+      });
       const gensOnDrive = await driveAdapter.listCompletedGenerations();
       expect(gensOnDrive).toContain(gen1.generationId);
       expect(drive.secretLeakViolations).toEqual([]);
@@ -1152,5 +1178,644 @@ describe('T20 Google OAuth bootstrap, Africa/Cairo scheduler, Telegram alerts, a
     expect(localTimer).toContain('Africa/Cairo');
     const ociTimer = fs.readFileSync(path.join(REPO_ROOT, 'ops/linux/backup-replication/lawoffice-oci-export.timer.example'), 'utf8');
     expect(ociTimer).toContain('Africa/Cairo');
+  });
+});
+describe('R1-01 OCI live integrity verification, repair, and budget reconciliation', () => {
+  const hmacKey = 'r1-01-hmac-key-0123456789abcdef';
+  const relVer = 'v0.1.0-r1';
+  const gitRev = 'abcdef1234567890abcdef1234567890abcdef12';
+
+  function makePackRepo(root: string, packCount: number) {
+    const packs = Array.from({ length: packCount }, (_, i) => ({
+      name: `pack-${i}`,
+      content: Buffer.alloc(32 * 1024, (i + 1) & 0xff),
+    }));
+    return makeFakeResticRepo(root, packs);
+  }
+
+  for (const packCount of [1, 12]) {
+    it(`repairs a deleted immutable pack on warm cache (${packCount}-pack) and publishes Gen B`, async () => {
+      const dir = makeTempDir();
+      const { repoDir, packDigests } = makePackRepo(dir, packCount);
+      const exportDir = path.join(dir, 'export');
+      const cachePath = path.join(dir, 'cache.json');
+      const budgetLedgerPath = path.join(dir, 'budget.json');
+      const statusLedgerPath = path.join(dir, 'status.json');
+      const wk = { accessKeyId: 'w-r1', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+      const rk = { accessKeyId: 'r-r1', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+      const oci = await startOciObjectStorageDouble({ writerKey: wk, readerKey: rk });
+      const ociCfg = { namespace: 'ns1', bucketName: oci.bucket, region: 'me-jeddah-1', identityRole: 'backup-writer', endpointOverride: oci.url, allowLoopbackEndpoint: true };
+      const snap = () => makeFreshUsageSnapshot({ capturedAtUtc: new Date().toISOString() });
+
+      try {
+        const genA = await publishLocalGeneration({ repoDir, exportDir, generationId: 'gen-20261101T000000Z-0000000a', backupSetId: 'drill:local:t20', backupHostId: 'h1', sourceBackupId: 'bkp-a', resticSnapshotId: '11111111', snapshotConsistentAt: '2026-11-01T00:00:00.000Z', appReleaseVersion: relVer, gitRevision: gitRev, hmacKey });
+        const expA = await replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: wk.accessKeyId, secretAccessKey: wk.secretAccessKey, exportDir, generationId: genA.generationId, hmacKey, requireHmac: true, inventoryCachePath: cachePath, budgetLedgerPath, statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: snap() });
+        expect(expA.ok).toBe(true);
+
+        // Simulate external deletion of 1 referenced pack while keeping warm cache
+        const missingKey = `repo/data/${packDigests[0].slice(0, 2)}/${packDigests[0]}`;
+        expect(oci.deleteObject(missingKey)).toBe(true);
+        expect(oci.objects.has(missingKey)).toBe(false);
+
+        const snap2 = Buffer.from(`snap-genB-${packCount}`);
+        fs.writeFileSync(path.join(repoDir, 'snapshots', sha256Buffer(snap2)), snap2);
+        const genB = await publishLocalGeneration({ repoDir, exportDir, generationId: 'gen-20261102T000000Z-0000000b', previousGenerationId: genA.generationId, backupSetId: 'drill:local:t20', backupHostId: 'h1', sourceBackupId: 'bkp-b', resticSnapshotId: '22222222', snapshotConsistentAt: '2026-11-02T00:00:00.000Z', appReleaseVersion: relVer, gitRevision: gitRev, hmacKey });
+
+        const expB = await replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: wk.accessKeyId, secretAccessKey: wk.secretAccessKey, exportDir, generationId: genB.generationId, hmacKey, requireHmac: true, inventoryCachePath: cachePath, budgetLedgerPath, statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: snap() });
+        expect(expB.ok).toBe(true);
+        expect(expB.repairedObjects).toBe(1);
+        expect(oci.objects.has(missingKey)).toBe(true);
+        expect(oci.objects.has(`generations/${genB.generationId}/COMPLETE.json`)).toBe(true);
+
+        // Reconcile budget ledger actuals against measured LIST+HEAD+GET+PUT
+        const bLedger = readBudgetLedger(budgetLedgerPath);
+        const lastActual = bLedger.actuals[bLedger.actuals.length - 1];
+        expect(lastActual.actualApiRequests).toBe(expB.apiRequestsUsed);
+        expect(lastActual.breakdown.list + lastActual.breakdown.head + lastActual.breakdown.get + lastActual.breakdown.put).toBe(expB.apiRequestsUsed);
+      } finally {
+        await oci.close();
+      }
+    });
+  }
+
+  it('fails closed on same-size wrong content, truncated list, bad HEAD metadata, metadata 412 conflict, and 403/409 errors', async () => {
+    const dir = makeTempDir();
+    const { repoDir, packDigests } = makePackRepo(dir, 2);
+    const exportDir = path.join(dir, 'export');
+    const cachePath = path.join(dir, 'cache.json');
+    const statusLedgerPath = path.join(dir, 'status.json');
+    const wk = { accessKeyId: 'w-r1f', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+    const rk = { accessKeyId: 'r-r1f', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+    const oci = await startOciObjectStorageDouble({ writerKey: wk, readerKey: rk });
+    const ociCfg = { namespace: 'ns1', bucketName: oci.bucket, region: 'me-jeddah-1', identityRole: 'backup-writer', endpointOverride: oci.url, allowLoopbackEndpoint: true };
+    const snap = () => makeFreshUsageSnapshot({ capturedAtUtc: new Date().toISOString() });
+
+    try {
+      const genA = await publishLocalGeneration({ repoDir, exportDir, generationId: 'gen-20261101T000000Z-000000a1', backupSetId: 'drill:local:t20', backupHostId: 'h1', sourceBackupId: 'bkp-a1', resticSnapshotId: '11111111', snapshotConsistentAt: '2026-11-01T00:00:00.000Z', appReleaseVersion: relVer, gitRevision: gitRev, hmacKey });
+      await replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: wk.accessKeyId, secretAccessKey: wk.secretAccessKey, exportDir, generationId: genA.generationId, hmacKey, requireHmac: true, inventoryCachePath: cachePath, statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: snap() });
+      const goodLedger = readStatusLedger(statusLedgerPath);
+      const goodDeliveredAt = goodLedger.targets.oci_object_storage.lastDeliveredAt;
+
+      // 1. Same-size wrong content -> INTEGRITY_BLOCKED, NO Gen B COMPLETE.json, preserves lastKnownGoodGenerationId & lastDeliveredAt
+      const targetKey = `repo/data/${packDigests[0].slice(0, 2)}/${packDigests[0]}`;
+      oci.replaceObjectSameSizeWrongContent(targetKey);
+      const snapB = Buffer.from('snap-genB-bad');
+      fs.writeFileSync(path.join(repoDir, 'snapshots', sha256Buffer(snapB)), snapB);
+      const genB = await publishLocalGeneration({ repoDir, exportDir, generationId: 'gen-20261102T000000Z-000000b1', previousGenerationId: genA.generationId, backupSetId: 'drill:local:t20', backupHostId: 'h1', sourceBackupId: 'bkp-b1', resticSnapshotId: '22222222', snapshotConsistentAt: '2026-11-02T00:00:00.000Z', appReleaseVersion: relVer, gitRevision: gitRev, hmacKey });
+      await expect(replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: wk.accessKeyId, secretAccessKey: wk.secretAccessKey, exportDir, generationId: genB.generationId, hmacKey, requireHmac: true, inventoryCachePath: cachePath, statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: snap() }))
+        .rejects.toThrow(/REMOTE_OBJECT_INTEGRITY_CONFLICT/);
+      expect(oci.objects.has(`generations/${genB.generationId}/COMPLETE.json`)).toBe(false);
+      const blockedLedger = readStatusLedger(statusLedgerPath);
+      expect(blockedLedger.targets.oci_object_storage.currentHealth).toBe('INTEGRITY_BLOCKED');
+      expect(blockedLedger.targets.oci_object_storage.lastKnownGoodGenerationId).toBe(genA.generationId);
+      expect(blockedLedger.targets.oci_object_storage.lastDeliveredAt).toBe(goodDeliveredAt);
+      expect(blockedLedger.targets.oci_object_storage.verifiedReadData).toBe(false);
+
+      // Restore valid object via delete + next healthy run
+      oci.deleteObject(targetKey);
+      // 2. Truncated pagination fails closed
+      oci.injectTruncatedPaginationOnce();
+      await expect(replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: wk.accessKeyId, secretAccessKey: wk.secretAccessKey, exportDir, generationId: genB.generationId, hmacKey, requireHmac: true, inventoryCachePath: cachePath, statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: snap() }))
+        .rejects.toThrow(/OCI_LIST_PAGINATION_ERROR/);
+
+      // 3. Bad x-amz-meta-sha256 / integrity-sig on uncached object (cold cache) fails closed on HeadObject
+      const secondKey = `repo/data/${packDigests[1].slice(0, 2)}/${packDigests[1]}`;
+      oci.injectMetadataHeaderOverride(secondKey, { sha256: '0'.repeat(64) });
+      await expect(replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: wk.accessKeyId, secretAccessKey: wk.secretAccessKey, exportDir, generationId: genB.generationId, hmacKey, requireHmac: true, inventoryCachePath: path.join(dir, 'cold-cache.json'), statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: snap() }))
+        .rejects.toThrow(/REMOTE_OBJECT_INTEGRITY_CONFLICT/);
+      oci.injectMetadataHeaderOverride(secondKey, {});
+
+      // 4. Conflicting 412 on manifest.json fails closed with REMOTE_METADATA_CONFLICT
+      const badManKey = `generations/${genB.generationId}/manifest.json`;
+      oci.objects.set(badManKey, { key: badManKey, body: Buffer.from('{"corrupt":true}'), contentType: 'application/json', etag: '0'.repeat(32), metadata: {}, lastModified: new Date().toISOString(), retained: false });
+      await expect(replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: wk.accessKeyId, secretAccessKey: wk.secretAccessKey, exportDir, generationId: genB.generationId, hmacKey, requireHmac: true, inventoryCachePath: cachePath, statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: snap() }))
+        .rejects.toThrow(/REMOTE_METADATA_CONFLICT/);
+      oci.deleteObject(badManKey);
+
+      // 5. 403 / 409 responses on PUT fail closed cleanly (delete targetKey again since step 4 repaired it before manifest 412!)
+      oci.deleteObject(targetKey);
+      oci.injectStatusOnce('PUT', '/repo/data/', 403);
+      await expect(replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: wk.accessKeyId, secretAccessKey: wk.secretAccessKey, exportDir, generationId: genB.generationId, hmacKey, requireHmac: true, inventoryCachePath: cachePath, statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: snap() }))
+        .rejects.toThrow(/S3_ACCESS_DENIED/);
+      oci.injectStatusOnce('PUT', '/repo/data/', 409);
+      await expect(replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: wk.accessKeyId, secretAccessKey: wk.secretAccessKey, exportDir, generationId: genB.generationId, hmacKey, requireHmac: true, inventoryCachePath: cachePath, statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: snap() }))
+        .rejects.toThrow(/OBJECT_LOCKED_BY_RETENTION_POLICY/);
+
+      // 6. Next healthy run repairs and updates lastKnownGoodGenerationId
+      const recovered = await replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: wk.accessKeyId, secretAccessKey: wk.secretAccessKey, exportDir, generationId: genB.generationId, hmacKey, requireHmac: true, inventoryCachePath: cachePath, statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: snap() });
+      expect(recovered.ok).toBe(true);
+      expect(recovered.repairedObjects).toBe(1);
+      expect(readStatusLedger(statusLedgerPath).targets.oci_object_storage.lastKnownGoodGenerationId).toBe(genB.generationId);
+    } finally {
+      await oci.close();
+    }
+  });
+});
+
+describe('R1-02 scheduled Linux backup entrypoint and systemd unit contract', () => {
+  it('points systemd ExecStart to run-local-backup-and-publish.mjs with strict sandbox and ReadWritePaths', () => {
+    const localUnit = fs.readFileSync(path.join(REPO_ROOT, 'ops/linux/backup-replication/lawoffice-local-backup.service.example'), 'utf8');
+    expect(localUnit).toContain('run-local-backup-and-publish.mjs');
+    expect(localUnit).not.toContain('/generation-publisher.mjs');
+    expect(localUnit).toContain('ProtectSystem=strict');
+    expect(localUnit).toContain('ProtectHome=true');
+    expect(localUnit).toMatch(/^ReadWritePaths=/m);
+    expect(localUnit).toMatch(/^ReadOnlyPaths=/m);
+    expect(localUnit).toMatch(/^TimeoutStartSec=\d+/m);
+
+    const ociUnit = fs.readFileSync(path.join(REPO_ROOT, 'ops/linux/backup-replication/lawoffice-oci-export.service.example'), 'utf8');
+    expect(ociUnit).toContain('ProtectSystem=strict');
+    expect(ociUnit).toContain('ProtectHome=true');
+    expect(ociUnit).toMatch(/^ReadWritePaths=/m);
+    expect(ociUnit).toMatch(/^ReadOnlyPaths=/m);
+    expect(ociUnit).toMatch(/^TimeoutStartSec=\d+/m);
+
+    const localTimer = fs.readFileSync(path.join(REPO_ROOT, 'ops/linux/backup-replication/lawoffice-local-backup.timer.example'), 'utf8');
+    const ociTimer = fs.readFileSync(path.join(REPO_ROOT, 'ops/linux/backup-replication/lawoffice-oci-export.timer.example'), 'utf8');
+    expect(localTimer).toContain('00,06,12,18:00:00 Africa/Cairo');
+    expect(ociTimer).toContain('02:00:00 Africa/Cairo');
+  });
+
+  it('enforces fresh verified metadata handoff, failure isolation, lockfile, RESTORE_MODE, and --skip-read-data rejection', async () => {
+    const dir = makeTempDir();
+    const { repoDir } = makeFakeResticRepo(dir);
+    const exportDir = path.join(dir, 'export');
+    const storageRoot = path.join(dir, 'storage');
+    fs.mkdirSync(storageRoot, { recursive: true });
+    const lockFilePath = path.join(dir, 'run.lock');
+    const baseOpts = {
+      repoDir,
+      exportDir,
+      storageRoot,
+      lockFilePath,
+      databaseUrl: 'postgresql://synth:synth@127.0.0.1:5432/synth',
+      resticPassword: 'synth-password',
+      env: { NODE_ENV: 'test' },
+      publishFn: (p: Record<string, unknown>) => publishLocalGeneration({ ...p, databaseUrl: null }),
+    };
+
+    // Happy path with chained previousGenerationId & Cairo schedule slot
+    const r1 = await runLocalBackupAndPublish({
+      ...baseOpts,
+      backupFn: async () => ({
+        ok: true,
+        verifiedReadData: true,
+        backupSetId: 'drill:local:t20',
+        backupHostId: 'host-1',
+        backupId: 'bkp-001',
+        resticSnapshotId: '11223344',
+        snapshotConsistentAt: '2026-11-01T00:00:00.000Z',
+        appReleaseVersion: 'v0.1.0-r1',
+        gitRevision: 'abcdef1234567890abcdef1234567890abcdef12',
+      }),
+    });
+    expect(r1.ok).toBe(true);
+    expect(r1.previousGenerationId).toBeNull();
+    expect(r1.cairoScheduleSlot).toMatch(/#local_6h#slot-/);
+
+    const r2 = await runLocalBackupAndPublish({
+      ...baseOpts,
+      backupFn: async () => ({
+        ok: true,
+        verifiedReadData: true,
+        backupSetId: 'drill:local:t20',
+        backupHostId: 'host-1',
+        backupId: 'bkp-002',
+        resticSnapshotId: '55667788',
+        snapshotConsistentAt: '2026-11-01T06:00:00.000Z',
+        appReleaseVersion: 'v0.1.0-r1',
+        gitRevision: 'abcdef1234567890abcdef1234567890abcdef12',
+      }),
+    });
+    expect(r2.previousGenerationId).toBe(r1.generationId);
+
+    // Failed backup publishes nothing
+    let publishCalled = false;
+    await expect(runLocalBackupAndPublish({
+      ...baseOpts,
+      backupFn: async () => { throw new Error('SYNTH_BACKUP_BOOM'); },
+      publishFn: async () => { publishCalled = true; },
+    })).rejects.toThrow(/SYNTH_BACKUP_BOOM/);
+    expect(publishCalled).toBe(false);
+
+    // Incomplete backup metadata rejected
+    await expect(runLocalBackupAndPublish({
+      ...baseOpts,
+      backupFn: async () => ({ ok: true, verifiedReadData: false, backupSetId: 's' }),
+    })).rejects.toThrow(/INCOMPLETE_BACKUP_METADATA/);
+
+    // Busy lockfile rejected
+    fs.writeFileSync(lockFilePath, JSON.stringify({ ownerId: 'other', pid: process.pid, host: os.hostname(), acquiredAtUtc: new Date().toISOString() }));
+    await expect(runLocalBackupAndPublish({ ...baseOpts, backupFn: async () => ({}) })).rejects.toThrow(/LOCAL_BACKUP_ALREADY_RUNNING/);
+    fs.unlinkSync(lockFilePath);
+
+    // RESTORE_MODE=true rejected
+    await expect(runLocalBackupAndPublish({ ...baseOpts, env: { NODE_ENV: 'test', RESTORE_MODE: 'true' } })).rejects.toThrow(/RESTORE_MODE_ACTIVE/);
+
+    // CLI --skip-read-data rejected
+    const cli = spawnSync(process.execPath, [path.join(REPO_ROOT, 'ops/scripts/backup-replication/run-local-backup-and-publish.mjs'), '--skip-read-data'], { encoding: 'utf8', windowsHide: true });
+    expect(cli.status).not.toBe(0);
+    expect(cli.stderr).toContain('SKIP_READ_DATA_NOT_ALLOWED');
+  });
+});
+
+describe('R1-03 Worker continuation cron simulation and DST window coverage', () => {
+  it('parses wrangler cron lines, completes 12-pack & multi-chunk syncs via KV-only restarts, handles NOOP_IDLE & pendingGenerationId', async () => {
+    const wrangler = fs.readFileSync(path.join(REPO_ROOT, 'ops/cloudflare/oci-to-drive-worker/wrangler.toml.example'), 'utf8');
+    expect(wrangler).toContain('WORKER_SYNC_ENABLED = "false"');
+    expect(wrangler).toContain('*/5 0-3 * * *');
+    expect(wrangler).toContain('15 4-23 * * *');
+
+    // Verify 00:00-03:59 UTC covers 03:00-05:59 Africa/Cairo in BOTH winter (UTC+2) and summer (UTC+3)
+    const winterStart = getCairoScheduleSlot('2026-01-15T01:00:00.000Z', 'drive_worker_daily');
+    const winterEnd = getCairoScheduleSlot('2026-01-15T03:55:00.000Z', 'drive_worker_daily');
+    expect(winterStart.cairoHour).toBe(3);
+    expect(winterEnd.cairoHour).toBe(5);
+    const summerStart = getCairoScheduleSlot('2026-07-15T00:00:00.000Z', 'drive_worker_daily');
+    const summerEnd = getCairoScheduleSlot('2026-07-15T02:55:00.000Z', 'drive_worker_daily');
+    expect(summerStart.cairoHour).toBe(3);
+    expect(summerEnd.cairoHour).toBe(5);
+
+    // 12-pack (32 KiB) + 1 MiB multi-chunk pack simulation across fresh invocations with ONLY KV persistence
+    const dir = makeTempDir();
+    const packs = Array.from({ length: 12 }, (_, i) => ({ name: `p${i}`, content: Buffer.alloc(32 * 1024, (i + 1) & 0xff) }));
+    packs.push({ name: 'big', content: Buffer.alloc(1024 * 1024, 0x77) });
+    const { repoDir } = makeFakeResticRepo(dir, packs);
+    const exportDir = path.join(dir, 'export');
+    const hmacKey = 'r1-03-hmac-key-0123456789abcdef';
+    const genA = await publishLocalGeneration({ repoDir, exportDir, generationId: 'gen-20261101T000000Z-0000003a', backupSetId: 'drill:local:t20', backupHostId: 'h1', sourceBackupId: 'b3a', resticSnapshotId: '11111111', snapshotConsistentAt: '2026-11-01T00:00:00.000Z', appReleaseVersion: 'v0.1.0', gitRevision: '1234567890abcdef1234567890abcdef12345678', hmacKey });
+
+    const wk = { accessKeyId: 'w-r3', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+    const rk = { accessKeyId: 'r-r3', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+    const oci = await startOciObjectStorageDouble({ writerKey: wk, readerKey: rk });
+    const drv = await startGoogleDriveDouble({ driveRootFolderId: 'r103Folder01', quotaBytes: 500_000_000 });
+    const ociCfg = { namespace: 'ns1', bucketName: oci.bucket, region: 'me-jeddah-1', identityRole: 'backup-writer', endpointOverride: oci.url, allowLoopbackEndpoint: true };
+    try {
+      await replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: wk.accessKeyId, secretAccessKey: wk.secretAccessKey, exportDir, generationId: genA.generationId, hmacKey, requireHmac: true, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: makeFreshUsageSnapshot({ capturedAtUtc: new Date().toISOString() }) });
+
+      const kvMap = new Map<string, string>();
+      const kv = { async get(k: string) { return kvMap.get(k) ?? null; }, async put(k: string, v: string) { kvMap.set(k, v); }, async delete(k: string) { kvMap.delete(k); } };
+      let clockMs = Date.parse('2026-11-01T01:00:00.000Z');
+      const wEnv = {
+        WORKER_SYNC_ENABLED: 'true',
+        ALLOW_LOOPBACK_ENDPOINTS: 'true',
+        OCI_REGION: 'me-jeddah-1',
+        OCI_NAMESPACE: 'ns1',
+        OCI_BUCKET_NAME: oci.bucket,
+        OCI_ENDPOINT_OVERRIDE: oci.url,
+        OCI_ACCESS_KEY_ID: rk.accessKeyId,
+        OCI_SECRET_KEY: rk.secretAccessKey,
+        GOOGLE_TOKEN_ENDPOINT: drv.tokenEndpoint,
+        GOOGLE_DRIVE_API_BASE_URL: drv.apiBaseUrl,
+        GOOGLE_DRIVE_UPLOAD_BASE_URL: drv.uploadBaseUrl,
+        GOOGLE_CLIENT_ID: 'c',
+        GOOGLE_CLIENT_SECRET: 's',
+        GOOGLE_REFRESH_TOKEN: 'r',
+        DRIVE_ROOT_FOLDER_ID: 'r103Folder01',
+        MAX_SUBREQUESTS_PER_RUN: '36',
+        CHUNK_SIZE_BYTES: String(256 * 1024),
+        IDLE_RECHECK_INTERVAL_MS: String(30 * 60 * 1000),
+        REQUIRE_MANIFEST_HMAC: 'true',
+        REPLICATION_MANIFEST_HMAC_KEY: hmacKey,
+      };
+
+      let ticks = 0;
+      let status = '';
+      let genBPublished = false;
+      let genBId = '';
+      while (ticks < 15) {
+        ticks += 1;
+        const res = await runOciToDriveSync(wEnv, { kv, nowFn: () => clockMs, sleepFn: async () => {} });
+        expect(res.subrequestsUsed).toBeLessThanOrEqual(36);
+        status = res.status;
+        // Mid-transfer arrival of newer Gen B — Worker must finish Gen A first!
+        if (ticks === 1 && !genBPublished) {
+          genBPublished = true;
+          const snap2 = Buffer.from('snap-genB-r103');
+          fs.writeFileSync(path.join(repoDir, 'snapshots', sha256Buffer(snap2)), snap2);
+          const genB = await publishLocalGeneration({ repoDir, exportDir, generationId: 'gen-20261101T010500Z-0000003b', previousGenerationId: genA.generationId, backupSetId: 'drill:local:t20', backupHostId: 'h1', sourceBackupId: 'b3b', resticSnapshotId: '22222222', snapshotConsistentAt: '2026-11-01T01:05:00.000Z', appReleaseVersion: 'v0.1.0', gitRevision: '1234567890abcdef1234567890abcdef12345678', hmacKey });
+          genBId = genB.generationId;
+          await replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: wk.accessKeyId, secretAccessKey: wk.secretAccessKey, exportDir, generationId: genB.generationId, hmacKey, requireHmac: true, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: makeFreshUsageSnapshot({ capturedAtUtc: new Date().toISOString() }) });
+          expect(res.generationId).toBe(genA.generationId);
+        }
+        clockMs += 5 * 60 * 1000;
+        if (status === 'COMPLETE') break;
+      }
+      expect(status).toBe('COMPLETE');
+      expect(ticks).toBeGreaterThanOrEqual(2);
+      expect(ticks).toBeLessThanOrEqual(6);
+
+      // Immediately after completion with no pending gen, next tick is NOOP_IDLE (0 writes, 0 subrequests)
+      const idleRes = await runOciToDriveSync(wEnv, { kv, nowFn: () => clockMs, sleepFn: async () => {} });
+      expect(idleRes.status).toBe('NOOP_IDLE');
+      expect(idleRes.kvWritesUsed).toBe(0);
+      expect(idleRes.subrequestsUsed).toBe(0);
+
+      // Advance past IDLE_RECHECK_INTERVAL_MS -> picks up newer Gen B and completes cleanly
+      clockMs += 31 * 60 * 1000;
+      const bRes = await runOciToDriveSync(wEnv, { kv, nowFn: () => clockMs, sleepFn: async () => {} });
+      expect(bRes.status).toBe('COMPLETE');
+      expect(bRes.generationId).toBe(genBId);
+
+      // Window-exceeding estimator warning
+      const huge = estimateBackupReplicationUsage({ initialScannedPdfCount: 3000, avgPdfPages: 10, bytesPerScannedPage: 400_000 });
+      expect(huge.warnings.length).toBeGreaterThan(0);
+    } finally {
+      await oci.close();
+      await drv.close();
+    }
+  });
+});
+describe('R1-04 production HTTP Google Drive recovery adapter', () => {
+  it('supports multi-page listing, token refresh, RESTORE_MODE reads, and rejects bad root, truncation, tamper, duplicates, unsafe redirect, and revoked auth', async () => {
+    const dir = makeTempDir();
+    const packs = Array.from({ length: 4 }, (_, i) => ({ name: `p${i}`, content: Buffer.alloc(16 * 1024, (i + 1) & 0xff) }));
+    const { repoDir } = makeFakeResticRepo(dir, packs);
+    const exportDir = path.join(dir, 'export');
+    const hmacKey = 'r1-04-hmac-key-0123456789abcdef';
+    const gen1 = await publishLocalGeneration({ repoDir, exportDir, generationId: 'gen-20261101T000000Z-0000004a', backupSetId: 'drill:local:t20', backupHostId: 'h1', sourceBackupId: 'b4a', resticSnapshotId: '11111111', snapshotConsistentAt: '2026-11-01T00:00:00.000Z', appReleaseVersion: 'v0.1.0', gitRevision: '1234567890abcdef1234567890abcdef12345678', hmacKey });
+
+    const wk = { accessKeyId: 'w-r4', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+    const rk = { accessKeyId: 'r-r4', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+    const oci = await startOciObjectStorageDouble({ writerKey: wk, readerKey: rk });
+    const drv = await startGoogleDriveDouble({ driveRootFolderId: 'r104RootFolder', quotaBytes: 50_000_000 });
+    let evilServer: http.Server | null = null;
+    try {
+      await replicateGenerationToOci({
+        ociConfig: { namespace: 'ns1', bucketName: oci.bucket, region: 'me-jeddah-1', identityRole: 'backup-writer', endpointOverride: oci.url, allowLoopbackEndpoint: true },
+        accessKeyId: wk.accessKeyId,
+        secretAccessKey: wk.secretAccessKey,
+        exportDir,
+        generationId: gen1.generationId,
+        hmacKey,
+        requireHmac: true,
+        cloudReplicationEnabled: true,
+        tenancyTier: 'ALWAYS_FREE_ONLY',
+        paygUpgraded: false,
+        usageSnapshot: makeFreshUsageSnapshot({ capturedAtUtc: new Date().toISOString() }),
+      });
+
+      const kvMap = new Map<string, string>();
+      const kv = { async get(k: string) { return kvMap.get(k) ?? null; }, async put(k: string, v: string) { kvMap.set(k, v); }, async delete(k: string) { kvMap.delete(k); } };
+      const wEnv = {
+        WORKER_SYNC_ENABLED: 'true',
+        ALLOW_LOOPBACK_ENDPOINTS: 'true',
+        OCI_REGION: 'me-jeddah-1',
+        OCI_NAMESPACE: 'ns1',
+        OCI_BUCKET_NAME: oci.bucket,
+        OCI_ENDPOINT_OVERRIDE: oci.url,
+        OCI_ACCESS_KEY_ID: rk.accessKeyId,
+        OCI_SECRET_KEY: rk.secretAccessKey,
+        GOOGLE_TOKEN_ENDPOINT: drv.tokenEndpoint,
+        GOOGLE_DRIVE_API_BASE_URL: drv.apiBaseUrl,
+        GOOGLE_DRIVE_UPLOAD_BASE_URL: drv.uploadBaseUrl,
+        GOOGLE_CLIENT_ID: 'cid',
+        GOOGLE_CLIENT_SECRET: 'csec',
+        GOOGLE_REFRESH_TOKEN: 'rtok',
+        DRIVE_ROOT_FOLDER_ID: 'r104RootFolder',
+        MAX_SUBREQUESTS_PER_RUN: '36',
+        REQUIRE_MANIFEST_HMAC: 'true',
+        REPLICATION_MANIFEST_HMAC_KEY: hmacKey,
+      };
+      for (let t = 0; t < 10; t += 1) {
+        const res = await runOciToDriveSync(wEnv, { kv, sleepFn: async () => {} });
+        if (res.status === 'COMPLETE') break;
+      }
+
+      // Close OCI to confirm Drive recovery never touches OCI
+      await oci.close();
+
+      // RESTORE_MODE=true allows read-only Drive recovery adapter!
+      const adapterOpts = {
+        allowLoopbackEndpoints: true,
+        tokenEndpoint: drv.tokenEndpoint,
+        driveApiBaseUrl: drv.apiBaseUrl,
+        clientId: 'cid',
+        clientSecret: 'csec',
+        refreshToken: 'rtok',
+        driveRootFolderId: 'r104RootFolder',
+        pageSize: 2,
+      };
+      const adapter = createGoogleDriveRecoveryAdapter(adapterOpts);
+      const gens = await adapter.listCompletedGenerations();
+      expect(gens).toEqual([gen1.generationId]);
+      expect(adapter.getMetrics().listPages).toBeGreaterThan(2);
+
+      // Single 401 token expiry triggers automatic refresh and succeeds
+      drv.expireCurrentAccessTokenOnce();
+      const recon = await reconstructRepositoryFromTarget({
+        target: 'google_drive',
+        adapter,
+        generationId: gen1.generationId,
+        hmacKey,
+        requireHmac: true,
+      });
+      expect(recon.ok).toBe(true);
+      expect(adapter.getMetrics().tokenRefreshes).toBeGreaterThanOrEqual(2);
+      recon.cleanup();
+
+      // Root folder faults -> DRIVE_ROOT_FOLDER_UNAUTHORIZED
+      drv.setRootFolderFault({ trashed: true });
+      await expect(createGoogleDriveRecoveryAdapter(adapterOpts).verifyRootFolder()).rejects.toThrow(/DRIVE_ROOT_FOLDER_UNAUTHORIZED/);
+      drv.setRootFolderFault({ ownedByMe: false });
+      await expect(createGoogleDriveRecoveryAdapter(adapterOpts).verifyRootFolder()).rejects.toThrow(/DRIVE_ROOT_FOLDER_UNAUTHORIZED/);
+      drv.setRootFolderFault({ mimeType: 'text/plain' });
+      await expect(createGoogleDriveRecoveryAdapter(adapterOpts).verifyRootFolder()).rejects.toThrow(/DRIVE_ROOT_FOLDER_UNAUTHORIZED/);
+      drv.setRootFolderFault(null);
+
+      // Missing object, truncation, tamper
+      const anyFile = Array.from(drv.files.values()).find((f) => f.appProperties.diwanRepoPath === 'repo/config')!;
+      await expect(adapter.fetchObject('repo/data/00/' + '0'.repeat(64))).rejects.toThrow(/REPLICA_OBJECT_MISSING/);
+      drv.injectMediaTruncateOnce(anyFile.id, 10);
+      await expect(adapter.fetchObject('repo/config')).rejects.toThrow(/DRIVE_DOWNLOAD_TRUNCATED/);
+      drv.injectMediaTamperOnce(anyFile.id);
+      await expect(adapter.fetchObject('repo/config')).rejects.toThrow(/DRIVE_DOWNLOAD_CHECKSUM_MISMATCH/);
+
+      // Unsafe cross-origin redirect MUST NOT leak Authorization: Bearer header!
+      let evilSawAuth = false;
+      evilServer = http.createServer((req, res) => {
+        if (req.headers.authorization) evilSawAuth = true;
+        res.writeHead(200);
+        res.end('nope');
+      });
+      await new Promise<void>((resolve) => evilServer!.listen(0, '127.0.0.1', resolve));
+      const evilAddr = evilServer.address() as { port: number };
+      drv.injectMediaRedirectOnce(anyFile.id, `http://evil.example.invalid:${evilAddr.port}/steal`, 302);
+      await expect(adapter.fetchObject('repo/config')).rejects.toThrow(/DRIVE_UNSAFE_REDIRECT/);
+      expect(evilSawAuth).toBe(false);
+
+      // Conflicting duplicate -> DRIVE_DUPLICATE_CONFLICT
+      drv.injectDuplicateFile({
+        name: 'dup-conflict',
+        content: Buffer.from('wrong-bytes'),
+        appProperties: { diwanRepoPath: 'repo/config', diwanSha256: '1'.repeat(64) },
+      });
+      await expect(createGoogleDriveRecoveryAdapter(adapterOpts).listCompletedGenerations()).rejects.toThrow(/DRIVE_DUPLICATE_CONFLICT/);
+
+      // Ambiguous duplicate under strictNoDuplicates -> DRIVE_DUPLICATE_AMBIGUOUS
+      await expect(createGoogleDriveRecoveryAdapter({ ...adapterOpts, strictNoDuplicates: true }).listCompletedGenerations()).rejects.toThrow(/DRIVE_DUPLICATE_AMBIGUOUS/);
+
+      // Revoked refresh token -> DRIVE_AUTH_REVOKED
+      drv.revokeAuth(true);
+      await expect(createGoogleDriveRecoveryAdapter(adapterOpts).listCompletedGenerations()).rejects.toThrow(/DRIVE_AUTH_REVOKED/);
+    } finally {
+      if (evilServer) {
+        await new Promise<void>((resolve) => evilServer!.close(() => resolve()));
+      }
+      await drv.close();
+    }
+  });
+});
+
+describe('R1-05 idempotent Drive replay (1-pack and 12-pack)', () => {
+  for (const packCount of [1, 12]) {
+    it(`replays unchanged ${packCount}-pack generation with +0 files, 0 create requests, 0 bytes, replayNoop=true`, async () => {
+      const dir = makeTempDir();
+      const packs = Array.from({ length: packCount }, (_, i) => ({ name: `p${i}`, content: Buffer.alloc(32 * 1024, (i + 1) & 0xff) }));
+      const { repoDir } = makeFakeResticRepo(dir, packs);
+      const exportDir = path.join(dir, 'export');
+      const hmacKey = 'r1-05-hmac-key-0123456789abcdef';
+      const gen = await publishLocalGeneration({ repoDir, exportDir, generationId: 'gen-20261101T000000Z-0000005a', backupSetId: 'drill:local:t20', backupHostId: 'h1', sourceBackupId: 'b5a', resticSnapshotId: '11111111', snapshotConsistentAt: '2026-11-01T00:00:00.000Z', appReleaseVersion: 'v0.1.0', gitRevision: '1234567890abcdef1234567890abcdef12345678', hmacKey });
+
+      const wk = { accessKeyId: 'w-r5', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+      const rk = { accessKeyId: 'r-r5', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+      const oci = await startOciObjectStorageDouble({ writerKey: wk, readerKey: rk });
+      const drv = await startGoogleDriveDouble({ driveRootFolderId: 'r105RootFolder', quotaBytes: 50_000_000 });
+      try {
+        await replicateGenerationToOci({
+          ociConfig: { namespace: 'ns1', bucketName: oci.bucket, region: 'me-jeddah-1', identityRole: 'backup-writer', endpointOverride: oci.url, allowLoopbackEndpoint: true },
+          accessKeyId: wk.accessKeyId,
+          secretAccessKey: wk.secretAccessKey,
+          exportDir,
+          generationId: gen.generationId,
+          hmacKey,
+          requireHmac: true,
+          cloudReplicationEnabled: true,
+          tenancyTier: 'ALWAYS_FREE_ONLY',
+          paygUpgraded: false,
+          usageSnapshot: makeFreshUsageSnapshot({ capturedAtUtc: new Date().toISOString() }),
+        });
+
+        const kvMap = new Map<string, string>();
+        const kv = { async get(k: string) { return kvMap.get(k) ?? null; }, async put(k: string, v: string) { kvMap.set(k, v); }, async delete(k: string) { kvMap.delete(k); } };
+        let clockMs = Date.parse('2026-11-01T01:00:00.000Z');
+        const wEnv = {
+          WORKER_SYNC_ENABLED: 'true',
+          ALLOW_LOOPBACK_ENDPOINTS: 'true',
+          OCI_REGION: 'me-jeddah-1',
+          OCI_NAMESPACE: 'ns1',
+          OCI_BUCKET_NAME: oci.bucket,
+          OCI_ENDPOINT_OVERRIDE: oci.url,
+          OCI_ACCESS_KEY_ID: rk.accessKeyId,
+          OCI_SECRET_KEY: rk.secretAccessKey,
+          GOOGLE_TOKEN_ENDPOINT: drv.tokenEndpoint,
+          GOOGLE_DRIVE_API_BASE_URL: drv.apiBaseUrl,
+          GOOGLE_DRIVE_UPLOAD_BASE_URL: drv.uploadBaseUrl,
+          GOOGLE_CLIENT_ID: 'c',
+          GOOGLE_CLIENT_SECRET: 's',
+          GOOGLE_REFRESH_TOKEN: 'r',
+          DRIVE_ROOT_FOLDER_ID: 'r105RootFolder',
+          MAX_SUBREQUESTS_PER_RUN: '36',
+          IDLE_RECHECK_INTERVAL_MS: String(30 * 60 * 1000),
+          REQUIRE_MANIFEST_HMAC: 'true',
+          REPLICATION_MANIFEST_HMAC_KEY: hmacKey,
+        };
+
+        for (let t = 0; t < 10; t += 1) {
+          const r = await runOciToDriveSync(wEnv, { kv, nowFn: () => clockMs, sleepFn: async () => {} });
+          if (r.status === 'COMPLETE') break;
+        }
+        const idsBefore = Array.from(drv.files.keys()).sort();
+
+        // 1. Normal replay after idle interval elapsed
+        clockMs += 31 * 60 * 1000;
+        drv.resetCreateRequestCount();
+        const rNormal = await runOciToDriveSync(wEnv, { kv, nowFn: () => clockMs, sleepFn: async () => {} });
+        expect(rNormal.status).toBe('COMPLETE');
+        expect(rNormal.replayNoop).toBe(true);
+        expect(rNormal.driveCreateRequests).toBe(0);
+        expect(rNormal.driveBytesUploaded).toBe(0);
+        expect(Array.from(drv.files.keys()).sort()).toEqual(idsBefore);
+
+        // 2. Cleared KV checkpoint replay
+        kvMap.clear();
+        drv.resetCreateRequestCount();
+        const rCleared = await runOciToDriveSync(wEnv, { kv, nowFn: () => clockMs, sleepFn: async () => {} });
+        expect(rCleared.status).toBe('COMPLETE');
+        expect(rCleared.replayNoop).toBe(true);
+        expect(rCleared.driveCreateRequests).toBe(0);
+        expect(rCleared.driveBytesUploaded).toBe(0);
+        expect(Array.from(drv.files.keys()).sort()).toEqual(idsBefore);
+
+        // 3. Conflicting duplicate metadata fails closed without deleting existing files
+        drv.injectDuplicateFile({
+          name: 'bad-manifest',
+          content: Buffer.from('{"bad":true}'),
+          appProperties: { diwanRepoPath: `generations/${gen.generationId}/manifest.json`, diwanSha256: '2'.repeat(64) },
+        });
+        kvMap.clear();
+        const filesWithConflict = drv.files.size;
+        const rConflict = await runOciToDriveSync(wEnv, { kv, nowFn: () => clockMs, sleepFn: async () => {} });
+        expect(rConflict.status).toBe('FAILED');
+        expect(rConflict.errorCode).toBe('DRIVE_METADATA_CONFLICT');
+        expect(drv.files.size).toBe(filesWithConflict);
+      } finally {
+        await oci.close();
+        await drv.close();
+      }
+    });
+  }
+});
+
+describe('R1-06 zero-I/O local preflight gates before cloud calls', () => {
+  it('makes 0 outbound HTTP requests on disabled, unverified, PAYG, missing/stale usage, corrupt ledger, RESTORE_MODE, and disabled Worker', async () => {
+    const dir = makeTempDir();
+    const { repoDir } = makeFakeResticRepo(dir);
+    const exportDir = path.join(dir, 'export');
+    const cachePath = path.join(dir, 'cache.json');
+    const statusLedgerPath = path.join(dir, 'status.json');
+    const hmacKey = 'r1-06-hmac-key-0123456789abcdef';
+    const gen = await publishLocalGeneration({ repoDir, exportDir, generationId: 'gen-20261101T000000Z-0000006a', backupSetId: 'drill:local:t20', backupHostId: 'h1', sourceBackupId: 'b6a', resticSnapshotId: '11111111', snapshotConsistentAt: '2026-11-01T00:00:00.000Z', appReleaseVersion: 'v0.1.0', gitRevision: '1234567890abcdef1234567890abcdef12345678', hmacKey });
+
+    const wk = { accessKeyId: 'w-r6', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+    const rk = { accessKeyId: 'r-r6', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+    const oci = await startOciObjectStorageDouble({ writerKey: wk, readerKey: rk });
+    const ociCfg = { namespace: 'ns1', bucketName: oci.bucket, region: 'me-jeddah-1', identityRole: 'backup-writer', endpointOverride: oci.url, allowLoopbackEndpoint: true };
+    const base = { ociConfig: ociCfg, accessKeyId: wk.accessKeyId, secretAccessKey: wk.secretAccessKey, exportDir, generationId: gen.generationId, hmacKey, requireHmac: true, inventoryCachePath: cachePath, statusLedgerPath };
+    const snap = makeFreshUsageSnapshot({ capturedAtUtc: new Date().toISOString() });
+    const corruptLedger = path.join(dir, 'corrupt-budget.json');
+    fs.writeFileSync(corruptLedger, '{not-json');
+
+    try {
+      const cases = [
+        { name: 'disabled-cold', opts: { ...base, cloudReplicationEnabled: false, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: snap }, err: /CLOUD_REPLICATION_DISABLED/ },
+        { name: 'unverified', opts: { ...base, cloudReplicationEnabled: true, tenancyTier: 'UNVERIFIED', paygUpgraded: false, usageSnapshot: snap }, err: /OCI_TENANCY_STATUS_UNVERIFIED/ },
+        { name: 'payg', opts: { ...base, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: true, usageSnapshot: snap }, err: /OCI_PAYG_NOT_AUTHORIZED/ },
+        { name: 'missing-usage', opts: { ...base, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: null }, err: /BUDGET_USAGE_UNKNOWN/ },
+        { name: 'stale-usage', opts: { ...base, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: { ...snap, capturedAtUtc: '2020-01-01T00:00:00.000Z' } }, err: /BUDGET_USAGE_STALE/ },
+        { name: 'corrupt-ledger', opts: { ...base, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: snap, budgetLedgerPath: corruptLedger }, err: /BUDGET_LEDGER_INVALID/ },
+        { name: 'restore-mode', opts: { ...base, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: snap, env: { NODE_ENV: 'test', RESTORE_MODE: 'true' } }, err: /RESTORE_MODE_ACTIVE/ },
+        { name: 'discovery-budget-exhausted', opts: { ...base, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: { ...snap, ociApiRequestsUsed: 40_000 } }, err: /BUDGET_OCI_API_EXCEEDED/ },
+      ];
+      for (const tc of cases) {
+        oci.clearRequestLog();
+        await expect(replicateGenerationToOci(tc.opts)).rejects.toThrow(tc.err);
+        expect(oci.requestLog.length).toBe(0);
+      }
+
+      // Disabled Worker makes 0 HTTP requests
+      let fetchCalls = 0;
+      const wRes = await runOciToDriveSync({ WORKER_SYNC_ENABLED: 'false' }, { fetchImpl: async () => { fetchCalls += 1; throw new Error('MUST_NOT_FETCH'); } });
+      expect(wRes.status).toBe('BLOCKED');
+      expect(wRes.errorCode).toBe('WORKER_SYNC_DISABLED');
+      expect(fetchCalls).toBe(0);
+
+      // LAN pull remains completely healthy while cloud export is blocked!
+      const lanDest = path.join(dir, 'lan-dest');
+      const lanRes = await pullEncryptedBackupLan({ destinationDir: lanDest, allowTestPathOutsideSyncCheck: true, localSourceDir: exportDir, hmacKey, requireHmac: true });
+      expect(lanRes.ok).toBe(true);
+    } finally {
+      await oci.close();
+    }
   });
 });

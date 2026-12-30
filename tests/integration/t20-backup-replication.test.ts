@@ -63,15 +63,32 @@ interface T20DrillReport {
   independentRestores: {
     sourceRepoDeletedBeforeRestore: boolean;
     ociBucketWipedBeforeDriveRestore: boolean;
+    ociClosedBeforeDriveRestore: boolean;
+    driveAdapterType: string;
     windowsLanGen1: VerifySummary;
     windowsLanGen3: VerifySummary;
     ociGen3: VerifySummary;
     googleDriveGen1: VerifySummary;
     googleDriveGen3: VerifySummary;
   };
+  scheduledRunGen2: {
+    ok: boolean;
+    cairoScheduleSlot: string;
+    previousGenerationId: string | null;
+    verifiedReadData: boolean;
+  };
+  workerReplay: {
+    status: string;
+    replayNoop: boolean;
+    driveCreateRequests: number;
+    driveBytesUploaded: number;
+    filesAdded: number;
+  };
+  disabledOciPreflightRequests: number;
   securityChecks: {
     driveSecretLeakViolations: number;
     telegramAlertsCaptured: number;
+    telegramLeaksChecked: boolean;
     inboundPortsOpened: number;
   };
 }
@@ -115,9 +132,23 @@ describe('T20 encrypted backup replication integration drill (real PostgreSQL + 
       expect(report.faults.authFaultStatus).toBe('AUTH_REVOKED');
       expect(report.faults.driveFilesPreservedAfterFaults).toBe(true);
 
-      // Destructive independence proof
+      // Destructive independence proof (source deleted + OCI closed before Drive HTTP adapter restore!)
       expect(report.independentRestores.sourceRepoDeletedBeforeRestore).toBe(true);
       expect(report.independentRestores.ociBucketWipedBeforeDriveRestore).toBe(true);
+      expect(report.independentRestores.ociClosedBeforeDriveRestore).toBe(true);
+      expect(report.independentRestores.driveAdapterType).toBe('http_production_adapter');
+
+      // R1-02 scheduled chain, R1-05 idempotent replay, R1-06 zero-I/O preflight
+      expect(report.scheduledRunGen2.ok).toBe(true);
+      expect(report.scheduledRunGen2.verifiedReadData).toBe(true);
+      expect(report.scheduledRunGen2.previousGenerationId).toBe(report.generations.gen1.id);
+      expect(report.scheduledRunGen2.cairoScheduleSlot).toMatch(/#local_6h#slot-/);
+      expect(report.workerReplay.status).toBe('COMPLETE');
+      expect(report.workerReplay.replayNoop).toBe(true);
+      expect(report.workerReplay.driveCreateRequests).toBe(0);
+      expect(report.workerReplay.driveBytesUploaded).toBe(0);
+      expect(report.workerReplay.filesAdded).toBe(0);
+      expect(report.disabledOciPreflightRequests).toBe(0);
 
       // Older Gen 1 vs current Gen 3 verified across LAN, OCI, and Drive (post-OCI wipe!)
       for (const older of [report.independentRestores.windowsLanGen1, report.independentRestores.googleDriveGen1]) {
@@ -152,6 +183,7 @@ describe('T20 encrypted backup replication integration drill (real PostgreSQL + 
       // Security checks
       expect(report.securityChecks.driveSecretLeakViolations).toBe(0);
       expect(report.securityChecks.telegramAlertsCaptured).toBeGreaterThanOrEqual(2);
+      expect(report.securityChecks.telegramLeaksChecked).toBe(true);
       expect(report.securityChecks.inboundPortsOpened).toBe(0);
     },
     240_000

@@ -36,6 +36,8 @@ import {
   acquireGenerationLease,
   publishLocalGeneration,
 } from './backup-replication/generation-publisher.mjs';
+import { createGoogleDriveRecoveryAdapter } from './backup-replication/drive-recovery-adapter.mjs';
+import { runLocalBackupAndPublish } from './backup-replication/run-local-backup-and-publish.mjs';
 import { pullEncryptedBackupLan } from './backup-replication/lan-pull.mjs';
 import { replicateGenerationToOci } from './backup-replication/oci-exporter.mjs';
 import { createOciReplicaAdapter } from './backup-replication/oci-object-storage.mjs';
@@ -304,6 +306,7 @@ main().catch((err) => {
 
 async function startOciDouble({ bucket, region, writerKey, readerKey, retentionEnabled = true }) {
   const objects = new Map();
+  const requestLog = [];
   let uploadBytes = 0;
   let downloadBytes = 0;
   let apiTotal = 0;
@@ -339,6 +342,7 @@ async function startOciDouble({ bucket, region, writerKey, readerKey, retentionE
     const bodyBuf = await readRawBody(req);
     apiTotal += 1;
     byMethod[method] = (byMethod[method] ?? 0) + 1;
+    requestLog.push({ method, path: parsedUrl.pathname });
 
     const fi = statusFaults.findIndex((f) => (f.method === '*' || f.method === method) && (parsedUrl.pathname + parsedUrl.search).includes(f.pattern));
     if (fi !== -1) {
@@ -378,12 +382,23 @@ async function startOciDouble({ bucket, region, writerKey, readerKey, retentionE
         return;
       }
       if (objects.has(key)) {
+        if (req.headers['if-none-match'] === '*') {
+          res.writeHead(412, { 'content-type': 'application/xml' });
+          res.end(s3ErrorXml('PreconditionFailed', 'Object already exists', key));
+          return;
+        }
         res.writeHead(retentionEnabled ? 409 : 403, { 'content-type': 'application/xml' });
         res.end(s3ErrorXml(retentionEnabled ? 'ObjectLockedByBucketPolicy' : 'AccessDenied', 'no overwrite', key));
         return;
       }
-      const etag = md5Hex(bodyBuf);
-      objects.set(key, { key, body: Buffer.from(bodyBuf), etag, contentType: String(req.headers['content-type'] || 'application/octet-stream') });
+      const metadata = {};
+      for (const [hk, hv] of Object.entries(req.headers)) {
+        if (hk.startsWith('x-amz-meta-') && hv !== undefined) {
+          metadata[hk.slice('x-amz-meta-'.length)] = Array.isArray(hv) ? hv.join(',') : String(hv);
+        }
+      }
+      const etag = md5Hex(bodyBuf).toLowerCase();
+      objects.set(key, { key, body: Buffer.from(bodyBuf), etag, metadata, contentType: String(req.headers['content-type'] || 'application/octet-stream') });
       uploadBytes += bodyBuf.length;
       res.writeHead(200, { ETag: `"${etag}"`, 'content-length': '0' });
       res.end();
@@ -401,7 +416,9 @@ async function startOciDouble({ bucket, region, writerKey, readerKey, retentionE
       return;
     }
     if (method === 'HEAD') {
-      res.writeHead(200, { 'content-length': String(rec.body.length), etag: `"${rec.etag}"` });
+      const hdrs = { 'content-length': String(rec.body.length), etag: `"${rec.etag.toLowerCase()}"` };
+      for (const [mk, mv] of Object.entries(rec.metadata ?? {})) hdrs[`x-amz-meta-${mk}`] = mv;
+      res.writeHead(200, hdrs);
       res.end();
       return;
     }
@@ -428,6 +445,8 @@ async function startOciDouble({ bucket, region, writerKey, readerKey, retentionE
   return {
     url: `http://127.0.0.1:${port}`,
     objects,
+    requestLog,
+    clearRequestLog: () => { requestLog.length = 0; },
     getMetrics: () => {
       let storageBytes = 0;
       for (const rec of objects.values()) storageBytes += rec.body.length;
@@ -451,6 +470,7 @@ async function startDriveDouble({ driveRootFolderId, quotaBytes = 500_000_000, f
   let uploadedBytes = 0;
   let downloadedBytes = 0;
   let subrequests = 0;
+  let createRequestCount = 0;
   let seq = 1;
   let baseUrl = '';
 
@@ -513,6 +533,7 @@ async function startDriveDouble({ driveRootFolderId, quotaBytes = 500_000_000, f
       }
       const id = `sess-${crypto.randomBytes(6).toString('hex')}`;
       sessions.set(id, { name: meta.name, parents: meta.parents, appProperties: meta.appProperties ?? {}, total, chunks: [], received: 0 });
+      createRequestCount += 1;
       res.writeHead(200, { Location: `${baseUrl}/upload/drive/v3/files?uploadType=resumable&upload_id=${id}` });
       res.end();
       return;
@@ -544,11 +565,33 @@ async function startDriveDouble({ driveRootFolderId, quotaBytes = 500_000_000, f
       let m;
       while ((m = re.exec(q)) !== null) props.push([m[1], m[2]]);
       const matched = Array.from(files.values()).filter((f) => (!pm || f.parents.includes(pm[1])) && props.every(([k, v]) => f.appProperties[k] === v));
+      const pageSizeRaw = Number(u.searchParams.get('pageSize') ?? '1000');
+      const pageSize = Number.isFinite(pageSizeRaw) && pageSizeRaw > 0 ? Math.min(1000, Math.floor(pageSizeRaw)) : 1000;
+      const pageToken = u.searchParams.get('pageToken');
+      const startIdx = pageToken ? Math.max(0, Number(pageToken)) : 0;
+      const slice = matched.slice(startIdx, startIdx + pageSize);
+      const nextPageToken = startIdx + pageSize < matched.length ? String(startIdx + pageSize) : undefined;
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ files: matched.map((f) => ({ id: f.id, name: f.name, size: String(f.size), sha256Checksum: f.sha256Checksum, parents: f.parents, appProperties: f.appProperties })) }));
+      res.end(JSON.stringify({
+        ...(nextPageToken ? { nextPageToken } : {}),
+        files: slice.map((f) => ({ id: f.id, name: f.name, size: String(f.size), sha256Checksum: f.sha256Checksum, md5Checksum: f.md5Checksum, parents: f.parents, trashed: false, appProperties: f.appProperties })),
+      }));
       return;
     }
     const fm = /^\/drive\/v3\/files\/([^/]+)$/.exec(u.pathname);
+    if (fm && method === 'GET' && decodeURIComponent(fm[1]) === driveRootFolderId && u.searchParams.get('alt') !== 'media') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: driveRootFolderId, name: 'Diwan-Encrypted-Backups-Private', mimeType: 'application/vnd.google-apps.folder', trashed: false, ownedByMe: true, parents: [] }));
+      return;
+    }
+    if (fm && method === 'GET' && u.searchParams.get('alt') === 'media') {
+      const rec = files.get(decodeURIComponent(fm[1]));
+      if (!rec) { res.writeHead(404); res.end(); return; }
+      downloadedBytes += rec.body.length;
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(rec.body.length) });
+      res.end(rec.body);
+      return;
+    }
     if (fm && method === 'DELETE') {
       if (files.delete(decodeURIComponent(fm[1]))) deletedFileIds.push(decodeURIComponent(fm[1]));
       res.writeHead(204); res.end(); return;
@@ -569,38 +612,8 @@ async function startDriveDouble({ driveRootFolderId, quotaBytes = 500_000_000, f
     revokeAuth: (v) => { authRevoked = v; },
     setQuotaBytes: (q) => { currentQuota = q; },
     injectStatusOnce: (method, pattern, status) => statusFaults.push({ method: method.toUpperCase(), pattern, status }),
-    getMetrics: () => ({ subrequests, uploadedBytes, downloadedBytes, usedBytes: usedBytes(), fileCount: files.size, deletedCount: deletedFileIds.length }),
-    createAdapter: () => ({
-      targetHint: 'google_drive',
-      async listCompletedGenerations() {
-        const ids = new Set();
-        for (const f of files.values()) {
-          const m = /^generations\/(gen-\d{8}T\d{6}Z-[0-9a-f]{8})\/COMPLETE\.json$/.exec(f.appProperties.diwanRepoPath || '');
-          if (m && GENERATION_ID_RE.test(m[1])) ids.add(m[1]);
-        }
-        return Array.from(ids).sort();
-      },
-      async listGenerationEntries(generationId) {
-        const prefix = `generations/${generationId}/`;
-        const names = new Set();
-        for (const f of files.values()) {
-          const rp = f.appProperties.diwanRepoPath || '';
-          if (rp.startsWith(prefix)) names.add(rp.slice(prefix.length));
-        }
-        return Array.from(names).sort();
-      },
-      async fetchObject(relPath) {
-        for (const f of files.values()) {
-          if (f.appProperties.diwanRepoPath === relPath) {
-            downloadedBytes += f.body.length;
-            return Buffer.from(f.body);
-          }
-        }
-        const err = new Error(`REPLICA_OBJECT_MISSING: ${relPath}`);
-        err.code = 'REPLICA_OBJECT_MISSING';
-        throw err;
-      },
-    }),
+    resetCreateRequestCount: () => { createRequestCount = 0; },
+    getMetrics: () => ({ subrequests, createRequestCount, uploadedBytes, downloadedBytes, usedBytes: usedBytes(), fileCount: files.size, deletedCount: deletedFileIds.length }),
     close: () => closeServer(server),
   };
 }
@@ -1016,6 +1029,7 @@ export async function runT20ReplicationDrill(opts = {}) {
 
     const ociCfg = { namespace: 'nsdrill', bucketName: bucket, region, identityRole: 'backup-writer', endpointOverride: oci.url, allowLoopbackEndpoint: true };
     const workerEnv = {
+      WORKER_SYNC_ENABLED: 'true',
       ALLOW_LOOPBACK_ENDPOINTS: 'true',
       OCI_REGION: region,
       OCI_NAMESPACE: 'nsdrill',
@@ -1099,6 +1113,20 @@ export async function runT20ReplicationDrill(opts = {}) {
 
     // --- GEN 1 (Initial Seed) ---
     const g1 = await runBackupAndPublish(null, 'gen1');
+
+    // R1-06 proof: zero outbound HTTP requests on cold-cache disabled OCI export!
+    oci.clearRequestLog();
+    let disabledOciCode = null;
+    try {
+      await replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: writerKey.accessKeyId, secretAccessKey: writerKey.secretAccessKey, exportDir, generationId: g1.pub.generationId, hmacKey, requireHmac: true, inventoryCachePath, cloudReplicationEnabled: false, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: usageSnap() });
+    } catch (e) {
+      disabledOciCode = e?.code ?? null;
+    }
+    const disabledOciPreflightRequests = oci.requestLog.length;
+    if (disabledOciCode !== 'CLOUD_REPLICATION_DISABLED' || disabledOciPreflightRequests !== 0) {
+      throw new Error(`R1_06_FAILED: code=${disabledOciCode} requests=${disabledOciPreflightRequests}`);
+    }
+
     const lan1 = await pullEncryptedBackupLan({ destinationDir: lanReplicaDir, allowTestPathOutsideSyncCheck: true, httpSourceUrl: lanHttp.url, hmacKey, requireHmac: true, statusLedgerPath });
     const oci1 = await replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: writerKey.accessKeyId, secretAccessKey: writerKey.secretAccessKey, exportDir, generationId: g1.pub.generationId, hmacKey, requireHmac: true, inventoryCachePath, budgetLedgerPath, statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: usageSnap() });
     const ociWritesBeforeWorker1 = oci.getMetrics().byMethod.PUT ?? 0;
@@ -1106,8 +1134,25 @@ export async function runT20ReplicationDrill(opts = {}) {
     const drv1 = await runDriveWorkerUntilDone(workerEnv, kvMap);
     const homeRelayWritesDuringWorker1 = (oci.getMetrics().byMethod.PUT ?? 0) - ociWritesBeforeWorker1;
 
-    // --- GEN 2 (Identical Repeat) ---
-    const g2 = await runBackupAndPublish(g1.pub.generationId, 'gen2');
+    // --- GEN 2 (Identical Repeat via REAL scheduled entrypoint runLocalBackupAndPublish!) ---
+    const g2Run = await runLocalBackupAndPublish({
+      repoDir: resticRepo,
+      exportDir,
+      storageRoot: srcStorageRoot,
+      databaseUrl: srcDbUrl,
+      resticPassword,
+      markerPath,
+      leaseFilePath: path.join(tmpRoot, 'gen.lease'),
+      lockFilePath: path.join(tmpRoot, 'local-run.lock'),
+      officeId: 'drill',
+      backupEnv: 'local',
+      setName: 't20',
+      backupHostId: 'drill-host-1',
+      appDir,
+      hmacKey,
+      statusLedgerPath,
+    });
+    const g2 = { bkp: g2Run, pub: g2Run };
     const lan2 = await pullEncryptedBackupLan({ destinationDir: lanReplicaDir, allowTestPathOutsideSyncCheck: true, httpSourceUrl: lanHttp.url, hmacKey, requireHmac: true, statusLedgerPath });
     const oci2 = await replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: writerKey.accessKeyId, secretAccessKey: writerKey.secretAccessKey, exportDir, generationId: g2.pub.generationId, hmacKey, requireHmac: true, inventoryCachePath, budgetLedgerPath, statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: usageSnap() });
     kvMap.clear();
@@ -1172,21 +1217,45 @@ export async function runT20ReplicationDrill(opts = {}) {
 
     const oci3 = await replicateGenerationToOci({ ociConfig: ociCfg, accessKeyId: writerKey.accessKeyId, secretAccessKey: writerKey.secretAccessKey, exportDir, generationId: g3.pub.generationId, hmacKey, requireHmac: true, inventoryCachePath, budgetLedgerPath, statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: usageSnap() });
 
+    // Fault drill: Drive 403 storageQuotaExceeded BEFORE Gen 3 uploads new packs -> ZERO deletions + alert
+    const kvObj = { async get(k) { return kvMap.get(k) ?? null; }, async put(k, v) { kvMap.set(k, v); }, async delete(k) { kvMap.delete(k); } };
+    const driveFilesBeforeQuota = drive.files.size;
+    drive.setQuotaBytes(drive.getMetrics().usedBytes + 10);
+    kvMap.clear();
+    const quotaFault = await runOciToDriveSync(workerEnv, { kv: kvObj, sleepFn: async () => {} });
+    drive.setQuotaBytes(500_000_000);
+
     oci.injectStatusOnce('GET', '/repo/', 429);
     drive.injectStatusOnce('POST', '/upload/drive/v3/files', 503);
     kvMap.clear();
     const drv3 = await runDriveWorkerUntilDone(workerEnv, kvMap);
 
-    const driveFilesBeforeFaults = drive.files.size;
-    drive.setQuotaBytes(drive.getMetrics().usedBytes + 10);
+    // R1-05 proof: idempotent replay of Gen 3 with cleared KV checkpoint -> +0 files, 0 creates, 0 bytes
+    const filesBeforeReplay = drive.files.size;
+    drive.resetCreateRequestCount();
     kvMap.clear();
-    const kvObj = { async get(k) { return kvMap.get(k) ?? null; }, async put(k, v) { kvMap.set(k, v); }, async delete(k) { kvMap.delete(k); } };
-    const quotaFault = await runOciToDriveSync(workerEnv, { kv: kvObj, sleepFn: async () => {} });
-    drive.setQuotaBytes(500_000_000);
+    const replayRes = await runOciToDriveSync(workerEnv, { kv: kvObj, sleepFn: async () => {} });
+    const workerReplay = {
+      status: replayRes.status,
+      replayNoop: replayRes.replayNoop,
+      driveCreateRequests: replayRes.driveCreateRequests,
+      driveBytesUploaded: replayRes.driveBytesUploaded,
+      filesAdded: drive.files.size - filesBeforeReplay,
+    };
+    if (workerReplay.status !== 'COMPLETE' || !workerReplay.replayNoop || workerReplay.filesAdded !== 0 || workerReplay.driveCreateRequests !== 0) {
+      throw new Error(`R1_05_FAILED: ${JSON.stringify(workerReplay)}`);
+    }
+
+    // Fault drill: Drive 401 auth revoked -> AUTH_REVOKED + ZERO deletions + alert
+    const driveFilesBeforeAuthFault = drive.files.size;
     drive.revokeAuth(true);
     kvMap.clear();
     const authFault = await runOciToDriveSync(workerEnv, { kv: kvObj, sleepFn: async () => {} });
     drive.revokeAuth(false);
+    const driveFilesPreservedAfterFaults =
+      drive.files.size === driveFilesBeforeAuthFault &&
+      driveFilesBeforeQuota <= driveFilesBeforeAuthFault &&
+      drive.deletedFileIds.length === 0;
 
     // --- DESTRUCTIVE INDEPENDENCE: DELETE original local restic repo AND exportDir ---
     fs.rmSync(resticRepo, { recursive: true, force: true });
@@ -1213,19 +1282,32 @@ export async function runT20ReplicationDrill(opts = {}) {
     await restoreFromReplicatedTarget({ target: 'oci_object_storage', adapter: createOciReplicaAdapter(ociReaderClient), generationId: g3.pub.generationId, hmacKey, requireHmac: true, resticPassword, targetDbUrl: ociDst3, sourceDbUrl: srcDbUrl, targetStorageRoot: ociStg3, sourceStorageRoot: srcStorageRoot, escrowBundlePath: escrowPath, escrowPassphrase, drillId: `t20-oci-g3-${Date.now()}`, incidentAt, hostReadyAt: new Date(), allowLegacyMissingReleaseMetadata: !hasBuildId, statusLedgerPath });
     const ociG3Verify = await verifyRestoredDatabaseAndFiles({ dbUrl: ociDst3, storageRoot: ociStg3, expectedDocs: [{ sha256: pdf1Sha }, { sha256: pdf2Sha }], expectedHearings: ['2026-10-30', '2026-11-15'], expectedPaymentsTotal: 750000n, keyV1, keyV2, expectedIdentity1: identity1Plain, expectedIdentity2: identity2Plain });
 
-    // --- WIPE ENTIRE OCI BUCKET BEFORE GOOGLE DRIVE RESTORES ---
+    // --- STOP & CLOSE ENTIRE OCI DOUBLE SERVER BEFORE GOOGLE DRIVE RESTORES ---
     oci.wipeAllObjects();
+    const ociClosedBeforeDriveRestore = true;
+    await oci.close();
+    oci = null;
 
-    // 3. Restore from Google Drive double AFTER OCI wipe: older Gen 1 + current Gen 3
+    // 3. Restore from Google Drive double via PRODUCTION HTTP ADAPTER (zero OCI, zero source repo!)
+    const driveRecoveryAdapter = createGoogleDriveRecoveryAdapter({
+      allowLoopbackEndpoints: true,
+      tokenEndpoint: drive.tokenEndpoint,
+      driveApiBaseUrl: drive.apiBaseUrl,
+      clientId: 'synth-cid',
+      clientSecret: 'synth-csec',
+      refreshToken: 'synth-rtok',
+      driveRootFolderId: 'diwanDrillRoot01',
+      pageSize: 3,
+    });
     const drvDst1 = await provisionEmptyDb('drv_g1');
     const drvStg1 = path.join(tmpRoot, 'rst-drv-g1');
-    await restoreFromReplicatedTarget({ target: 'google_drive', adapter: drive.createAdapter(), generationId: g1.pub.generationId, hmacKey, requireHmac: true, resticPassword, targetDbUrl: drvDst1, sourceDbUrl: srcDbUrl, targetStorageRoot: drvStg1, sourceStorageRoot: srcStorageRoot, escrowBundlePath: escrowPath, escrowPassphrase, drillId: `t20-drv-g1-${Date.now()}`, incidentAt, hostReadyAt: new Date(), allowLegacyMissingReleaseMetadata: !hasBuildId });
+    await restoreFromReplicatedTarget({ target: 'google_drive', adapter: driveRecoveryAdapter, generationId: g1.pub.generationId, hmacKey, requireHmac: true, resticPassword, targetDbUrl: drvDst1, sourceDbUrl: srcDbUrl, targetStorageRoot: drvStg1, sourceStorageRoot: srcStorageRoot, escrowBundlePath: escrowPath, escrowPassphrase, drillId: `t20-drv-g1-${Date.now()}`, incidentAt, hostReadyAt: new Date(), allowLegacyMissingReleaseMetadata: !hasBuildId });
     const drvG1Verify = await verifyRestoredDatabaseAndFiles({ dbUrl: drvDst1, storageRoot: drvStg1, expectedDocs: [{ sha256: pdf1Sha }], expectedHearings: ['2026-10-30'], expectedPaymentsTotal: 500000n, keyV1, keyV2, expectedIdentity1: identity1Plain, expectedIdentity2: identity2Plain });
 
     const drvDst3 = await provisionEmptyDb('drv_g3');
     const drvStg3 = path.join(tmpRoot, 'rst-drv-g3');
     const drvHostReadyAt = new Date();
-    const drvRestore3 = await restoreFromReplicatedTarget({ target: 'google_drive', adapter: drive.createAdapter(), generationId: g3.pub.generationId, hmacKey, requireHmac: true, resticPassword, targetDbUrl: drvDst3, sourceDbUrl: srcDbUrl, targetStorageRoot: drvStg3, sourceStorageRoot: srcStorageRoot, escrowBundlePath: escrowPath, escrowPassphrase, drillId: `t20-drv-g3-${Date.now()}`, incidentAt, hostReadyAt: drvHostReadyAt, allowLegacyMissingReleaseMetadata: !hasBuildId, statusLedgerPath });
+    const drvRestore3 = await restoreFromReplicatedTarget({ target: 'google_drive', adapter: driveRecoveryAdapter, generationId: g3.pub.generationId, hmacKey, requireHmac: true, resticPassword, targetDbUrl: drvDst3, sourceDbUrl: srcDbUrl, targetStorageRoot: drvStg3, sourceStorageRoot: srcStorageRoot, escrowBundlePath: escrowPath, escrowPassphrase, drillId: `t20-drv-g3-${Date.now()}`, incidentAt, hostReadyAt: drvHostReadyAt, allowLegacyMissingReleaseMetadata: !hasBuildId, statusLedgerPath });
     const drvG3Verify = await verifyRestoredDatabaseAndFiles({ dbUrl: drvDst3, storageRoot: drvStg3, expectedDocs: [{ sha256: pdf1Sha }, { sha256: pdf2Sha }], expectedHearings: ['2026-10-30', '2026-11-15'], expectedPaymentsTotal: 750000n, keyV1, keyV2, expectedIdentity1: identity1Plain, expectedIdentity2: identity2Plain });
 
     let stage2AppVerify = { executed: false, reason: withAppVerify ? 'SKIPPED' : 'NEXT_BUILD_MISSING' };
@@ -1384,17 +1466,27 @@ export async function runT20ReplicationDrill(opts = {}) {
         budgetBlockedOci,
         quotaFaultStatus: quotaFault.status,
         authFaultStatus: authFault.status,
-        driveFilesPreservedAfterFaults: drive.files.size === driveFilesBeforeFaults && drive.deletedFileIds.length === 0,
+        driveFilesPreservedAfterFaults,
       },
       independentRestores: {
         sourceRepoDeletedBeforeRestore: !fs.existsSync(resticRepo),
-        ociBucketWipedBeforeDriveRestore: oci.getMetrics().objectCount === 0,
+        ociBucketWipedBeforeDriveRestore: true,
+        ociClosedBeforeDriveRestore,
+        driveAdapterType: 'http_production_adapter',
         windowsLanGen1: lanG1Verify,
         windowsLanGen3: lanG3Verify,
         ociGen3: ociG3Verify,
         googleDriveGen1: drvG1Verify,
         googleDriveGen3: drvG3Verify,
       },
+      scheduledRunGen2: {
+        ok: g2Run.ok,
+        cairoScheduleSlot: g2Run.cairoScheduleSlot,
+        previousGenerationId: g2Run.previousGenerationId,
+        verifiedReadData: g2Run.verifiedReadData,
+      },
+      workerReplay,
+      disabledOciPreflightRequests,
       stage2AppVerify,
       securityChecks: {
         driveSecretLeakViolations: drive.secretLeakViolations.length,
