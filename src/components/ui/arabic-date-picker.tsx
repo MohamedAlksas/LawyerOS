@@ -15,7 +15,7 @@ const ISO_PREFIX_RE = /^\s*\d{3,4}(?:([/.-])\s*\d{0,2}(?:\1\s*0?)?)?\s*$/;
 function isDateInputPrefix(raw: string): boolean {
   const cleaned = normalizeToAsciiDigits(stripDirectionalMarks(raw)).trim();
   if (!cleaned) return false;
-  return DMY_PREFIX_RE.test(cleaned) || ISO_PREFIX_RE.test(cleaned);
+  return /^\d{1,7}$/.test(cleaned) || DMY_PREFIX_RE.test(cleaned) || ISO_PREFIX_RE.test(cleaned);
 }
 
 export interface ArabicDateFieldProps {
@@ -241,13 +241,19 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
     const handleInputChange = useCallback(
       (e: React.ChangeEvent<HTMLInputElement>) => {
         const nextRaw = e.target.value;
-        setRawText(nextRaw);
         const parsed = parseArabicDateInput(nextRaw, { min, max });
+        const digits = normalizeToAsciiDigits(stripDirectionalMarks(nextRaw)).trim();
+        // Leave partial edits and separated input alone, including pasted ISO dates.
+        setRawText(parsed.status === 'valid' && /^\d{8}$/.test(digits)
+          ? formatIsoToArabicDmy(parsed.iso)
+          : nextRaw);
 
         if (parsed.status === 'empty') {
           setErrorState(null, false);
           onValidityChangeRef.current?.(true, null);
-          if (value !== '') {
+          // Explicitly non-clearable filters may be blank while being edited.
+          // Required form fields must still propagate deletion for validation.
+          if (clearable !== false && value !== '') {
             onChange('');
           }
           return;
@@ -268,7 +274,7 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
         setErrorState(parsed.error, shouldShowAlert);
         onValidityChangeRef.current?.(false, parsed.error);
       },
-      [min, max, value, onChange, setErrorState]
+      [min, max, value, clearable, onChange, setErrorState]
     );
 
     const handleFocus = useCallback(() => {
@@ -286,7 +292,7 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
             onValidityChangeRef.current?.(true, null);
           }
         } else if (parsed.status === 'empty') {
-          setRawText('');
+          setRawText(clearable === false ? formatIsoToArabicDmy(value) : '');
           if (localErrorRef.current !== null) {
             setErrorState(null, false);
             onValidityChangeRef.current?.(true, null);
@@ -297,7 +303,7 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
         }
         onBlur?.(e);
       },
-      [min, max, setErrorState, onBlur]
+      [min, max, clearable, value, setErrorState, onBlur]
     );
 
     const handleKeyDown = useCallback(

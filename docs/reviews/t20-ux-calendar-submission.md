@@ -1,5 +1,16 @@
 # DIWAN 2.3 | T20 UX-C Submission — Shared Arabic Date Picker and Date Ranges
 
+## Owner-requested follow-up on PR #52
+
+The original CP1–CP6 submission below is historical. The owner authorized direct Codex implementation and verification without subagents for this correction. Earlier independent reviews cover CP6 only.
+
+- Shared date input accepts eight DDMMYYYY digits from a numeric keyboard and formats a valid date on completion. Partial and impossible dates stay invalid. ISO paste, bounds and the single ISO transport field are preserved.
+- The explicitly non-clearable agenda filter restores its active date on empty blur. Clearing required form entries still propagates deletion for validation.
+- Calendar columns fit their container. Weekdays use shorter visual labels at constrained text widths while retaining accessible names. Narrow and 200% zoom browser assertions check internal overflow as well as the page.
+- Scope and evidence follow `.agents/skills/lawoffice-arabic-ui/SKILL.md`, `.agents/skills/lawoffice-testing/SKILL.md` and `.agents/skills/lawoffice-delivery/SKILL.md`. Final SHA, CI and local restore results are tracked in the PR description. No database, authorization or deployment changes.
+
+## Original submission at af7bd80
+
 ```text
 Task ID: DIWAN 2.3 | T20 usability follow-up | Swarm C | v1.0
 Base commit / snapshot: 1c800777756ea661f8519f27475da68b385ca47b (origin/main)

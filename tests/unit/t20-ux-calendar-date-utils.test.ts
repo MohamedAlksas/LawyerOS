@@ -75,6 +75,16 @@ describe('arabic-date-input utilities', () => {
     expect(parseArabicDateInput('٣٠ / ١٢ / ٢٠٢٦')).toEqual({ status: 'valid', iso: '2026-12-30' });
   });
 
+  it('allows eight keypad digits only as a complete, valid, bounded DDMMYYYY', () => {
+    for (const raw of ['25122026', '٢٥١٢٢٠٢٦', '۲۵۱۲۲۰۲۶', '٢5۱٢2026']) {
+      expect(parseArabicDateInput(raw)).toEqual({ status: 'valid', iso: '2026-12-25' });
+    }
+    for (const raw of ['2512202', '251220260', '31022026', '29022025', '20261225']) {
+      expect(parseArabicDateInput(raw).status).toBe('invalid');
+    }
+    expect(parseArabicDateInput('29022024', { max: '2024-02-28' }).status).toBe('out_of_bounds');
+  });
+
   it('returns empty for empty, whitespace, or directional-mark-only inputs', () => {
     expect(parseArabicDateInput('')).toEqual({ status: 'empty', iso: '' });
     expect(parseArabicDateInput('   \t  ')).toEqual({ status: 'empty', iso: '' });

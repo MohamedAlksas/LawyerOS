@@ -76,6 +76,15 @@ function isoToMonthStartTzDate(iso: string): TZDate | null {
   );
 }
 
+function CalendarWeekday({ children, ...props }: React.ComponentPropsWithoutRef<'th'>) {
+  const label = String(children);
+  return (
+    <th {...props} abbr={label.slice(0, 2)} aria-label={props['aria-label'] ?? label}>
+      <span>{children}</span>
+    </th>
+  );
+}
+
 function getWeekdayIndexSatFirstFromDate(date: Date): number {
   const iso = dateToCairoIso(date);
   const [yStr, mStr, dStr] = iso.split('-');
@@ -387,6 +396,7 @@ export function ArabicCalendarSurface(props: ArabicCalendarSurfaceProps) {
 
   const components = useMemo(
     () => ({
+      Weekday: CalendarWeekday,
       DayButton: DiwanDayButton,
       Chevron: DiwanChevron,
     }),
@@ -601,7 +611,7 @@ export function ArabicCalendarSurface(props: ArabicCalendarSurfaceProps) {
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => closeOverlay(true)}

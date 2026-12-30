@@ -238,7 +238,10 @@ export function parseArabicDateInput(raw: string, opts?: DateBounds): ParsedArab
   }
 
   // Allow harmless whitespace around separators (e.g. "٣٠ / ١٢ / ٢٠٢٦") without coercing missing parts.
-  const compact = cleaned.replace(/\s*([/.-])\s*/g, '$1');
+  // Numeric mobile keyboards may not offer separators. Accept exactly DDMMYYYY.
+  const compact = cleaned
+    .replace(/^(\d{2})(\d{2})(\d{4})$/, '$1/$2/$3')
+    .replace(/\s*([/.-])\s*/g, '$1');
 
   let yearStr = '';
   let monthStr = '';

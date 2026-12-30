@@ -897,7 +897,7 @@ html[data-diwan-launch="pending"] body {
 }
 
 .diwan-rdp {
-  --diwan-rdp-cell: 44px;
+  container-type: inline-size;
   direction: rtl;
   width: 100%;
   font-family: var(--diwan-font);
@@ -908,7 +908,6 @@ html[data-diwan-launch="pending"] body {
   display: block;
   width: 100%;
   max-width: 100%;
-  overflow-x: auto;
 }
 
 .diwan-rdp-month {
@@ -920,7 +919,7 @@ html[data-diwan-launch="pending"] body {
   align-items: center;
   gap: 8px 4px;
   width: 100%;
-  min-width: 18rem;
+  min-width: 0;
 }
 
 .diwan-rdp-prev {
@@ -1020,7 +1019,7 @@ html[data-diwan-launch="pending"] body {
 .diwan-rdp-month-grid {
   grid-area: grid;
   width: 100%;
-  min-width: 18rem;
+  min-width: 0;
   border-collapse: collapse;
   table-layout: fixed;
 }
@@ -1031,6 +1030,20 @@ html[data-diwan-launch="pending"] body {
   font-size: 0.875rem;
   font-weight: 700;
   color: #586e68;
+}
+
+/* Keep the seven columns in view when text is enlarged. Each header
+   retains the full accessible weekday name supplied by DayPicker. */
+@container (width < 19rem) {
+  .diwan-rdp-weekday span {
+    display: none;
+  }
+  .diwan-rdp-weekday::before {
+    content: attr(abbr);
+  }
+  .diwan-rdp-caption-label {
+    padding-inline: 4px;
+  }
 }
 
 .diwan-rdp-day {
@@ -1046,7 +1059,7 @@ html[data-diwan-launch="pending"] body {
   align-items: center;
   justify-content: center;
   width: 100%;
-  min-width: 44px;
+  min-width: 0;
   min-height: 44px;
   border-radius: 10px;
   border: 1px solid transparent;
@@ -1157,7 +1170,6 @@ html[data-diwan-launch="pending"] body {
     font-size: 0.875rem;
   }
   .diwan-rdp-day-btn {
-    min-width: 38px;
     font-size: 0.875rem;
   }
 }

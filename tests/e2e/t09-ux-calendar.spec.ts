@@ -35,6 +35,23 @@ function activeCalendarSurface(page: Page, isMobile: boolean): Locator {
   return page.locator('.diwan-date-popover');
 }
 
+async function expectCalendarToFit(surface: Locator) {
+  const calendar = surface.locator('.diwan-rdp');
+  await expect(calendar.locator('th')).toHaveCount(7);
+  const overflow = await calendar.evaluate((root) => {
+    const bounds = root.getBoundingClientRect();
+    const nodes = root.querySelectorAll<HTMLElement>(
+      '.diwan-rdp-months, .diwan-rdp-caption-label, th, button[data-day-iso]'
+    );
+    return Array.from(nodes).filter((el) => {
+      const box = el.getBoundingClientRect();
+      return box.left < bounds.left - 1 || box.right > bounds.right + 1 ||
+        el.scrollWidth > el.clientWidth + 1;
+    }).map((el) => el.className);
+  });
+  expect(overflow).toEqual([]);
+}
+
 function monthDayButton(surface: Locator, iso: string): Locator {
   return surface.locator(`button[data-day-iso="${iso}"]`);
 }
@@ -253,6 +270,16 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     expect(initialFormData).toHaveLength(1);
     expect(initialFormData?.[0]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 
+    await dateInput.clear();
+    await dateInput.pressSequentially('2512202');
+    await expect(dateInput).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(dateInput).toHaveAttribute('data-iso-value', '');
+    await dateInput.pressSequentially('6');
+    await expect(dateInput).toHaveValue('٢٥/١٢/٢٠٢٦');
+    await expect(dateInput).toHaveAttribute('data-iso-value', '2026-12-25');
+    await dateInput.fill('٣١٠٢٢٠٢٦');
+    await expect(dateInput).toHaveAttribute('aria-invalid', 'true');
+    await expect(page.locator('input[type="hidden"][name="hearingDate"]')).toHaveValue('');
     await dateInput.fill('٢٥/١٢/٢٠٢٦');
     await expect(dateInput).toHaveAttribute('data-iso-value', '2026-12-25');
     await expect(page.locator('input[type="hidden"][name="hearingDate"]')).toHaveValue('2026-12-25');
@@ -502,6 +529,12 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     };
     page.on('request', onAgendaReq);
     const agendaInput = page.getByTestId('agenda-date-input');
+    const initialAnchor = await agendaInput.inputValue();
+    expect(initialAnchor).not.toBe('');
+    await agendaInput.clear();
+    await agendaInput.blur();
+    await expect(agendaInput).toHaveValue(initialAnchor);
+    await expect(agendaInput).not.toHaveAttribute('aria-invalid', 'true');
     await agendaInput.click();
     await agendaInput.fill('25/12');
     await expect(agendaInput).not.toHaveAttribute('aria-invalid', 'true');
@@ -812,6 +845,7 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
       () => document.documentElement.scrollWidth <= window.innerWidth + 1
     );
     expect(noOverflow320).toBe(true);
+    await expectCalendarToFit(sheet320);
     await page.keyboard.press('Escape');
     await page.setViewportSize(originalViewport);
 
@@ -834,6 +868,7 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
       const anims = el.getAnimations({ subtree: true });
       await Promise.allSettled(anims.map((a) => a.finished));
     });
+    await expectCalendarToFit(zoomedSurface);
     const zoomedBox = await zoomedSurface.boundingBox();
     expect(zoomedBox).not.toBeNull();
     expect(zoomedBox!.y).toBeGreaterThanOrEqual(-1);
