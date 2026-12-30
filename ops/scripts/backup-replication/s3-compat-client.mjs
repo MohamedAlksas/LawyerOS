@@ -67,6 +67,12 @@ function extractXmlTag(xml, tagName) {
   return match ? decodeXmlEntities(match[1].trim()) : null;
 }
 
+function normalizeEtag(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/^"|"$/g, '').trim().toLowerCase();
+  return cleaned || null;
+}
+
 function parseListObjectsV2Xml(xml) {
   const isTruncated = extractXmlTag(xml, 'IsTruncated') === 'true';
   const nextContinuationToken = extractXmlTag(xml, 'NextContinuationToken');
@@ -84,7 +90,7 @@ function parseListObjectsV2Xml(xml) {
     contents.push({
       key,
       sizeBytes: Number.isSafeInteger(sizeBytes) && sizeBytes >= 0 ? sizeBytes : 0,
-      etag: etagRaw ? etagRaw.replace(/^"|"$/g, '') : null,
+      etag: normalizeEtag(etagRaw),
       lastModified: extractXmlTag(block, 'LastModified'),
     });
   }
@@ -413,7 +419,7 @@ export function createS3CompatClient(config = {}) {
         exists: true,
         status: res.status,
         sizeBytes: sizeBytes !== null && Number.isSafeInteger(sizeBytes) && sizeBytes >= 0 ? sizeBytes : null,
-        etag: etagRaw ? etagRaw.replace(/^"|"$/g, '') : null,
+        etag: normalizeEtag(etagRaw),
         contentType: res.headers.get('content-type') || null,
         lastModified: res.headers.get('last-modified') || null,
         metadata: extractMetadata(res.headers),
@@ -437,7 +443,7 @@ export function createS3CompatClient(config = {}) {
         status: res.status,
         body,
         sizeBytes: body.length,
-        etag: etagRaw ? etagRaw.replace(/^"|"$/g, '') : null,
+        etag: normalizeEtag(etagRaw),
         contentType: res.headers.get('content-type') || null,
         contentRange: res.headers.get('content-range') || null,
         metadata: extractMetadata(res.headers),
@@ -478,7 +484,7 @@ export function createS3CompatClient(config = {}) {
         key: validKey,
         sizeBytes: buf.length,
         sha256: actualSha,
-        etag: etagRaw ? etagRaw.replace(/^"|"$/g, '') : null,
+        etag: normalizeEtag(etagRaw),
       };
     },
 
@@ -493,7 +499,11 @@ export function createS3CompatClient(config = {}) {
       const res = await executeSignedRequest({ op: 'list', method: 'GET', url: buildPathStyleUrl('', query) });
       const xml = await res.text();
       metrics.downloadBytes += Buffer.byteLength(xml, 'utf8');
-      return parseListObjectsV2Xml(xml);
+      const parsed = parseListObjectsV2Xml(xml);
+      if (parsed.isTruncated && !parsed.nextContinuationToken) {
+        throw createCodedError('OCI_LIST_PAGINATION_ERROR', 'truncated ListObjectsV2 response missing NextContinuationToken');
+      }
+      return parsed;
     },
 
     getMetrics() {

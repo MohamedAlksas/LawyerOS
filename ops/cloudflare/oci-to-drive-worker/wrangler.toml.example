@@ -7,18 +7,21 @@ main = "src/index.mjs"
 compatibility_date = "2026-11-01"
 workers_dev = false
 
-# Cron trigger intentionally commented out (disabled by default).
-# Runs daily inside 03:00-05:00 Africa/Cairo window once explicitly enabled by owner:
+# Cron triggers intentionally commented out (disabled by default).
+# Primary 5-min continuation window: 00:00-03:59 UTC (covers 03:00-05:59 Africa/Cairo in UTC+2 winter & UTC+3 summer).
+# Hourly catch-up window: 04:15-23:15 UTC (2 cron triggers total out of 5 Free account limit).
 # [triggers]
-# crons = ["0 1 * * *"]
+# crons = ["*/5 0-3 * * *", "15 4-23 * * *"]
 
 [vars]
+WORKER_SYNC_ENABLED = "false"
 OCI_REGION = "me-jeddah-1"
 OCI_NAMESPACE = "<YOUR_OCI_NAMESPACE>"
 OCI_BUCKET_NAME = "diwan-pilot-backups-encrypted"
 DRIVE_ROOT_FOLDER_ID = "<PRIVATE_DRIVE_FOLDER_ID>"
 MAX_SUBREQUESTS_PER_RUN = "36"
 CHUNK_SIZE_BYTES = "4194304"
+IDLE_RECHECK_INTERVAL_MS = "1800000"
 REQUIRE_MANIFEST_HMAC = "true"
 RESTORE_MODE = "false"
 TELEGRAM_ALERTS_ENABLED = "false"

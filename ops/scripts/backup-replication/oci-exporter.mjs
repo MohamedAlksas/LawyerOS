@@ -6,9 +6,11 @@ import { pathToFileURL } from 'node:url';
 import { parseCliFlags, readSecretEnvOrFile } from '../backup-lib.mjs';
 import {
   assertNotRestoreMode,
+  computeObjectIntegritySignature,
   createCodedError,
   DEFAULT_GENERATION_LAYOUT,
   GENERATION_ID_RE,
+  md5BufferHex,
   readStatusLedger,
   redactReplicationSecrets,
   sha256Buffer,
@@ -16,6 +18,7 @@ import {
   validateGenerationId,
   validateGenerationManifest,
   verifyCompletionMarker,
+  verifyObjectIntegritySignature,
   writeStatusLedgerAtomic,
 } from './common.mjs';
 import { publishLocalGeneration } from './generation-publisher.mjs';
@@ -23,11 +26,17 @@ import { createS3CompatClient } from './s3-compat-client.mjs';
 import { validateOciConfig } from './oci-object-storage.mjs';
 import {
   evaluateCloudBudgetGuard,
+  evaluateCloudPreflightGuard,
   recordActualUsage,
   reserveBudget,
+  updateBudgetReservation,
 } from './budget-guard.mjs';
 
-const INVENTORY_CACHE_SCHEMA_VERSION = 1;
+const INVENTORY_CACHE_SCHEMA_VERSION = 2;
+const INTEGRITY_ERROR_CODES = new Set([
+  'REMOTE_OBJECT_INTEGRITY_CONFLICT',
+  'REMOTE_METADATA_CONFLICT',
+]);
 
 function writeJsonAtomic(filePath, data) {
   const resolved = path.resolve(filePath);
@@ -47,7 +56,11 @@ function writeJsonAtomic(filePath, data) {
   return resolved;
 }
 
-function readInventoryCache(cachePath, { endpoint, bucket }) {
+function normalizeEndpoint(endpoint) {
+  return String(endpoint ?? '').trim().replace(/\/+$/, '');
+}
+
+function readInventoryCache(cachePath, { endpoint, bucket, region, namespace }) {
   if (!cachePath) return null;
   const resolved = path.resolve(cachePath);
   if (!fs.existsSync(resolved)) return null;
@@ -65,8 +78,10 @@ function readInventoryCache(cachePath, { endpoint, bucket }) {
     !parsed ||
     typeof parsed !== 'object' ||
     parsed.schemaVersion !== INVENTORY_CACHE_SCHEMA_VERSION ||
-    parsed.endpoint !== endpoint ||
+    normalizeEndpoint(parsed.endpoint) !== normalizeEndpoint(endpoint) ||
     parsed.bucket !== bucket ||
+    parsed.region !== region ||
+    parsed.namespace !== namespace ||
     !parsed.objects ||
     typeof parsed.objects !== 'object'
   ) {
@@ -75,26 +90,34 @@ function readInventoryCache(cachePath, { endpoint, bucket }) {
   return parsed;
 }
 
-async function bootstrapRemoteInventory(s3Client, repoPrefix) {
-  const objects = {};
+async function listAllRemoteObjectsLive(s3Client, repoPrefix) {
+  const map = new Map();
+  const seenTokens = new Set();
   let continuationToken = null;
   do {
     const page = await s3Client.listObjectsV2({ prefix: repoPrefix, continuationToken });
     for (const item of page.contents ?? []) {
       if (!item?.key) continue;
-      objects[item.key] = {
+      map.set(item.key, {
+        key: item.key,
         sizeBytes: item.sizeBytes,
-        sha256: null,
-        etag: item.etag ?? null,
-        verifiedAtUtc: new Date().toISOString(),
-      };
+        etag: item.etag ? String(item.etag).replace(/^"|"$/g, '').trim().toLowerCase() : null,
+      });
     }
-    continuationToken = page.isTruncated ? page.nextContinuationToken : null;
-    if (page.isTruncated && !continuationToken) {
-      throw createCodedError('OCI_LIST_PAGINATION_ERROR', 'truncated ListObjectsV2 missing NextContinuationToken');
+    if (page.isTruncated) {
+      if (!page.nextContinuationToken) {
+        throw createCodedError('OCI_LIST_PAGINATION_ERROR', 'truncated ListObjectsV2 missing NextContinuationToken');
+      }
+      if (seenTokens.has(page.nextContinuationToken)) {
+        throw createCodedError('OCI_LIST_PAGINATION_LOOP', 'duplicate NextContinuationToken returned by ListObjectsV2');
+      }
+      seenTokens.add(page.nextContinuationToken);
+      continuationToken = page.nextContinuationToken;
+    } else {
+      continuationToken = null;
     }
   } while (continuationToken);
-  return objects;
+  return map;
 }
 
 function resolveLatestExportedGenerationId(exportDir) {
@@ -142,6 +165,10 @@ function metricsDelta(before, after) {
     uploadBytes: Math.max(0, after.uploadBytes - before.uploadBytes),
     downloadBytes: Math.max(0, after.downloadBytes - before.downloadBytes),
     apiRequestsTotal: Math.max(0, after.apiRequests.total - before.apiRequests.total),
+    list: Math.max(0, (after.apiRequests.list ?? 0) - (before.apiRequests.list ?? 0)),
+    head: Math.max(0, (after.apiRequests.head ?? 0) - (before.apiRequests.head ?? 0)),
+    get: Math.max(0, (after.apiRequests.get ?? 0) - (before.apiRequests.get ?? 0)),
+    put: Math.max(0, (after.apiRequests.put ?? 0) - (before.apiRequests.put ?? 0)),
     retryCount: Math.max(0, after.retryCount - before.retryCount),
   };
 }
@@ -151,6 +178,38 @@ function updateOciStatusLedger(statusLedgerPath, patch, nowIso) {
   const cur = readStatusLedger(statusLedgerPath);
   const next = updateTargetStatus(cur, 'oci_object_storage', patch, { now: nowIso });
   writeStatusLedgerAtomic(statusLedgerPath, next);
+}
+
+function isValidSinglePartMd5Etag(etag) {
+  return typeof etag === 'string' && /^[0-9a-f]{32}$/.test(etag) && !etag.includes('-');
+}
+
+function verifyHeadMatchesLocal({ head, key, obj, localMd5Hex, endpoint, bucket, hmacKey, requireHmac }) {
+  if (!head || !head.exists) {
+    throw createCodedError('REMOTE_OBJECT_INTEGRITY_CONFLICT', `remote object "${key}" disappeared before HEAD verification`);
+  }
+  if (head.sizeBytes !== obj.sizeBytes) {
+    throw createCodedError('REMOTE_OBJECT_INTEGRITY_CONFLICT', `remote size mismatch for "${key}" (${head.sizeBytes} vs ${obj.sizeBytes})`);
+  }
+  const etag = head.etag ? String(head.etag).replace(/^"|"$/g, '').trim().toLowerCase() : null;
+  if (!isValidSinglePartMd5Etag(etag) || etag !== localMd5Hex) {
+    throw createCodedError('REMOTE_OBJECT_INTEGRITY_CONFLICT', `remote ETag mismatch for "${key}"`);
+  }
+  const metaSha = head.metadata?.sha256 ? String(head.metadata.sha256).trim().toLowerCase() : null;
+  if (!metaSha || metaSha !== obj.sha256) {
+    throw createCodedError('REMOTE_OBJECT_INTEGRITY_CONFLICT', `remote metadata sha256 mismatch for "${key}"`);
+  }
+  let hmacVerified = false;
+  if (hmacKey) {
+    const sig = head.metadata?.['integrity-sig'] ?? null;
+    if (sig || requireHmac) {
+      if (!sig || !verifyObjectIntegritySignature({ hmacKey, endpoint, bucket, key, sizeBytes: obj.sizeBytes, sha256: obj.sha256, signature: sig })) {
+        throw createCodedError('REMOTE_OBJECT_INTEGRITY_CONFLICT', `remote integrity-sig verification failed for "${key}"`);
+      }
+      hmacVerified = true;
+    }
+  }
+  return { etag, hmacVerified };
 }
 
 export async function replicateGenerationToOci(opts = {}) {
@@ -168,7 +227,6 @@ export async function replicateGenerationToOci(opts = {}) {
     hmacKey = null,
     requireHmac = false,
     inventoryCachePath = null,
-    forceRefreshInventory = false,
     statusLedgerPath = null,
     budgetLedgerPath = null,
     budgetConfig = {},
@@ -180,19 +238,14 @@ export async function replicateGenerationToOci(opts = {}) {
     now = () => new Date().toISOString(),
   } = opts;
 
+  // R1-06 ZERO-I/O LOCAL PREFLIGHT FIRST (before creating s3Client or ANY network request)
   assertNotRestoreMode('oci_export', { env });
   const nowIso = now();
   const validatedOci = validateOciConfig(ociConfig, { expectedRole: 'backup-writer' });
 
-  const s3Client = injectedS3Client ?? createS3CompatClient({
-    endpoint: validatedOci.endpoint,
-    region: validatedOci.region,
-    bucket: validatedOci.bucketName,
-    accessKeyId,
-    secretAccessKey,
-    sessionToken,
-    allowLoopbackHttp: validatedOci.allowLoopbackEndpoint,
-  });
+  if (!injectedS3Client && (!accessKeyId || !secretAccessKey)) {
+    throw createCodedError('S3_MISSING_CREDENTIALS', 'accessKeyId and secretAccessKey are required');
+  }
 
   let activeExportDir = exportDir;
   let activeGenerationId = generationId;
@@ -212,49 +265,8 @@ export async function replicateGenerationToOci(opts = {}) {
   }
 
   const gen = loadGenerationFromExportDir(activeExportDir, activeGenerationId, hmacKey, requireHmac);
-  const { repoPrefix, generationsPrefix } = DEFAULT_GENERATION_LAYOUT;
-  const beforeMetrics = s3Client.getMetrics();
 
-  // Bootstrap inventory cache once when absent (or forced)
-  let cache = !forceRefreshInventory ? readInventoryCache(inventoryCachePath, {
-    endpoint: s3Client.endpoint,
-    bucket: s3Client.bucket,
-  }) : null;
-  let bootstrappedInventory = false;
-  if (!cache) {
-    const remoteObjects = await bootstrapRemoteInventory(s3Client, repoPrefix);
-    cache = {
-      schemaVersion: INVENTORY_CACHE_SCHEMA_VERSION,
-      endpoint: s3Client.endpoint,
-      bucket: s3Client.bucket,
-      updatedAtUtc: nowIso,
-      objects: remoteObjects,
-    };
-    bootstrappedInventory = true;
-  }
-
-  // Determine missing immutable objects (0 API requests for cached unchanged objects!)
-  const toUpload = [];
-  let skippedImmutableObjects = 0;
-  let plannedUploadBytes = 0;
-  for (const obj of gen.manifest.objects) {
-    const key = `${repoPrefix}${obj.path}`;
-    const cached = cache.objects[key];
-    const hashMatches = !cached?.sha256 || cached.sha256 === obj.sha256;
-    if (cached && cached.sizeBytes === obj.sizeBytes && hashMatches) {
-      skippedImmutableObjects += 1;
-    } else {
-      toUpload.push({ obj, key });
-      plannedUploadBytes += obj.sizeBytes;
-    }
-  }
-  const manifestKey = `${generationsPrefix}${gen.generationId}/manifest.json`;
-  const completeKey = `${generationsPrefix}${gen.generationId}/COMPLETE.json`;
-  plannedUploadBytes += gen.manifestBuf.length + gen.completeBuf.length;
-  const plannedApiRequests = toUpload.length + 2;
-
-  // Budget guard BEFORE uploading any bytes
-  const guard = evaluateCloudBudgetGuard({
+  const preflight = evaluateCloudPreflightGuard({
     cloudReplicationEnabled,
     tenancyTier,
     paygUpgraded,
@@ -262,29 +274,25 @@ export async function replicateGenerationToOci(opts = {}) {
     checkDrive,
     ledgerPath: budgetLedgerPath,
     config: budgetConfig,
-    plannedUploadBytes,
-    plannedApiRequests,
-    plannedEgressBytes: 0,
-    plannedDriveBytes: plannedUploadBytes,
     now: nowIso,
   });
-
-  if (!guard.allowed) {
-    const delta = metricsDelta(beforeMetrics, s3Client.getMetrics());
+  if (!preflight.allowed) {
+    const status = preflight.errorCode === 'CLOUD_REPLICATION_DISABLED' ? 'DISABLED' : 'BUDGET_BLOCKED';
     updateOciStatusLedger(statusLedgerPath, {
       lastAttemptedAt: nowIso,
       lastGenerationId: gen.generationId,
       lastBackupId: gen.manifest.sourceBackupId,
-      lastStatus: 'BUDGET_BLOCKED',
-      errorCode: guard.errorCode,
+      lastStatus: status,
+      currentHealth: status,
+      errorCode: preflight.errorCode,
       budgetGuardStatus: 'BLOCKED',
       stale: true,
-      uploadBytes: String(delta.uploadBytes),
-      downloadBytes: String(delta.downloadBytes),
-      apiRequestsUsed: delta.apiRequestsTotal,
+      uploadBytes: '0',
+      downloadBytes: '0',
+      apiRequestsUsed: 0,
       verifiedReadData: false,
     }, nowIso);
-    throw createCodedError(guard.errorCode, guard.reason);
+    throw createCodedError(preflight.errorCode, preflight.reason);
   }
 
   let reservation = null;
@@ -292,79 +300,313 @@ export async function replicateGenerationToOci(opts = {}) {
     reservation = reserveBudget(budgetLedgerPath, {
       operation: 'oci_export',
       generationId: gen.generationId,
-      storageBytes: guard.computed.reservedStorageBytes,
-      apiRequests: guard.computed.reservedApiRequests,
-      egressBytes: guard.computed.reservedEgressBytes,
-      driveBytes: guard.computed.reservedDriveBytes,
+      phase: 'discovery',
+      storageBytes: 0,
+      apiRequests: preflight.reservedDiscoveryApiRequests,
+      egressBytes: 0,
+      driveBytes: 0,
       createdAtUtc: nowIso,
     });
   }
 
-  let uploadedObjects = 0;
+  const s3Client = injectedS3Client ?? createS3CompatClient({
+    endpoint: validatedOci.endpoint,
+    region: validatedOci.region,
+    bucket: validatedOci.bucketName,
+    accessKeyId,
+    secretAccessKey,
+    sessionToken,
+    allowLoopbackHttp: validatedOci.allowLoopbackEndpoint,
+  });
+
+  const { repoPrefix, generationsPrefix } = DEFAULT_GENERATION_LAYOUT;
+  const manifestKey = `${generationsPrefix}${gen.generationId}/manifest.json`;
+  const completeKey = `${generationsPrefix}${gen.generationId}/COMPLETE.json`;
+  const scopeEndpoint = normalizeEndpoint(s3Client.endpoint ?? validatedOci.endpoint);
+  const scopeBucket = s3Client.bucket ?? validatedOci.bucketName;
+  const beforeMetrics = s3Client.getMetrics();
+  let lastGuardStatus = 'OK';
+  let discoveryApiRequests = 0;
+  let budgetBlockedStatusWritten = false;
+
   try {
-    for (const { obj, key } of toUpload) {
+    // Verify local staged objects & compute MD5 + SHA-256 up front
+    const localEntries = [];
+    for (const obj of gen.manifest.objects) {
       const localPath = path.join(gen.exportDir, 'repo', ...obj.path.split('/'));
+      if (!fs.existsSync(localPath)) {
+        throw createCodedError('LOCAL_OBJECT_INTEGRITY_FAILED', `missing local staged object "${obj.path}"`);
+      }
       const buf = fs.readFileSync(localPath);
       const actualSha = sha256Buffer(buf);
       if (buf.length !== obj.sizeBytes || actualSha !== obj.sha256) {
         throw createCodedError('LOCAL_OBJECT_INTEGRITY_FAILED', `local staged object "${obj.path}" failed size/SHA-256 verification`);
       }
+      localEntries.push({
+        obj,
+        key: `${repoPrefix}${obj.path}`,
+        buf,
+        localMd5Hex: md5BufferHex(buf),
+      });
+    }
 
-      let putRes;
+    // R1-01: ALWAYS perform live paginated ListObjectsV2 against OCI
+    const liveObjects = await listAllRemoteObjectsLive(s3Client, repoPrefix);
+    const afterDiscovery = s3Client.getMetrics();
+    discoveryApiRequests = Math.max(0, afterDiscovery.apiRequests.total - beforeMetrics.apiRequests.total);
+
+    const priorCache = readInventoryCache(inventoryCachePath, {
+      endpoint: scopeEndpoint,
+      bucket: scopeBucket,
+      region: validatedOci.region,
+      namespace: validatedOci.namespace,
+    });
+    const nextCacheObjects = {};
+
+    const toUpload = [];
+    const toHeadVerify = [];
+    let skippedImmutableObjects = 0;
+    let repairedObjects = 0;
+    let plannedUploadBytes = 0;
+
+    for (const entry of localEntries) {
+      const { obj, key, localMd5Hex } = entry;
+      const live = liveObjects.get(key);
+      const cached = priorCache?.objects?.[key] ?? null;
+
+      if (!live) {
+        if (cached) repairedObjects += 1;
+        toUpload.push(entry);
+        plannedUploadBytes += obj.sizeBytes;
+        continue;
+      }
+
+      if (live.sizeBytes !== obj.sizeBytes) {
+        throw createCodedError(
+          'REMOTE_OBJECT_INTEGRITY_CONFLICT',
+          `live OCI size mismatch for "${key}" (remote=${live.sizeBytes}, expected=${obj.sizeBytes})`
+        );
+      }
+      if (!isValidSinglePartMd5Etag(live.etag) || live.etag !== localMd5Hex) {
+        throw createCodedError(
+          'REMOTE_OBJECT_INTEGRITY_CONFLICT',
+          `live OCI ETag mismatch or multipart/missing ETag for "${key}"`
+        );
+      }
+
+      const cacheValid = Boolean(
+        cached &&
+        cached.sizeBytes === obj.sizeBytes &&
+        cached.sha256 === obj.sha256 &&
+        cached.md5Hex === localMd5Hex &&
+        cached.etag === live.etag &&
+        cached.metaSha256Verified === true &&
+        (!hmacKey || cached.hmacVerified === true)
+      );
+      if (cacheValid) {
+        nextCacheObjects[key] = { ...cached };
+        skippedImmutableObjects += 1;
+      } else {
+        toHeadVerify.push({ ...entry, liveEtag: live.etag });
+      }
+    }
+
+    plannedUploadBytes += gen.manifestBuf.length + gen.completeBuf.length;
+    const plannedApiRequests = toHeadVerify.length + toUpload.length + 2;
+
+    // Phase 2 Budget Check BEFORE any HEAD or PUT
+    const guard = evaluateCloudBudgetGuard({
+      cloudReplicationEnabled,
+      tenancyTier,
+      paygUpgraded,
+      usageSnapshot,
+      checkDrive,
+      ledgerPath: budgetLedgerPath,
+      ignoreReservationId: reservation?.reservationId ?? null,
+      alreadyUsedApiRequests: discoveryApiRequests,
+      config: budgetConfig,
+      plannedUploadBytes,
+      plannedApiRequests,
+      plannedEgressBytes: 0,
+      plannedDriveBytes: plannedUploadBytes,
+      now: nowIso,
+    });
+    if (!guard.allowed) {
+      const delta = metricsDelta(beforeMetrics, s3Client.getMetrics());
+      if (budgetLedgerPath) {
+        recordActualUsage(budgetLedgerPath, {
+          reservationId: reservation?.reservationId ?? null,
+          operation: 'oci_export',
+          generationId: gen.generationId,
+          outcome: 'FAILED',
+          actualStorageBytes: delta.uploadBytes,
+          actualApiRequests: delta.apiRequestsTotal,
+          actualEgressBytes: delta.downloadBytes,
+          actualDriveBytes: 0,
+          breakdown: { list: delta.list, head: delta.head, get: delta.get, put: delta.put, retryCount: delta.retryCount },
+          settledAtUtc: nowIso,
+        });
+        reservation = null;
+      }
+      updateOciStatusLedger(statusLedgerPath, {
+        lastAttemptedAt: nowIso,
+        lastGenerationId: gen.generationId,
+        lastBackupId: gen.manifest.sourceBackupId,
+        lastStatus: 'BUDGET_BLOCKED',
+        currentHealth: 'BUDGET_BLOCKED',
+        errorCode: guard.errorCode,
+        budgetGuardStatus: 'BLOCKED',
+        stale: true,
+        uploadBytes: String(delta.uploadBytes),
+        downloadBytes: String(delta.downloadBytes),
+        apiRequestsUsed: delta.apiRequestsTotal,
+        verifiedReadData: false,
+      }, nowIso);
+      budgetBlockedStatusWritten = true;
+      throw createCodedError(guard.errorCode, guard.reason);
+    }
+
+    lastGuardStatus = guard.status;
+    if (budgetLedgerPath && reservation) {
+      updateBudgetReservation(budgetLedgerPath, reservation.reservationId, {
+        phase: 'transfer',
+        storageBytes: guard.computed.reservedStorageBytes,
+        apiRequests: discoveryApiRequests + guard.computed.reservedApiRequests,
+        egressBytes: guard.computed.reservedEgressBytes,
+        driveBytes: guard.computed.reservedDriveBytes,
+        updatedAtUtc: nowIso,
+      });
+    }
+
+    // Step 4: Execute budgeted HEAD verifications for uncached live objects
+    let headVerifiedObjects = 0;
+    for (const { obj, key, localMd5Hex } of toHeadVerify) {
+      const head = await s3Client.headObject(key);
+      const checked = verifyHeadMatchesLocal({
+        head,
+        key,
+        obj,
+        localMd5Hex,
+        endpoint: scopeEndpoint,
+        bucket: scopeBucket,
+        hmacKey,
+        requireHmac,
+      });
+      nextCacheObjects[key] = {
+        sizeBytes: obj.sizeBytes,
+        sha256: obj.sha256,
+        md5Hex: localMd5Hex,
+        etag: checked.etag,
+        metaSha256Verified: true,
+        hmacVerified: checked.hmacVerified,
+        verifiedAtUtc: nowIso,
+      };
+      headVerifiedObjects += 1;
+    }
+
+    // Step 5: Upload missing / repaired immutable objects
+    let uploadedObjects = 0;
+    for (const { obj, key, buf, localMd5Hex } of toUpload) {
+      const metadata = {
+        sha256: obj.sha256,
+        size: String(obj.sizeBytes),
+      };
+      let hmacVerified = false;
+      if (hmacKey) {
+        metadata['integrity-sig'] = computeObjectIntegritySignature({
+          hmacKey,
+          endpoint: scopeEndpoint,
+          bucket: scopeBucket,
+          key,
+          sizeBytes: obj.sizeBytes,
+          sha256: obj.sha256,
+        });
+        hmacVerified = true;
+      }
+
+      let etag = localMd5Hex;
       try {
-        putRes = await s3Client.putObject(key, buf, {
+        const putRes = await s3Client.putObject(key, buf, {
           contentType: 'application/octet-stream',
           sha256Hex: obj.sha256,
           ifNoneMatch: '*',
-          metadata: { sha256: obj.sha256 },
+          metadata,
         });
+        etag = putRes.etag ? String(putRes.etag).replace(/^"|"$/g, '').trim().toLowerCase() : localMd5Hex;
+        if (!isValidSinglePartMd5Etag(etag) || etag !== localMd5Hex) {
+          throw createCodedError('REMOTE_OBJECT_INTEGRITY_CONFLICT', `uploaded object ETag mismatch for "${key}"`);
+        }
       } catch (err) {
         if (err?.code === 'OBJECT_ALREADY_EXISTS') {
           const head = await s3Client.headObject(key);
-          if (!head.exists || head.sizeBytes !== obj.sizeBytes) {
-            throw createCodedError('REMOTE_IMMUTABLE_CONFLICT', `existing remote object "${key}" differs in size`);
-          }
-          putRes = { etag: head.etag, sizeBytes: head.sizeBytes };
+          const checked = verifyHeadMatchesLocal({
+            head,
+            key,
+            obj,
+            localMd5Hex,
+            endpoint: scopeEndpoint,
+            bucket: scopeBucket,
+            hmacKey,
+            requireHmac,
+          });
+          etag = checked.etag;
+          hmacVerified = checked.hmacVerified;
         } else {
           throw err;
         }
       }
-      cache.objects[key] = {
+
+      nextCacheObjects[key] = {
         sizeBytes: obj.sizeBytes,
         sha256: obj.sha256,
-        etag: putRes.etag ?? null,
+        md5Hex: localMd5Hex,
+        etag,
+        metaSha256Verified: true,
+        hmacVerified,
         verifiedAtUtc: nowIso,
       };
       uploadedObjects += 1;
     }
 
-    // Write manifest.json, then COMPLETE.json STRICTLY LAST (append-only, zero overwrites)
-    try {
-      await s3Client.putObject(manifestKey, gen.manifestBuf, {
-        contentType: 'application/json',
-        sha256Hex: sha256Buffer(gen.manifestBuf),
-        ifNoneMatch: '*',
-      });
-    } catch (err) {
-      if (err?.code !== 'OBJECT_ALREADY_EXISTS') throw err;
-    }
+    // Step 6: Write manifest.json then COMPLETE.json STRICTLY LAST (verify on 412!)
+    const putMetadataVerified = async (metaKey, buf) => {
+      const expectedSha = sha256Buffer(buf);
+      try {
+        await s3Client.putObject(metaKey, buf, {
+          contentType: 'application/json',
+          sha256Hex: expectedSha,
+          ifNoneMatch: '*',
+        });
+      } catch (err) {
+        if (err?.code === 'OBJECT_ALREADY_EXISTS') {
+          const existing = await s3Client.getObject(metaKey);
+          if (sha256Buffer(existing.body) !== expectedSha) {
+            throw createCodedError('REMOTE_METADATA_CONFLICT', `existing remote metadata "${metaKey}" differs from local generation`);
+          }
+        } else {
+          throw err;
+        }
+      }
+    };
 
-    try {
-      await s3Client.putObject(completeKey, gen.completeBuf, {
-        contentType: 'application/json',
-        sha256Hex: sha256Buffer(gen.completeBuf),
-        ifNoneMatch: '*',
-      });
-    } catch (err) {
-      if (err?.code !== 'OBJECT_ALREADY_EXISTS') throw err;
-    }
+    await putMetadataVerified(manifestKey, gen.manifestBuf);
+    await putMetadataVerified(completeKey, gen.completeBuf);
 
-    cache.updatedAtUtc = nowIso;
+    // Step 7: Persist cache v2, settle exact actual telemetry, update status ledger
     if (inventoryCachePath) {
-      writeJsonAtomic(inventoryCachePath, cache);
+      writeJsonAtomic(inventoryCachePath, {
+        schemaVersion: INVENTORY_CACHE_SCHEMA_VERSION,
+        endpoint: scopeEndpoint,
+        bucket: scopeBucket,
+        region: validatedOci.region,
+        namespace: validatedOci.namespace,
+        updatedAtUtc: nowIso,
+        objects: nextCacheObjects,
+      });
     }
 
     const delta = metricsDelta(beforeMetrics, s3Client.getMetrics());
+    const transferApiRequests = Math.max(0, delta.apiRequestsTotal - discoveryApiRequests);
     if (budgetLedgerPath) {
       recordActualUsage(budgetLedgerPath, {
         reservationId: reservation?.reservationId ?? null,
@@ -375,6 +617,7 @@ export async function replicateGenerationToOci(opts = {}) {
         actualApiRequests: delta.apiRequestsTotal,
         actualEgressBytes: delta.downloadBytes,
         actualDriveBytes: 0,
+        breakdown: { list: delta.list, head: delta.head, get: delta.get, put: delta.put, retryCount: delta.retryCount },
         settledAtUtc: nowIso,
       });
     }
@@ -383,8 +626,10 @@ export async function replicateGenerationToOci(opts = {}) {
       lastAttemptedAt: nowIso,
       lastDeliveredAt: nowIso,
       lastGenerationId: gen.generationId,
+      lastKnownGoodGenerationId: gen.generationId,
       lastBackupId: gen.manifest.sourceBackupId,
       lastStatus: 'HEALTHY',
+      currentHealth: 'HEALTHY',
       errorCode: null,
       budgetGuardStatus: guard.status,
       uploadBytes: String(delta.uploadBytes),
@@ -398,21 +643,26 @@ export async function replicateGenerationToOci(opts = {}) {
       ok: true,
       generationId: gen.generationId,
       manifestSha256: gen.manifest.manifestSha256,
-      bootstrappedInventory,
+      bootstrappedInventory: !priorCache,
+      verifiedRemoteDependencies: true,
       skippedImmutableObjects,
+      headVerifiedObjects,
       uploadedObjects,
+      repairedObjects,
       uploadBytes: delta.uploadBytes,
       downloadBytes: delta.downloadBytes,
       apiRequestsUsed: delta.apiRequestsTotal,
+      discoveryApiRequests,
+      transferApiRequests,
       retryCount: delta.retryCount,
       budgetGuardStatus: guard.status,
       verifiedReadData: false,
     };
   } catch (err) {
     const delta = metricsDelta(beforeMetrics, s3Client.getMetrics());
-    if (budgetLedgerPath) {
+    if (budgetLedgerPath && reservation) {
       recordActualUsage(budgetLedgerPath, {
-        reservationId: reservation?.reservationId ?? null,
+        reservationId: reservation.reservationId,
         operation: 'oci_export',
         generationId: gen.generationId,
         outcome: 'FAILED',
@@ -420,22 +670,27 @@ export async function replicateGenerationToOci(opts = {}) {
         actualApiRequests: delta.apiRequestsTotal,
         actualEgressBytes: delta.downloadBytes,
         actualDriveBytes: 0,
+        breakdown: { list: delta.list, head: delta.head, get: delta.get, put: delta.put, retryCount: delta.retryCount },
         settledAtUtc: nowIso,
       });
     }
-    const errCode = err?.code || 'OCI_EXPORT_FAILED';
-    updateOciStatusLedger(statusLedgerPath, {
-      lastAttemptedAt: nowIso,
-      lastGenerationId: gen.generationId,
-      lastBackupId: gen.manifest.sourceBackupId,
-      lastStatus: 'FAILED',
-      errorCode: errCode,
-      budgetGuardStatus: guard.status,
-      uploadBytes: String(delta.uploadBytes),
-      downloadBytes: String(delta.downloadBytes),
-      apiRequestsUsed: delta.apiRequestsTotal,
-      verifiedReadData: false,
-    }, nowIso);
+    if (!budgetBlockedStatusWritten) {
+      const errCode = err?.code || 'OCI_EXPORT_FAILED';
+      const isIntegrity = INTEGRITY_ERROR_CODES.has(errCode);
+      updateOciStatusLedger(statusLedgerPath, {
+        lastAttemptedAt: nowIso,
+        lastGenerationId: gen.generationId,
+        lastBackupId: gen.manifest.sourceBackupId,
+        lastStatus: isIntegrity ? 'INTEGRITY_BLOCKED' : 'FAILED',
+        currentHealth: isIntegrity ? 'INTEGRITY_BLOCKED' : 'FAILED',
+        errorCode: errCode,
+        budgetGuardStatus: lastGuardStatus,
+        uploadBytes: String(delta.uploadBytes),
+        downloadBytes: String(delta.downloadBytes),
+        apiRequestsUsed: delta.apiRequestsTotal,
+        verifiedReadData: false,
+      }, nowIso);
+    }
     throw err;
   }
 }
@@ -465,7 +720,6 @@ async function main() {
     hmacKey,
     requireHmac: flags['require-hmac'] === 'true',
     inventoryCachePath: flags['inventory-cache'] ?? null,
-    forceRefreshInventory: flags['refresh-inventory'] === 'true',
     statusLedgerPath: flags['status-ledger'] ?? null,
     budgetLedgerPath: flags['budget-ledger'] ?? null,
     cloudReplicationEnabled: process.env.CLOUD_REPLICATION_ENABLED === 'true',

@@ -244,3 +244,83 @@ export async function sendTelegramAlert({
   }
   return { sent: true, status: res.status, code: alert?.code ?? null, target: alert?.target ?? null };
 }
+
+export function parseCronField(field, min, max) {
+  if (typeof field !== 'string' || !field.trim()) {
+    throw createCodedError('INVALID_CRON_EXPRESSION', `empty cron field`);
+  }
+  const values = new Set();
+  for (const part of field.trim().split(',')) {
+    const [rangePart, stepRaw] = part.trim().split('/');
+    const step = stepRaw !== undefined ? Number(stepRaw) : 1;
+    if (!Number.isInteger(step) || step < 1) {
+      throw createCodedError('INVALID_CRON_EXPRESSION', `invalid cron step "${part}"`);
+    }
+    let start = min;
+    let end = max;
+    if (rangePart !== '*') {
+      if (rangePart.includes('-')) {
+        const [a, b] = rangePart.split('-').map(Number);
+        if (!Number.isInteger(a) || !Number.isInteger(b) || a < min || b > max || a > b) {
+          throw createCodedError('INVALID_CRON_EXPRESSION', `invalid cron range "${part}"`);
+        }
+        start = a;
+        end = b;
+      } else {
+        const n = Number(rangePart);
+        if (!Number.isInteger(n) || n < min || n > max) {
+          throw createCodedError('INVALID_CRON_EXPRESSION', `invalid cron value "${part}"`);
+        }
+        start = n;
+        end = stepRaw !== undefined ? max : n;
+      }
+    }
+    for (let v = start; v <= end; v += step) values.add(v);
+  }
+  return values;
+}
+
+export function matchesCronExpression(cronExpr, utcDate) {
+  if (typeof cronExpr !== 'string') {
+    throw createCodedError('INVALID_CRON_EXPRESSION', 'cronExpr must be a string');
+  }
+  const fields = cronExpr.trim().split(/\s+/);
+  if (fields.length !== 5) {
+    throw createCodedError('INVALID_CRON_EXPRESSION', `expected 5-field cron expression, got "${cronExpr}"`);
+  }
+  const d = parseStrictIsoTimestamp(utcDate, 'utcDate');
+  const mins = parseCronField(fields[0], 0, 59);
+  const hours = parseCronField(fields[1], 0, 23);
+  const dom = parseCronField(fields[2], 1, 31);
+  const months = parseCronField(fields[3], 1, 12);
+  const dow = parseCronField(fields[4], 0, 6);
+  return (
+    mins.has(d.getUTCMinutes()) &&
+    hours.has(d.getUTCHours()) &&
+    dom.has(d.getUTCDate()) &&
+    months.has(d.getUTCMonth() + 1) &&
+    dow.has(d.getUTCDay())
+  );
+}
+
+export function evaluateDriveContinuationWindow({
+  utcDate = new Date().toISOString(),
+  primaryCron = '*/5 0-3 * * *',
+  catchUpCron = '15 4-23 * * *',
+} = {}) {
+  const d = parseStrictIsoTimestamp(utcDate, 'utcDate');
+  const cairo = getCairoParts(d);
+  const primaryMatch = matchesCronExpression(primaryCron, d);
+  const catchUpMatch = matchesCronExpression(catchUpCron, d);
+  return {
+    utcIso: d.toISOString(),
+    cairoDate: cairo.cairoDate,
+    cairoHour: cairo.hour,
+    cairoMinute: cairo.minute,
+    inCairoPreferredWindow: cairo.hour >= 3 && cairo.hour <= 5,
+    primaryMatch,
+    catchUpMatch,
+    triggered: primaryMatch || catchUpMatch,
+    triggerKind: primaryMatch ? 'PRIMARY' : catchUpMatch ? 'CATCH_UP' : 'NONE',
+  };
+}

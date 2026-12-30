@@ -1,15 +1,20 @@
 [Unit]
-Description=LawOffice OS T20 local encrypted backup generation publisher (disabled by default)
+Description=LawOffice OS T20 local encrypted backup & generation publisher (disabled by default)
 After=network-online.target postgresql.service
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/lawoffice/prod.env
-ExecStart=/usr/bin/node /opt/lawoffice/ops/scripts/backup-replication/generation-publisher.mjs --repo-dir /var/backups/lawoffice/restic-repo --export-dir /srv/lawoffice-backup-export --status-ledger /var/lib/lawoffice/replication-status.json
-# Respect RESTORE_MODE: generation-publisher.mjs exits non-zero when RESTORE_MODE=true.
+EnvironmentFile=-/etc/lawoffice/local-backup.env
+ExecStart=/usr/bin/node /opt/lawoffice/ops/scripts/backup-replication/run-local-backup-and-publish.mjs --repo-dir /var/backups/lawoffice/restic-repo --export-dir /srv/lawoffice-backup-export --storage-root /var/lib/lawoffice/storage --status-ledger /var/lib/lawoffice/ops/replication-status.json --marker-path /var/lib/lawoffice/ops/backup-status.json --app-dir /opt/lawoffice
+# Respect RESTORE_MODE: run-local-backup-and-publish.mjs exits non-zero when RESTORE_MODE=true.
 User=lawoffice-backup
 Group=lawoffice-backup
 NoNewPrivileges=true
 PrivateTmp=true
+ProtectHome=true
 ProtectSystem=strict
+ReadWritePaths=/var/backups/lawoffice/restic-repo /srv/lawoffice-backup-export /var/lib/lawoffice/ops
+ReadOnlyPaths=/var/lib/lawoffice/storage /opt/lawoffice /etc/lawoffice
+TimeoutStartSec=900

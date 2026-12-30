@@ -20,6 +20,7 @@ export const DEFAULT_BUDGET_CONFIG = Object.freeze({
   retryMultiplier: 1.25,
   objectRoundingBytes: 1024 * 1024,
   minReservedApiRequests: 10,
+  plannedDiscoveryApiRequests: 10,
   maxUsageAgeHours: 24,
 });
 
@@ -100,13 +101,14 @@ function writeBudgetLedgerAtomic(ledgerPath, ledger) {
   return resolved;
 }
 
-function sumPendingReservations(ledger, monthKey) {
+function sumPendingReservations(ledger, monthKey, ignoreReservationId = null) {
   let pendingStorageBytes = 0;
   let pendingApiRequests = 0;
   let pendingEgressBytes = 0;
   let pendingDriveBytes = 0;
   for (const r of ledger.reservations ?? []) {
     if (!r || r.status !== 'PENDING') continue;
+    if (ignoreReservationId && r.reservationId === ignoreReservationId) continue;
     pendingStorageBytes += isNonNegativeFinite(r.storageBytes) ? r.storageBytes : 0;
     pendingDriveBytes += isNonNegativeFinite(r.driveBytes) ? r.driveBytes : 0;
     if (!monthKey || !r.monthKey || r.monthKey === monthKey) {
@@ -115,6 +117,38 @@ function sumPendingReservations(ledger, monthKey) {
     }
   }
   return { pendingStorageBytes, pendingApiRequests, pendingEgressBytes, pendingDriveBytes };
+}
+
+export function updateBudgetReservation(ledgerPath, reservationId, patch = {}) {
+  if (!ledgerPath || typeof ledgerPath !== 'string') {
+    throw createCodedError('BUDGET_LEDGER_INVALID', 'ledgerPath is required');
+  }
+  if (!reservationId || typeof reservationId !== 'string') {
+    throw createCodedError('BUDGET_LEDGER_INVALID', 'reservationId is required');
+  }
+  const nowIso = parseStrictIsoTimestamp(patch.updatedAtUtc ?? new Date().toISOString(), 'updatedAtUtc').toISOString();
+  const ledger = readBudgetLedger(ledgerPath);
+  const match = ledger.reservations.find((r) => r.reservationId === reservationId);
+  if (!match) {
+    throw createCodedError('BUDGET_RESERVATION_NOT_FOUND', `reservation "${reservationId}" not found`);
+  }
+  if (match.status !== 'PENDING') {
+    throw createCodedError('BUDGET_RESERVATION_NOT_PENDING', `reservation "${reservationId}" is already ${match.status}`);
+  }
+  for (const field of ['storageBytes', 'apiRequests', 'egressBytes', 'driveBytes']) {
+    if (Object.hasOwn(patch, field)) {
+      const val = Number(patch[field]);
+      if (!isNonNegativeFinite(val)) {
+        throw createCodedError('BUDGET_USAGE_INVALID', `patch.${field} must be a non-negative finite number`);
+      }
+      match[field] = Math.ceil(val);
+    }
+  }
+  if (patch.phase) match.phase = String(patch.phase);
+  match.updatedAtUtc = nowIso;
+  ledger.updatedAtUtc = nowIso;
+  writeBudgetLedgerAtomic(ledgerPath, ledger);
+  return { ...match };
 }
 
 export function reserveBudget(ledgerPath, reservation = {}) {
@@ -199,12 +233,152 @@ export function recordActualUsage(ledgerPath, entry = {}) {
     actualApiRequests: Math.ceil(actualApiRequests),
     actualEgressBytes: Math.ceil(actualEgressBytes),
     actualDriveBytes: Math.ceil(actualDriveBytes),
+    ...(entry.breakdown && typeof entry.breakdown === 'object' ? { breakdown: { ...entry.breakdown } } : {}),
     recordedAtUtc: nowIso,
   };
   ledger.actuals.push(record);
   ledger.updatedAtUtc = nowIso;
   writeBudgetLedgerAtomic(ledgerPath, ledger);
   return record;
+}
+
+export function evaluateCloudPreflightGuard(params = {}) {
+  const cfg = { ...DEFAULT_BUDGET_CONFIG, ...(params.config ?? {}) };
+  const nowDate = parseStrictIsoTimestamp(params.now ?? new Date().toISOString(), 'now');
+  const monthKey = currentMonthKey(nowDate);
+  const warnings = [];
+  const deny = (errorCode, reason) => ({
+    allowed: false,
+    status: 'BLOCKED',
+    errorCode,
+    reason,
+    warnings,
+  });
+
+  if (params.cloudReplicationEnabled !== true && cfg.cloudReplicationEnabled !== true) {
+    return deny(
+      'CLOUD_REPLICATION_DISABLED',
+      'Cloud replication is disabled by default. Explicit cloudReplicationEnabled=true is required.'
+    );
+  }
+  const tenancyTier = params.tenancyTier ?? cfg.tenancyTier;
+  if (tenancyTier !== 'ALWAYS_FREE_ONLY') {
+    return deny(
+      'OCI_TENANCY_STATUS_UNVERIFIED',
+      `OCI tenancyTier must be explicitly verified as "ALWAYS_FREE_ONLY" (received "${String(tenancyTier)}").`
+    );
+  }
+  const paygUpgraded = params.paygUpgraded ?? cfg.paygUpgraded;
+  if (paygUpgraded !== false) {
+    return deny(
+      'OCI_PAYG_NOT_AUTHORIZED',
+      'Pay-As-You-Go (PAYG) OCI tenancy is not authorized for the zero-cost pilot backup architecture.'
+    );
+  }
+
+  const usage = params.usageSnapshot;
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) {
+    return deny('BUDGET_USAGE_UNKNOWN', 'Observed cloud usage snapshot is missing; failing closed.');
+  }
+  let capturedAt;
+  try {
+    capturedAt = parseStrictIsoTimestamp(usage.capturedAtUtc, 'usageSnapshot.capturedAtUtc');
+  } catch {
+    return deny('BUDGET_USAGE_INVALID', 'usageSnapshot.capturedAtUtc is missing or invalid.');
+  }
+  const maxUsageAgeHours = Number(params.maxUsageAgeHours ?? cfg.maxUsageAgeHours);
+  if (!Number.isFinite(maxUsageAgeHours) || maxUsageAgeHours <= 0) {
+    return deny('BUDGET_USAGE_INVALID', 'maxUsageAgeHours must be a positive finite number.');
+  }
+  const ageMs = nowDate.getTime() - capturedAt.getTime();
+  if (ageMs < -5 * 60 * 1000) {
+    return deny('BUDGET_USAGE_STALE', 'usageSnapshot timestamp is abnormally in the future.');
+  }
+  if (ageMs > maxUsageAgeHours * 3_600_000) {
+    return deny(
+      'BUDGET_USAGE_STALE',
+      `usageSnapshot is stale (${(ageMs / 3_600_000).toFixed(2)}h old > ${maxUsageAgeHours}h max).`
+    );
+  }
+
+  const ociStorageUsedBytes = usage.ociStorageUsedBytes;
+  const ociApiRequestsUsed = usage.ociApiRequestsUsed;
+  const ociEgressBytesUsed = usage.ociEgressBytesUsed;
+  const otherStorage = usage.otherOciWorkloadsStorageBytes ?? params.otherOciWorkloadsStorageBytes ?? 0;
+  const otherApi = usage.otherOciWorkloadsApiRequests ?? params.otherOciWorkloadsApiRequests ?? 0;
+  const otherEgress = usage.otherOciWorkloadsEgressBytes ?? params.otherOciWorkloadsEgressBytes ?? 0;
+  if (
+    !isNonNegativeFinite(ociStorageUsedBytes) ||
+    !isNonNegativeFinite(ociApiRequestsUsed) ||
+    !isNonNegativeFinite(ociEgressBytesUsed) ||
+    !isNonNegativeFinite(otherStorage) ||
+    !isNonNegativeFinite(otherApi) ||
+    !isNonNegativeFinite(otherEgress)
+  ) {
+    return deny('BUDGET_USAGE_INVALID', 'OCI usage snapshot contains negative, NaN, or non-numeric fields.');
+  }
+
+  const checkDrive = params.checkDrive !== false;
+  if (checkDrive) {
+    if (usage.driveTotalBytes === undefined || usage.driveTotalBytes === null || usage.driveUsedBytes === undefined || usage.driveUsedBytes === null) {
+      return deny('BUDGET_DRIVE_USAGE_UNKNOWN', 'Google Drive quota usage is unknown; failing closed.');
+    }
+    if (!isNonNegativeFinite(usage.driveTotalBytes) || usage.driveTotalBytes <= 0 || !isNonNegativeFinite(usage.driveUsedBytes)) {
+      return deny('BUDGET_USAGE_INVALID', 'Google Drive quota fields are invalid.');
+    }
+  }
+
+  let pending = { pendingStorageBytes: 0, pendingApiRequests: 0, pendingEgressBytes: 0, pendingDriveBytes: 0 };
+  if (params.ledgerPath) {
+    try {
+      pending = sumPendingReservations(readBudgetLedger(params.ledgerPath), monthKey);
+    } catch (err) {
+      return deny(err?.code || 'BUDGET_LEDGER_INVALID', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const discoveryApi = Number(params.plannedDiscoveryApiRequests ?? cfg.plannedDiscoveryApiRequests);
+  if (!isNonNegativeFinite(discoveryApi)) {
+    return deny('BUDGET_USAGE_INVALID', 'plannedDiscoveryApiRequests must be a non-negative finite number.');
+  }
+  const retryMultiplier = Number(params.retryMultiplier ?? cfg.retryMultiplier);
+  if (!Number.isFinite(retryMultiplier) || retryMultiplier < 1) {
+    return deny('BUDGET_USAGE_INVALID', 'retryMultiplier must be >= 1.');
+  }
+  const reservedDiscoveryApiRequests = Math.ceil(Math.max(1, discoveryApi) * retryMultiplier);
+  const apiCeiling = Math.floor(cfg.ociApiAllowancePerMonth * cfg.ociApiCeilingRatio);
+  const projectedApiRequests = ociApiRequestsUsed + otherApi + pending.pendingApiRequests + reservedDiscoveryApiRequests;
+  if (projectedApiRequests > apiCeiling) {
+    return deny(
+      'BUDGET_OCI_API_EXCEEDED',
+      `Projected discovery OCI API requests (${projectedApiRequests}) exceed Always Free ceiling (${apiCeiling}).`
+    );
+  }
+  const storageCeiling = Math.floor(cfg.ociStorageAllowanceBytes * cfg.ociStorageCeilingRatio);
+  if (ociStorageUsedBytes + otherStorage + pending.pendingStorageBytes > storageCeiling) {
+    return deny(
+      'BUDGET_OCI_STORAGE_EXCEEDED',
+      `Current OCI storage plus pending reservations exceeds Always Free ceiling (${storageCeiling} B).`
+    );
+  }
+  const egressCeiling = Math.floor(cfg.ociEgressAllowanceBytesPerMonth * cfg.ociEgressCeilingRatio);
+  if (ociEgressBytesUsed + otherEgress + pending.pendingEgressBytes > egressCeiling) {
+    return deny(
+      'BUDGET_OCI_EGRESS_EXCEEDED',
+      `Current OCI egress plus pending reservations exceeds Always Free ceiling (${egressCeiling} B).`
+    );
+  }
+
+  return {
+    allowed: true,
+    status: 'OK',
+    errorCode: null,
+    reason: 'Zero-I/O preflight passed; discovery allowance within OCI Always Free ceiling.',
+    reservedDiscoveryApiRequests,
+    pending,
+    ceilings: { storageCeiling, apiCeiling, egressCeiling },
+    warnings,
+  };
 }
 
 export function evaluateCloudBudgetGuard(params = {}) {
@@ -311,12 +485,16 @@ export function evaluateCloudBudgetGuard(params = {}) {
   let pending = { pendingStorageBytes: 0, pendingApiRequests: 0, pendingEgressBytes: 0, pendingDriveBytes: 0 };
   if (params.ledgerPath) {
     try {
-      pending = sumPendingReservations(readBudgetLedger(params.ledgerPath), monthKey);
+      pending = sumPendingReservations(readBudgetLedger(params.ledgerPath), monthKey, params.ignoreReservationId ?? null);
     } catch (err) {
       return deny(err?.code || 'BUDGET_LEDGER_INVALID', err instanceof Error ? err.message : String(err));
     }
   }
 
+  const alreadyUsedApiRequests = Number(params.alreadyUsedApiRequests ?? 0);
+  if (!isNonNegativeFinite(alreadyUsedApiRequests)) {
+    return deny('BUDGET_USAGE_INVALID', 'alreadyUsedApiRequests must be a non-negative finite number.');
+  }
   const reservedStorageBytes = roundUpBytes(plannedUploadBytes, objectRoundingBytes);
   const reservedApiRequests = Math.ceil(Math.max(cfg.minReservedApiRequests, plannedApiRequests) * retryMultiplier);
   const reservedEgressBytes = roundUpBytes(plannedEgressBytes * retryMultiplier, objectRoundingBytes);
@@ -327,7 +505,7 @@ export function evaluateCloudBudgetGuard(params = {}) {
   const egressCeiling = Math.floor(cfg.ociEgressAllowanceBytesPerMonth * cfg.ociEgressCeilingRatio);
 
   const projectedStorageBytes = ociStorageUsedBytes + otherStorage + pending.pendingStorageBytes + reservedStorageBytes;
-  const projectedApiRequests = ociApiRequestsUsed + otherApi + pending.pendingApiRequests + reservedApiRequests;
+  const projectedApiRequests = ociApiRequestsUsed + otherApi + pending.pendingApiRequests + alreadyUsedApiRequests + reservedApiRequests;
   const projectedEgressBytes = ociEgressBytesUsed + otherEgress + pending.pendingEgressBytes + reservedEgressBytes;
 
   const checkDrive = params.checkDrive !== false;

@@ -7,6 +7,8 @@ const HARD_MAX_SUBREQUESTS = 48;
 const DEFAULT_CHUNK_SIZE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_LEASE_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_IDLE_RECHECK_INTERVAL_MS = 30 * 60 * 1000;
+const DEFAULT_MAX_GENERATION_ATTEMPTS = 50;
 const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 const GENERATION_ID_RE = /^gen-\d{8}T\d{6}Z-[0-9a-f]{8}$/;
 const HEX_64_RE = /^[0-9a-f]{64}$/;
@@ -279,17 +281,57 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
   const kv = deps.kv ?? env.STATE_KV ?? createMemoryKv();
   const alertSender = deps.alertSender ?? null;
 
+  let subrequestsUsed = 0;
+  let ociApiRequestsUsed = 0;
+  let driveApiRequestsUsed = 0;
+  let oauthRequestsUsed = 0;
+  let driveCreateRequests = 0;
+  let kvReadsUsed = 0;
+  let kvWritesUsed = 0;
+  let ociBytesRead = 0;
+  let driveBytesUploaded = 0;
+  let uploadedObjects = 0;
+  let uploadedMetadataObjects = 0;
+  let skippedObjects = 0;
+  let skippedMetadataObjects = 0;
+  let checkpoint = null;
+
+  const makeResult = (status, extra = {}) => ({
+    status,
+    generationId: extra.generationId ?? checkpoint?.generationId ?? null,
+    errorCode: extra.errorCode ?? null,
+    subrequestsUsed,
+    ociApiRequestsUsed,
+    driveApiRequestsUsed,
+    oauthRequestsUsed,
+    driveCreateRequests,
+    kvReadsUsed,
+    kvWritesUsed,
+    ociBytesRead,
+    driveBytesUploaded,
+    uploadedObjects,
+    uploadedMetadataObjects,
+    skippedObjects,
+    skippedMetadataObjects,
+    replayNoop: uploadedObjects === 0 && uploadedMetadataObjects === 0,
+    pendingGenerationId: extra.pendingGenerationId ?? checkpoint?.pendingGenerationId ?? null,
+  });
+
+  // R1-06: Zero-I/O disabled-by-default guard (before KV, OAuth, OCI, or Drive)
+  if (String(env.WORKER_SYNC_ENABLED ?? 'false').trim().toLowerCase() !== 'true') {
+    return makeResult('BLOCKED', { errorCode: 'WORKER_SYNC_DISABLED' });
+  }
   for (const key of FORBIDDEN_ENV_SECRETS) {
     if (typeof env[key] === 'string' && env[key].trim().length > 0) {
-      return { status: 'BLOCKED', errorCode: 'FORBIDDEN_DECRYPTION_SECRET_IN_WORKER', subrequestsUsed: 0 };
+      return makeResult('BLOCKED', { errorCode: 'FORBIDDEN_DECRYPTION_SECRET_IN_WORKER' });
     }
   }
   if (isTruthyRestoreMode(env.RESTORE_MODE)) {
-    return { status: 'BLOCKED', errorCode: 'RESTORE_MODE_ACTIVE', subrequestsUsed: 0 };
+    return makeResult('BLOCKED', { errorCode: 'RESTORE_MODE_ACTIVE' });
   }
   const rootFolderId = String(env.DRIVE_ROOT_FOLDER_ID || '').trim();
   if (!DRIVE_FOLDER_ID_RE.test(rootFolderId)) {
-    return { status: 'BLOCKED', errorCode: 'INVALID_DRIVE_ROOT_FOLDER_ID', subrequestsUsed: 0 };
+    return makeResult('BLOCKED', { errorCode: 'INVALID_DRIVE_ROOT_FOLDER_ID' });
   }
 
   const allowLoopback = String(env.ALLOW_LOOPBACK_ENDPOINTS || '').toLowerCase() === 'true';
@@ -303,7 +345,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
     : `https://${namespace}.compat.objectstorage.${region}.oraclecloud.com`;
 
   if (!bucket || !ociAccessKeyId || !ociSecretKey || !isAllowedEndpoint(ociBase, allowLoopback)) {
-    return { status: 'BLOCKED', errorCode: 'INVALID_OCI_WORKER_CONFIG', subrequestsUsed: 0 };
+    return makeResult('BLOCKED', { errorCode: 'INVALID_OCI_WORKER_CONFIG' });
   }
 
   const googleTokenEndpoint = String(env.GOOGLE_TOKEN_ENDPOINT || 'https://oauth2.googleapis.com/token').trim();
@@ -314,42 +356,61 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
     !isAllowedEndpoint(driveApiBase, allowLoopback) ||
     !isAllowedEndpoint(driveUploadBase, allowLoopback)
   ) {
-    return { status: 'BLOCKED', errorCode: 'INSECURE_GOOGLE_ENDPOINT', subrequestsUsed: 0 };
+    return makeResult('BLOCKED', { errorCode: 'INSECURE_GOOGLE_ENDPOINT' });
   }
 
   const maxSubrequests = Math.min(HARD_MAX_SUBREQUESTS, Math.max(4, Number(env.MAX_SUBREQUESTS_PER_RUN || DEFAULT_MAX_SUBREQUESTS)));
   const chunkSizeBytes = Math.max(256 * 1024, Number(env.CHUNK_SIZE_BYTES || DEFAULT_CHUNK_SIZE_BYTES));
   const maxRetries = Math.max(0, Math.min(5, Number(env.MAX_RETRIES ?? DEFAULT_MAX_RETRIES)));
+  const idleRecheckIntervalMs = Math.max(0, Number(env.IDLE_RECHECK_INTERVAL_MS ?? DEFAULT_IDLE_RECHECK_INTERVAL_MS));
+  const maxGenerationAttempts = Math.max(1, Number(env.MAX_GENERATION_ATTEMPTS ?? DEFAULT_MAX_GENERATION_ATTEMPTS));
   const requireHmac = String(env.REQUIRE_MANIFEST_HMAC || '').toLowerCase() === 'true';
   const hmacKey = env.REPLICATION_MANIFEST_HMAC_KEY || null;
 
   const LEASE_KEY = 't20:drive-sync:lease';
   const CHECKPOINT_KEY = 't20:drive-sync:checkpoint';
-  const runId = `run-${nowFn()}-${Math.floor(randomFn() * 1e9)}`;
 
+  // Read checkpoint first so idle ticks do zero outbound requests & zero KV writes!
+  kvReadsUsed += 1;
+  const rawCp = await kv.get(CHECKPOINT_KEY);
+  checkpoint = rawCp ? JSON.parse(rawCp) : null;
+  if (
+    checkpoint?.status === 'COMPLETE' &&
+    !checkpoint.pendingGenerationId &&
+    typeof checkpoint.lastOciCheckAtMs === 'number' &&
+    idleRecheckIntervalMs > 0 &&
+    (nowFn() - checkpoint.lastOciCheckAtMs) < idleRecheckIntervalMs
+  ) {
+    return makeResult('NOOP_IDLE', { generationId: checkpoint.generationId });
+  }
+
+  const runId = `run-${nowFn()}-${Math.floor(randomFn() * 1e9)}`;
+  kvReadsUsed += 1;
   const existingLeaseRaw = await kv.get(LEASE_KEY);
   if (existingLeaseRaw) {
     try {
       const lease = JSON.parse(existingLeaseRaw);
       if (lease?.expiresAtMs > nowFn()) {
-        return { status: 'BLOCKED', errorCode: 'SYNC_LEASE_ACTIVE', subrequestsUsed: 0 };
+        return makeResult('BLOCKED', { errorCode: 'SYNC_LEASE_ACTIVE' });
       }
     } catch {
       // ignore corrupt expired lease
     }
   }
+  kvWritesUsed += 1;
   await kv.put(LEASE_KEY, JSON.stringify({ runId, expiresAtMs: nowFn() + DEFAULT_LEASE_TTL_MS }));
 
-  let subrequestsUsed = 0;
-  let ociApiRequestsUsed = 0;
-  let ociBytesRead = 0;
-  let driveBytesUploaded = 0;
-  let uploadedObjects = 0;
-  let skippedObjects = 0;
-  let checkpoint = null;
+  let checkpointWritten = false;
+  const saveCheckpointOnce = async (cp) => {
+    if (checkpointWritten) return;
+    checkpointWritten = true;
+    kvWritesUsed += 1;
+    await kv.put(CHECKPOINT_KEY, JSON.stringify(cp));
+  };
+
   const hasBudget = (needed = 1) => (subrequestsUsed + needed) <= maxSubrequests;
 
-  async function countedFetch(url, init, { isOci = false } = {}) {
+  async function countedFetch(url, init, { kind = 'other' } = {}) {
     let lastErr = null;
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       if (attempt > 0) {
@@ -357,7 +418,9 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       }
       if (!hasBudget(1)) throw Object.assign(new Error('SUBREQUEST_BUDGET_REACHED'), { code: 'SUBREQUEST_BUDGET_REACHED' });
       subrequestsUsed += 1;
-      if (isOci) ociApiRequestsUsed += 1;
+      if (kind === 'oci') ociApiRequestsUsed += 1;
+      else if (kind === 'drive') driveApiRequestsUsed += 1;
+      else if (kind === 'oauth') oauthRequestsUsed += 1;
       let res;
       try {
         res = await fetchImpl(url, init);
@@ -388,7 +451,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       headers: extraHeaders,
       amzDate: new Date(nowFn()),
     });
-    return countedFetch(signed.url, { method: signed.method, headers: signed.headers }, { isOci: true });
+    return countedFetch(signed.url, { method: signed.method, headers: signed.headers }, { kind: 'oci' });
   }
 
   async function emitSanitizedAlert(code, errorCode = null, generationId = null) {
@@ -415,38 +478,8 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
   }
 
   try {
-    const rawCp = await kv.get(CHECKPOINT_KEY);
-    checkpoint = rawCp ? JSON.parse(rawCp) : null;
-
-    const tokenRes = await countedFetch(googleTokenEndpoint, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        client_id: String(env.GOOGLE_CLIENT_ID || ''),
-        client_secret: String(env.GOOGLE_CLIENT_SECRET || ''),
-        refresh_token: String(env.GOOGLE_REFRESH_TOKEN || ''),
-        grant_type: 'refresh_token',
-      }).toString(),
-    });
-    if (tokenRes.status === 401 || tokenRes.status === 400) {
-      const bodyText = await tokenRes.text().catch(() => '');
-      if (tokenRes.status === 401 || bodyText.includes('invalid_grant')) {
-        await emitSanitizedAlert('DRIVE_AUTH_REVOKED', 'AUTH_REVOKED', checkpoint?.generationId ?? null);
-        return { status: 'AUTH_REVOKED', errorCode: 'AUTH_REVOKED', generationId: checkpoint?.generationId ?? null, subrequestsUsed, ociApiRequestsUsed, ociBytesRead, driveBytesUploaded };
-      }
-      return { status: 'FAILED', errorCode: 'DRIVE_TOKEN_REFRESH_FAILED', subrequestsUsed, ociApiRequestsUsed, ociBytesRead, driveBytesUploaded };
-    }
-    if (!tokenRes.ok) {
-      return { status: 'FAILED', errorCode: `DRIVE_TOKEN_HTTP_${tokenRes.status}`, subrequestsUsed, ociApiRequestsUsed, ociBytesRead, driveBytesUploaded };
-    }
-    const tokenJson = await tokenRes.json();
-    const accessToken = tokenJson.access_token;
-    if (!accessToken) {
-      return { status: 'AUTH_REVOKED', errorCode: 'DRIVE_ACCESS_TOKEN_MISSING', subrequestsUsed, ociApiRequestsUsed, ociBytesRead, driveBytesUploaded };
-    }
-
-    let generationId = checkpoint?.status === 'IN_PROGRESS' ? checkpoint.generationId : null;
-    if (!generationId) {
+    // 1. Discover latest completed generation on OCI when not actively mid-transfer
+    const listCompletedOciGenerations = async () => {
       const completedIds = [];
       let continuationToken = null;
       do {
@@ -466,12 +499,75 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
         }
         continuationToken = page.isTruncated ? page.nextContinuationToken : null;
       } while (continuationToken);
-      if (completedIds.length === 0) {
-        return { status: 'BLOCKED', errorCode: 'NO_COMPLETED_GENERATION', subrequestsUsed, ociApiRequestsUsed, ociBytesRead, driveBytesUploaded };
-      }
       completedIds.sort();
-      generationId = completedIds[completedIds.length - 1];
-      checkpoint = { status: 'IN_PROGRESS', generationId, completedKeys: [], activeUpload: null, metadataUploaded: false };
+      return completedIds;
+    };
+
+    const tokenRes = await countedFetch(googleTokenEndpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: String(env.GOOGLE_CLIENT_ID || ''),
+        client_secret: String(env.GOOGLE_CLIENT_SECRET || ''),
+        refresh_token: String(env.GOOGLE_REFRESH_TOKEN || ''),
+        grant_type: 'refresh_token',
+      }).toString(),
+    }, { kind: 'oauth' });
+    if (tokenRes.status === 401 || tokenRes.status === 400) {
+      const bodyText = await tokenRes.text().catch(() => '');
+      if (tokenRes.status === 401 || bodyText.includes('invalid_grant')) {
+        await emitSanitizedAlert('DRIVE_AUTH_REVOKED', 'AUTH_REVOKED', checkpoint?.generationId ?? null);
+        return makeResult('AUTH_REVOKED', { errorCode: 'AUTH_REVOKED' });
+      }
+      return makeResult('FAILED', { errorCode: 'DRIVE_TOKEN_REFRESH_FAILED' });
+    }
+    if (!tokenRes.ok) return makeResult('FAILED', { errorCode: `DRIVE_TOKEN_HTTP_${tokenRes.status}` });
+    const tokenJson = await tokenRes.json();
+    const accessToken = tokenJson.access_token;
+    if (!accessToken) return makeResult('AUTH_REVOKED', { errorCode: 'DRIVE_ACCESS_TOKEN_MISSING' });
+
+    let generationId = checkpoint?.status === 'IN_PROGRESS' ? checkpoint.generationId : null;
+    let pendingGenerationId = checkpoint?.pendingGenerationId ?? null;
+    let generationAttempts = checkpoint?.status === 'IN_PROGRESS' ? Number(checkpoint.generationAttempts ?? 0) + 1 : 1;
+
+    if (!generationId) {
+      const completedIds = await listCompletedOciGenerations();
+      if (completedIds.length === 0) {
+        return makeResult('BLOCKED', { errorCode: 'NO_COMPLETED_GENERATION' });
+      }
+      const latestId = completedIds[completedIds.length - 1];
+      if (pendingGenerationId && completedIds.includes(pendingGenerationId) && pendingGenerationId > (checkpoint?.generationId ?? '')) {
+        generationId = latestId;
+        pendingGenerationId = null;
+      } else {
+        generationId = latestId;
+      }
+      checkpoint = {
+        status: 'IN_PROGRESS',
+        generationId,
+        pendingGenerationId: null,
+        generationAttempts: 1,
+        completedKeys: [],
+        activeUpload: null,
+        metadataUploaded: false,
+        lastOciCheckAtMs: nowFn(),
+      };
+    } else {
+      if (generationAttempts > maxGenerationAttempts) {
+        await emitSanitizedAlert('REPLICA_DELIVERY_FAILED', 'GENERATION_ATTEMPTS_EXCEEDED', generationId);
+        return makeResult('FAILED', { errorCode: 'GENERATION_ATTEMPTS_EXCEEDED', generationId });
+      }
+      checkpoint.generationAttempts = generationAttempts;
+      // Periodically notice newer generation while keeping focus on finishing current one first
+      if (hasBudget(6) && (nowFn() - Number(checkpoint.lastOciCheckAtMs ?? 0)) >= idleRecheckIntervalMs) {
+        const completedIds = await listCompletedOciGenerations();
+        checkpoint.lastOciCheckAtMs = nowFn();
+        const latest = completedIds[completedIds.length - 1] ?? null;
+        if (latest && latest > generationId) {
+          pendingGenerationId = latest;
+          checkpoint.pendingGenerationId = latest;
+        }
+      }
     }
 
     const completeRes = await ociRequest('GET', `generations/${generationId}/COMPLETE.json`);
@@ -490,16 +586,38 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
 
     const doneSet = new Set(checkpoint.completedKeys ?? []);
 
-    async function findExistingDriveObject(repoPath, sha256) {
-      const q = `'${escapeDriveQueryValue(rootFolderId)}' in parents and trashed = false and appProperties has { key='diwanRepoPath' and value='${escapeDriveQueryValue(repoPath)}' } and appProperties has { key='diwanSha256' and value='${escapeDriveQueryValue(sha256)}' }`;
-      const res = await countedFetch(`${driveApiBase}/files?q=${encodeURIComponent(q)}&fields=files(id,name,size,sha256Checksum,parents,appProperties)`, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      if (res.status === 401) throw Object.assign(new Error('AUTH_REVOKED'), { code: 'AUTH_REVOKED' });
-      if (!res.ok) return null;
-      const data = await res.json();
-      return (data.files ?? [])[0] ?? null;
+    // R1-05: Query ALL non-trashed Drive objects matching diwanRepoPath inside rootFolderId (paginated)
+    async function findAllDriveObjectsByRepoPath(repoPath) {
+      const q = `'${escapeDriveQueryValue(rootFolderId)}' in parents and trashed = false and appProperties has { key='diwanRepoPath' and value='${escapeDriveQueryValue(repoPath)}' }`;
+      const all = [];
+      let pageToken = null;
+      do {
+        const url = `${driveApiBase}/files?q=${encodeURIComponent(q)}&fields=nextPageToken,files(id,name,size,sha256Checksum,parents,appProperties)${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+        const res = await countedFetch(url, { method: 'GET', headers: { Authorization: `Bearer ${accessToken}` } }, { kind: 'drive' });
+        if (!res.ok) {
+          checkDriveError(res, await res.text().catch(() => ''));
+          throw Object.assign(new Error('DRIVE_LIST_FAILED'), { code: `DRIVE_LIST_HTTP_${res.status}` });
+        }
+        const data = await res.json();
+        for (const f of data.files ?? []) all.push(f);
+        pageToken = data.nextPageToken || null;
+      } while (pageToken);
+      return all;
+    }
+
+    function validateExistingDriveMatches(matches, { sizeBytes, sha256, isMetadata = false }) {
+      if (matches.length === 0) return null;
+      const conflictCode = isMetadata ? 'DRIVE_METADATA_CONFLICT' : 'DRIVE_IMMUTABLE_CONFLICT';
+      for (const f of matches) {
+        const sizeOk = Number(f.size) === sizeBytes;
+        const propSha = f.appProperties?.diwanSha256 ? String(f.appProperties.diwanSha256).toLowerCase() : null;
+        const propOk = !propSha || propSha === sha256;
+        const checksumOk = !f.sha256Checksum || String(f.sha256Checksum).toLowerCase() === sha256;
+        if (!sizeOk || !propOk || !checksumOk) {
+          throw Object.assign(new Error(conflictCode), { code: conflictCode });
+        }
+      }
+      return matches[0];
     }
 
     async function deleteBadUploadById(fileId) {
@@ -507,20 +625,32 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       await countedFetch(`${driveApiBase}/files/${encodeURIComponent(fileId)}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${accessToken}` },
-      }).catch(() => {});
+      }, { kind: 'drive' }).catch(() => {});
     }
 
-    async function uploadSingleFile(name, contentBytes, contentType, appProps) {
+    async function ensureMetadataFileIdempotent({ repoPath, name, contentBytes }) {
+      const sha256 = await sha256BytesHex(contentBytes);
+      const matches = await findAllDriveObjectsByRepoPath(repoPath);
+      const existing = validateExistingDriveMatches(matches, { sizeBytes: contentBytes.length, sha256, isMetadata: true });
+      if (existing) {
+        skippedMetadataObjects += 1;
+        return existing;
+      }
+      driveCreateRequests += 1;
       const initRes = await countedFetch(`${driveUploadBase}/files?uploadType=resumable&fields=id,name,size,sha256Checksum,md5Checksum,parents,appProperties`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${accessToken}`,
           'content-type': 'application/json; charset=UTF-8',
-          'X-Upload-Content-Type': contentType,
+          'X-Upload-Content-Type': 'application/json',
           'X-Upload-Content-Length': String(contentBytes.length),
         },
-        body: JSON.stringify({ name, parents: [rootFolderId], appProperties: appProps }),
-      });
+        body: JSON.stringify({
+          name,
+          parents: [rootFolderId],
+          appProperties: { diwanRepoPath: repoPath, diwanSha256: sha256, diwanGenerationId: generationId },
+        }),
+      }, { kind: 'drive' });
       if (!initRes.ok) {
         checkDriveError(initRes, await initRes.text().catch(() => ''));
         throw Object.assign(new Error('DRIVE_INIT_FAILED'), { code: `DRIVE_INIT_HTTP_${initRes.status}` });
@@ -529,15 +659,23 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       if (!sessionUrl) throw Object.assign(new Error('DRIVE_MISSING_SESSION'), { code: 'DRIVE_MISSING_SESSION' });
       const putRes = await countedFetch(sessionUrl, {
         method: 'PUT',
-        headers: { 'content-type': contentType, 'Content-Range': `bytes 0-${contentBytes.length - 1}/${contentBytes.length}` },
+        headers: { 'content-type': 'application/json', 'Content-Range': `bytes 0-${contentBytes.length - 1}/${contentBytes.length}` },
         body: contentBytes,
-      });
+      }, { kind: 'drive' });
       if (!putRes.ok) {
         checkDriveError(putRes, await putRes.text().catch(() => ''));
         throw Object.assign(new Error('DRIVE_PUT_FAILED'), { code: `DRIVE_PUT_HTTP_${putRes.status}` });
       }
       driveBytesUploaded += contentBytes.length;
-      return putRes.json();
+      const created = await putRes.json();
+      const sizeOk = Number(created.size) === contentBytes.length;
+      const shaOk = !created.sha256Checksum || String(created.sha256Checksum).toLowerCase() === sha256;
+      if (!sizeOk || !shaOk) {
+        await deleteBadUploadById(created.id);
+        throw Object.assign(new Error('DRIVE_CHECKSUM_MISMATCH'), { code: 'DRIVE_CHECKSUM_MISMATCH' });
+      }
+      uploadedMetadataObjects += 1;
+      return created;
     }
 
     for (const obj of manifest.objects) {
@@ -545,17 +683,19 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       if (doneSet.has(repoPath)) { skippedObjects += 1; continue; }
       if (!hasBudget(3)) {
         checkpoint.completedKeys = Array.from(doneSet);
-        await kv.put(CHECKPOINT_KEY, JSON.stringify(checkpoint));
-        return { status: 'IN_PROGRESS', generationId, subrequestsUsed, ociApiRequestsUsed, ociBytesRead, driveBytesUploaded, uploadedObjects, skippedObjects };
+        await saveCheckpointOnce(checkpoint);
+        return makeResult('IN_PROGRESS', { generationId, pendingGenerationId });
       }
 
       if (!(checkpoint.activeUpload && checkpoint.activeUpload.repoPath === repoPath)) {
-        const existing = await findExistingDriveObject(repoPath, obj.sha256);
-        if (existing && Number(existing.size) === obj.sizeBytes && (!existing.sha256Checksum || existing.sha256Checksum.toLowerCase() === obj.sha256)) {
+        const matches = await findAllDriveObjectsByRepoPath(repoPath);
+        const existing = validateExistingDriveMatches(matches, { sizeBytes: obj.sizeBytes, sha256: obj.sha256, isMetadata: false });
+        if (existing) {
           doneSet.add(repoPath);
           skippedObjects += 1;
           continue;
         }
+        driveCreateRequests += 1;
         const initRes = await countedFetch(`${driveUploadBase}/files?uploadType=resumable&fields=id,name,size,sha256Checksum,md5Checksum,parents,appProperties`, {
           method: 'POST',
           headers: {
@@ -569,7 +709,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
             parents: [rootFolderId],
             appProperties: { diwanRepoPath: repoPath, diwanSha256: obj.sha256, diwanGenerationId: generationId },
           }),
-        });
+        }, { kind: 'drive' });
         if (!initRes.ok) {
           checkDriveError(initRes, await initRes.text().catch(() => ''));
           throw Object.assign(new Error('DRIVE_INIT_FAILED'), { code: `DRIVE_INIT_HTTP_${initRes.status}` });
@@ -582,8 +722,8 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       while (checkpoint.activeUpload && checkpoint.activeUpload.repoPath === repoPath) {
         if (!hasBudget(2)) {
           checkpoint.completedKeys = Array.from(doneSet);
-          await kv.put(CHECKPOINT_KEY, JSON.stringify(checkpoint));
-          return { status: 'IN_PROGRESS', generationId, subrequestsUsed, ociApiRequestsUsed, ociBytesRead, driveBytesUploaded, uploadedObjects, skippedObjects };
+          await saveCheckpointOnce(checkpoint);
+          return makeResult('IN_PROGRESS', { generationId, pendingGenerationId });
         }
         const offset = checkpoint.activeUpload.offset;
         const end = Math.min(obj.sizeBytes - 1, offset + chunkSizeBytes - 1);
@@ -596,12 +736,12 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
           method: 'PUT',
           headers: { 'content-type': 'application/octet-stream', 'Content-Range': `bytes ${offset}-${offset + chunkBytes.length - 1}/${obj.sizeBytes}` },
           body: chunkBytes,
-        });
+        }, { kind: 'drive' });
         if (putRes.status === 404 || putRes.status === 410) {
           checkpoint.activeUpload = null;
           checkpoint.completedKeys = Array.from(doneSet);
-          await kv.put(CHECKPOINT_KEY, JSON.stringify(checkpoint));
-          return { status: 'IN_PROGRESS', generationId, errorCode: 'DRIVE_SESSION_EXPIRED_RESET', subrequestsUsed, ociApiRequestsUsed, ociBytesRead, driveBytesUploaded, uploadedObjects, skippedObjects };
+          await saveCheckpointOnce(checkpoint);
+          return makeResult('IN_PROGRESS', { generationId, pendingGenerationId, errorCode: 'DRIVE_SESSION_EXPIRED_RESET' });
         }
         if (putRes.status === 308) {
           driveBytesUploaded += chunkBytes.length;
@@ -616,7 +756,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
         driveBytesUploaded += chunkBytes.length;
         const created = await putRes.json();
         const sizeOk = Number(created.size) === obj.sizeBytes;
-        const shaOk = !created.sha256Checksum || created.sha256Checksum.toLowerCase() === obj.sha256;
+        const shaOk = !created.sha256Checksum || String(created.sha256Checksum).toLowerCase() === obj.sha256;
         if (!sizeOk || !shaOk) {
           await deleteBadUploadById(created.id);
           checkpoint.activeUpload = null;
@@ -628,50 +768,51 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       }
     }
 
-    if (!hasBudget(4)) {
+    if (!hasBudget(6)) {
       checkpoint.completedKeys = Array.from(doneSet);
-      await kv.put(CHECKPOINT_KEY, JSON.stringify(checkpoint));
-      return { status: 'IN_PROGRESS', generationId, subrequestsUsed, ociApiRequestsUsed, ociBytesRead, driveBytesUploaded, uploadedObjects, skippedObjects };
+      await saveCheckpointOnce(checkpoint);
+      return makeResult('IN_PROGRESS', { generationId, pendingGenerationId });
     }
 
-    const manifestBytes = encoder.encode(manifestText);
-    await uploadSingleFile(`generations__${generationId}__manifest.json`, manifestBytes, 'application/json', {
-      diwanRepoPath: `generations/${generationId}/manifest.json`,
-      diwanSha256: await sha256BytesHex(manifestBytes),
-      diwanGenerationId: generationId,
+    await ensureMetadataFileIdempotent({
+      repoPath: `generations/${generationId}/manifest.json`,
+      name: `generations__${generationId}__manifest.json`,
+      contentBytes: encoder.encode(manifestText),
     });
-    const completeBytes = encoder.encode(completeText);
-    await uploadSingleFile(`generations__${generationId}__COMPLETE.json`, completeBytes, 'application/json', {
-      diwanRepoPath: `generations/${generationId}/COMPLETE.json`,
-      diwanSha256: await sha256BytesHex(completeBytes),
-      diwanGenerationId: generationId,
+    await ensureMetadataFileIdempotent({
+      repoPath: `generations/${generationId}/COMPLETE.json`,
+      name: `generations__${generationId}__COMPLETE.json`,
+      contentBytes: encoder.encode(completeText),
     });
 
-    await kv.put(CHECKPOINT_KEY, JSON.stringify({
+    await saveCheckpointOnce({
       status: 'COMPLETE',
       generationId,
+      pendingGenerationId: pendingGenerationId && pendingGenerationId > generationId ? pendingGenerationId : null,
+      generationAttempts: 0,
       completedAtUtc: new Date(nowFn()).toISOString(),
+      lastOciCheckAtMs: pendingGenerationId && pendingGenerationId > generationId ? 0 : nowFn(),
       completedKeys: Array.from(doneSet),
       activeUpload: null,
       metadataUploaded: true,
-    }));
+    });
 
-    return { status: 'COMPLETE', generationId, subrequestsUsed, ociApiRequestsUsed, ociBytesRead, driveBytesUploaded, uploadedObjects, skippedObjects, errorCode: null };
+    return makeResult('COMPLETE', { generationId, pendingGenerationId });
   } catch (err) {
     const code = err?.code || 'WORKER_SYNC_FAILED';
-    if (checkpoint) await kv.put(CHECKPOINT_KEY, JSON.stringify(checkpoint)).catch(() => {});
+    if (checkpoint) await saveCheckpointOnce(checkpoint).catch(() => {});
     if (code === 'SUBREQUEST_BUDGET_REACHED') {
-      return { status: 'IN_PROGRESS', generationId: checkpoint?.generationId ?? null, subrequestsUsed, ociApiRequestsUsed, ociBytesRead, driveBytesUploaded, uploadedObjects, skippedObjects };
+      return makeResult('IN_PROGRESS', { generationId: checkpoint?.generationId ?? null });
     }
     if (code === 'QUOTA_EXCEEDED') {
       await emitSanitizedAlert('CAPACITY_CEILING_EXCEEDED', 'QUOTA_EXCEEDED', checkpoint?.generationId ?? null);
-      return { status: 'QUOTA_EXCEEDED', errorCode: 'QUOTA_EXCEEDED', generationId: checkpoint?.generationId ?? null, subrequestsUsed, ociApiRequestsUsed, ociBytesRead, driveBytesUploaded };
+      return makeResult('QUOTA_EXCEEDED', { errorCode: 'QUOTA_EXCEEDED' });
     }
     if (code === 'AUTH_REVOKED') {
       await emitSanitizedAlert('DRIVE_AUTH_REVOKED', 'AUTH_REVOKED', checkpoint?.generationId ?? null);
-      return { status: 'AUTH_REVOKED', errorCode: 'AUTH_REVOKED', generationId: checkpoint?.generationId ?? null, subrequestsUsed, ociApiRequestsUsed, ociBytesRead, driveBytesUploaded };
+      return makeResult('AUTH_REVOKED', { errorCode: 'AUTH_REVOKED' });
     }
-    return { status: 'FAILED', errorCode: code, generationId: checkpoint?.generationId ?? null, subrequestsUsed, ociApiRequestsUsed, ociBytesRead, driveBytesUploaded };
+    return makeResult('FAILED', { errorCode: code });
   } finally {
     await kv.delete(LEASE_KEY).catch(() => {});
   }
