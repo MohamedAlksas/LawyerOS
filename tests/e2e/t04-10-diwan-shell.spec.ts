@@ -14,6 +14,7 @@ import {
 import { cleanupTrackedFixtures, createValidatedTestPool, deleteAuditEventsForTest } from '../helpers/test-db';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
+import { formatIsoToArabicDmy } from '@/lib/arabic-date-input';
 
 /**
  * T04-10 — Diwan shell, tokens, responsive breakpoints, keyboard & role boundaries.
@@ -1039,7 +1040,8 @@ test('V04a-1: Preserves unsaved deadline work across cross-route and same-route 
     await expect(page.getByTestId('deadline-title-input')).toHaveValue(draftTitle);
     await expect(page.getByTestId('deadline-matter-select')).toHaveValue(matter.id);
     await expect(page.getByTestId('deadline-proceeding-select')).toHaveValue(proc.id);
-    await expect(page.getByTestId('deadline-date-input')).toHaveValue(draftDate);
+    await expect(page.getByTestId('deadline-date-input')).toHaveValue(formatIsoToArabicDmy(draftDate));
+    await expect(page.getByTestId('deadline-date-input')).toHaveAttribute('data-iso-value', draftDate);
     await expect(page.getByTestId('deadline-time-input')).toHaveValue(draftTime);
     await expect(page.getByTestId('deadline-source-input')).toHaveValue(draftSource);
     await expect(page.getByTestId('deadline-basis-input')).toHaveValue(draftBasis);
@@ -1752,7 +1754,8 @@ test('V04a-1: Two-window concurrency, conflict recovery, Forward, mid-edit Save/
       // Explicit recovery: Load latest -> preserved note stays -> Copy local notes -> Save Draft
       await pageA.getByTestId('deadline-conflict-load-latest-button').click();
       await expect(pageA.getByTestId('deadline-title-input')).toHaveValue(titleTodayB);
-      await expect(pageA.getByTestId('deadline-date-input')).toHaveValue(dateTodayB);
+      await expect(pageA.getByTestId('deadline-date-input')).toHaveValue(formatIsoToArabicDmy(dateTodayB));
+      await expect(pageA.getByTestId('deadline-date-input')).toHaveAttribute('data-iso-value', dateTodayB);
       const reference = pageA.getByTestId('deadline-preserved-local-draft');
       await expect(reference).toContainText(noteTodayA);
       await expect(reference).toContainText(sourceA);
