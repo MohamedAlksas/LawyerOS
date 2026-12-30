@@ -1258,6 +1258,15 @@ export async function runT20ReplicationDrill(opts = {}) {
       statuses: [ov1.status, ov2.status],
     };
     const drv3 = await runDriveWorkerUntilDone(workerEnv, coordinator, 30, nowClockFn);
+    const drv3SkippedTotal = (ov1.skippedObjects ?? 0) + (ov2.skippedObjects ?? 0) + drv3.skippedObjects;
+    const drv3BytesTotal = (ov1.driveBytesUploaded ?? 0) + (ov2.driveBytesUploaded ?? 0) + drv3.driveBytesUploaded;
+    const drv3MaxSubrequests = Math.max(
+      drv1.maxSubrequestsPerTick,
+      drv2.maxSubrequestsPerTick,
+      ov1.subrequestsUsed ?? 0,
+      ov2.subrequestsUsed ?? 0,
+      drv3.maxSubrequestsPerTick
+    );
 
     // R1-05 proof: idempotent replay of Gen 3 with fresh coordinator -> +0 files, 0 creates, 0 bytes
     const filesBeforeReplay = drive.files.size;
@@ -1500,8 +1509,8 @@ export async function runT20ReplicationDrill(opts = {}) {
       rtoTargetMet: rtoSeconds <= 14400,
       generations: {
         gen1: { id: g1.pub.generationId, lanBytes: lan1.downloadedBytes, ociUploadBytes: oci1.uploadBytes, ociApiRequests: oci1.apiRequestsUsed, driveTicks: drv1.ticks, driveBytes: drv1.driveBytesUploaded, homeRelayWritesDuringWorker: homeRelayWritesDuringWorker1 },
-        gen2: { id: g2.pub.generationId, lanSkipped: lan2.skippedVerifiedObjects, ociSkippedImmutable: oci2.skippedImmutableObjects, ociUploadBytes: oci2.uploadBytes, ociApiRequests: oci2.apiRequestsUsed, driveSkipped: drv2.skippedObjects, driveTicks: drv2.ticks, driveBytes: drv2.driveBytesUploaded },
-        gen3: { id: g3.pub.generationId, lanBytes: lan3.downloadedBytes, ociSkippedImmutable: oci3.skippedImmutableObjects, ociUploadBytes: oci3.uploadBytes, ociApiRequests: oci3.apiRequestsUsed, driveSkipped: drv3.skippedObjects, driveTicks: drv3.ticks, driveBytes: drv3.driveBytesUploaded, maxSubrequestsPerTick: Math.max(drv1.maxSubrequestsPerTick, drv2.maxSubrequestsPerTick, drv3.maxSubrequestsPerTick) },
+        gen2: { id: g2.pub.generationId, lanSkipped: lan2.skippedVerifiedObjects, ociHeadVerified: oci2.headVerifiedObjects, ociSkippedImmutable: oci2.skippedImmutableObjects, ociUploadBytes: oci2.uploadBytes, ociApiRequests: oci2.apiRequestsUsed, driveSkipped: drv2.skippedObjects, driveTicks: drv2.ticks, driveBytes: drv2.driveBytesUploaded },
+        gen3: { id: g3.pub.generationId, lanBytes: lan3.downloadedBytes, ociSkippedImmutable: oci3.skippedImmutableObjects, ociUploadBytes: oci3.uploadBytes, ociApiRequests: oci3.apiRequestsUsed, driveSkipped: drv3SkippedTotal, driveTicks: drv3.ticks + 1, driveBytes: drv3BytesTotal, maxSubrequestsPerTick: drv3MaxSubrequests },
       },
       faults: {
         competingLeaseBlocked,

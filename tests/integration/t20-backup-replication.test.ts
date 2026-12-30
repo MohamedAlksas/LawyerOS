@@ -33,6 +33,7 @@ interface T20DrillReport {
     gen2: {
       id: string;
       lanSkipped: number;
+      ociHeadVerified: number;
       ociSkippedImmutable: number;
       ociUploadBytes: number;
       ociApiRequests: number;
@@ -125,9 +126,10 @@ describe('T20 encrypted backup replication integration drill (real PostgreSQL + 
       expect(report.generations.gen1.homeRelayWritesDuringWorker).toBe(0);
       expect(report.generations.gen3.maxSubrequestsPerTick).toBeLessThanOrEqual(48);
 
-      // Gen 2 identical repeat skips immutable objects on LAN, OCI, and Drive
+      // Gen 2 identical repeat skips immutable objects on LAN & Drive, and HEAD-verifies Gen 1's PUT-only receipts on OCI (R2-E) without re-uploading them
       expect(report.generations.gen2.lanSkipped).toBeGreaterThan(0);
-      expect(report.generations.gen2.ociSkippedImmutable).toBeGreaterThan(0);
+      expect(report.generations.gen2.ociHeadVerified).toBeGreaterThan(0);
+      expect(report.generations.gen2.ociSkippedImmutable).toBe(0);
       expect(report.generations.gen2.driveSkipped).toBeGreaterThan(0);
 
       // Gen 3 incremental delta skips prior immutable packs on OCI & Drive
