@@ -5,11 +5,13 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  buildGenerationManifest as buildGenerationManifestRaw,
   createEmptyStatusLedger,
   createOpaqueGenerationId,
   redactReplicationSecrets,
   sha256Buffer,
   updateTargetStatus,
+  validateGenerationManifest as validateGenerationManifestRaw,
   validateResticRepoRelPath,
   verifyCompletionMarker,
 } from '../../ops/scripts/backup-replication/common.mjs';
@@ -60,6 +62,8 @@ import workerDefault, {
 } from '../../ops/cloudflare/oci-to-drive-worker/src/index.mjs';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+const buildGenerationManifest = buildGenerationManifestRaw as any;
+const validateGenerationManifest = validateGenerationManifestRaw as any;
 const evaluateCloudBudgetGuard = evaluateCloudBudgetGuardRaw as any;
 const buildOciS3Endpoint = buildOciS3EndpointRaw as any;
 const validateOciIdentityRole = validateOciIdentityRoleRaw as any;
@@ -1033,6 +1037,32 @@ describe('T20 Google OAuth bootstrap, Africa/Cairo scheduler, Telegram alerts, a
     const fall2 = getCairoScheduleSlot('2026-10-29T21:15:00.000Z', 'local_6h');
     expect(fall1.slotId).toBe(fall2.slotId);
     expect(evaluateScheduleDue({ utcNow: '2026-10-29T21:15:00.000Z', completedSlotIds: [fall1.slotId] }).due).toBe(false);
+
+    // Cross-module compatibility: every schedule kind's slotId must be accepted by buildGenerationManifest & validateGenerationManifest
+    for (const kind of ['local_6h', 'windows_lan_6h', 'oci_daily', 'drive_worker_daily'] as const) {
+      const slot = getCairoScheduleSlot('2026-11-01T01:00:00.000Z', kind);
+      const manifest = buildGenerationManifest({
+        generationId: 'gen-20261101T010000Z-abcdef01',
+        backupSetId: 'drill:local:t20',
+        backupHostId: 'host-slot-check',
+        sourceBackupId: 'bkp-slot-01',
+        resticSnapshotId: '12345678',
+        snapshotConsistentAt: '2026-11-01T01:00:00.000Z',
+        createdAtUtc: '2026-11-01T01:01:00.000Z',
+        cairoScheduleSlot: slot.slotId,
+        appReleaseVersion: 'v0.1.0-test',
+        gitRevision: '1234567890abcdef1234567890abcdef12345678',
+        objects: [{
+          path: 'config',
+          category: 'config',
+          immutable: true,
+          sizeBytes: 155,
+          sha256: sha256Buffer(Buffer.alloc(155, 0x11)),
+        }],
+      });
+      const validated = validateGenerationManifest(manifest);
+      expect(validated.cairoScheduleSlot).toBe(slot.slotId);
+    }
 
     const ledger = createEmptyStatusLedger({ now: '2026-11-01T00:00:00.000Z' });
     const failing = updateTargetStatus(ledger, 'oci_object_storage', {

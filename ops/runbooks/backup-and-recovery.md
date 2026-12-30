@@ -274,7 +274,7 @@ Status: Pilot architecture approved by owner on `2026-12-30` ([ADR 0007](../../d
 
 | Tier | Role | Schedule (Default) | Quota / Constraint |
 |---|---|---|---|
-| 1. Home Linux server | Primary application, PostgreSQL, private files, local encrypted `restic` repo, generation publisher (`ops/scripts/backup-replication/generation-publisher.mjs`) | Daily local backup | Local disk + 30% headroom |
+| 1. Home Linux server | Primary application, PostgreSQL, private files, local encrypted `restic` repo, generation publisher (`ops/scripts/backup-replication/generation-publisher.mjs`) | Every 6 hours local backup (00:00, 06:00, 12:00, 18:00 Africa/Cairo) | Local disk + 30% headroom |
 | 2. Father's Windows PC | Encrypted LAN replica pulled over restricted **read-only SFTP** (no deletion propagation, zero decryption keys) | Every 6 hours (**disabled by default**) | Local drive; pull-only |
 | 3. OCI Object Storage Always Free (`me-jeddah-1`, Saudi Arabia West Jeddah) | Private Standard bucket, S3-compatible API, append-only encrypted `restic` generations (**NO PAYG upgrade, NO compute VM required**) | Daily offsite (**disabled by default**) | **20 GB** combined storage (80% guard: `16 GB`), **50,000** API req/mo (80% guard: `40,000`), **10 TB/mo** egress (80% guard: `8 TB`) |
 | 4. Cloudflare Workers Free | Scheduled Cron Trigger cloud-side copier from OCI Object Storage → private Google Drive (no home relay, no n8n relay) | Daily (**disabled by default**) | `100k` req/day, `10 ms` CPU/invocation, `128 MB` RAM, `50` subrequests/invocation, `5` cron triggers/account, `1,000` KV writes/day |
@@ -304,8 +304,8 @@ This pilot deliberately omits a rotating **disconnected USB drive**.
 
 ### 10.4 OCI Retention Rules (Unlocked Evaluation vs. Irreversible Lock Warning)
 
-- During pilot evaluation, test **unlocked, time-bound OCI Retention Rules** only (e.g., matching retention window review without prematurely locking synthetic test objects).
-- **WARNING — irreversible lock:** Locking an OCI Retention Rule (for example, a 14-day locked rule or longer) is **irreversible** once locked: locked objects cannot be deleted or overwritten by any user (including tenancy administrators) until the retention window expires, and locked rules cannot be shortened or unlocked. Never lock a retention rule during synthetic testing or without explicit owner approval after verifying quota impact against the **20 GB** Always Free combined storage limit.
+- OCI Object Storage Retention Rules are **bucket-level only** (no prefix-scoped rules are supported). During pilot evaluation, test **unlocked, time-bound OCI Retention Rules** only (matching retention window review without prematurely locking synthetic test objects).
+- **WARNING — 14-day mandatory lock delay & irreversible lock:** OCI Retention Rules require a **14-day mandatory lock delay** before a locked rule becomes permanent and **irreversible**. Once permanently locked, objects cannot be deleted or overwritten by any user (including tenancy administrators) until the retention window expires, and locked rules cannot be shortened or unlocked. Never lock a retention rule during synthetic testing or without explicit owner approval after verifying quota impact against the **20 GB** Always Free combined storage limit.
 
 ### 10.5 Windows LAN Pull Setup & Rollback (6-Hour Schedule, Disabled by Default)
 

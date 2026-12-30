@@ -66,7 +66,7 @@ const RESTIC_SNAPSHOT_RE = /^snapshots\/([0-9a-f]{64})$/;
 const RESTIC_INDEX_RE = /^index\/([0-9a-f]{64})$/;
 const RESTIC_DATA_RE = /^data\/([0-9a-f]{2})\/([0-9a-f]{64})$/;
 const NON_NEGATIVE_INT_STRING_RE = /^(?:0|[1-9][0-9]*)$/;
-const CAIRO_SLOT_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?(?:\s*Africa\/Cairo)?$/;
+const CAIRO_SLOT_RE = /^\d{4}-\d{2}-\d{2}(?:(?:[T ]\d{2}:\d{2}(?::\d{2})?)?(?:\s*Africa\/Cairo)?|#[a-z][a-z0-9_]{1,31}#slot-(?:[01]\d|2[0-3]))$/;
 const MAX_LEDGER_BYTES = 256 * 1024;
 const MAX_MARKER_BYTES = 64 * 1024;
 

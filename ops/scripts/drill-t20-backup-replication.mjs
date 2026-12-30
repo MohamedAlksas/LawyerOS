@@ -915,7 +915,22 @@ export async function runT20ReplicationDrill(opts = {}) {
     const bucket = 'diwan-pilot-backups-encrypted';
     const region = 'me-jeddah-1';
     oci = await startOciDouble({ bucket, region, writerKey, readerKey, retentionEnabled: true });
-    drive = await startDriveDouble({ driveRootFolderId: 'diwanDrillRoot01', quotaBytes: 500_000_000, forbiddenSecrets: [resticPassword, escrowPassphrase, keyV1, keyV2] });
+    const allForbiddenSecrets = [
+      resticPassword,
+      escrowPassphrase,
+      keyV1,
+      keyV2,
+      betterAuthSecret,
+      hmacKey,
+      writerKey.secretAccessKey,
+      readerKey.secretAccessKey,
+      telegramToken,
+      telegramChatId,
+      ownerPassword,
+      ownerTotpSecret,
+      ...ownerBackupCodes,
+    ].filter((v) => typeof v === 'string' && v.length >= 4);
+    drive = await startDriveDouble({ driveRootFolderId: 'diwanDrillRoot01', quotaBytes: 500_000_000, forbiddenSecrets: allForbiddenSecrets });
     lanHttp = await startLanHttpDouble(exportDir);
     telegram = await startTelegramSink();
 
@@ -964,7 +979,7 @@ export async function runT20ReplicationDrill(opts = {}) {
         repoDir: resticRepo, exportDir, databaseUrl: srcDbUrl,
         leaseFilePath: path.join(tmpRoot, 'gen.lease'),
         generationId: `gen-${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')}-${crypto.randomBytes(4).toString('hex')}`,
-        previousGenerationId: prevGenId, backupSetId: 'drill-local-t20', backupHostId: 'drill-host-1',
+        previousGenerationId: prevGenId, backupSetId: bkp.backupSetId, backupHostId: 'drill-host-1',
         sourceBackupId: bkp.backupId, resticSnapshotId: bkp.resticSnapshotId,
         snapshotConsistentAt: bkp.snapshotConsistentAt, appReleaseVersion: rel.appReleaseVersion,
         gitRevision: rel.gitRevision, hmacKey, statusLedgerPath,
@@ -1114,10 +1129,28 @@ export async function runT20ReplicationDrill(opts = {}) {
       });
       const login = await obtainSessionCookieViaHttp({ baseUrl: restoredApp.baseUrl, email: ownerEmail, password: ownerPassword, totpSecret: ownerTotpSecret });
       const httpCheck = await verifyRestoredAppHttp({ baseUrl: restoredApp.baseUrl, cookieHeader: login.cookieHeader, partyId: party2Id, expectedIdentityLastFour: identity2Plain.slice(-4), expectedIdentityPlaintext: identity2Plain, documentId: docId, expectedPdfSha256: pdf2Sha });
-      const cert = await certifyRestoredEnvironment({ targetDbUrl: drvDst3, drillId: drvRestore3.restoreResult.drillId, stage2Verified: Boolean(httpCheck.ok), backupSetId: 'drill-local-t20', appReleaseVersion: rel.appReleaseVersion, gitRevision: rel.gitRevision });
+      const cert = await certifyRestoredEnvironment({ targetDbUrl: drvDst3, drillId: drvRestore3.restoreResult.drillId, stage2Verified: Boolean(httpCheck.ok), backupSetId: g3.bkp.backupSetId, appReleaseVersion: rel.appReleaseVersion, gitRevision: rel.gitRevision });
       stage2AppVerify = { executed: true, ok: Boolean(httpCheck.ok && cert.ok), certifiedStatus: cert.status };
       await restoredApp.stop();
       restoredApp = null;
+    }
+
+    const telegramForbiddenValues = [
+      'أحمد موكل تجريبي',
+      'سارة موكلة تجريبية',
+      'قضية تجربة النسخ الاحتياطي',
+      identity1Plain,
+      identity2Plain,
+      ownerEmail,
+      ...allForbiddenSecrets,
+    ];
+    for (const msg of telegram.messages) {
+      const serializedMsg = JSON.stringify(msg);
+      for (const forbidden of telegramForbiddenValues) {
+        if (forbidden && forbidden.length >= 3 && serializedMsg.includes(forbidden)) {
+          throw new Error('TELEGRAM_SECRET_OR_PII_LEAK_DETECTED');
+        }
+      }
     }
 
     const rpoSeconds = Math.max(0, Math.round((incidentAt.getTime() - Date.parse(g3.bkp.snapshotConsistentAt)) / 1000));
@@ -1156,6 +1189,7 @@ export async function runT20ReplicationDrill(opts = {}) {
       securityChecks: {
         driveSecretLeakViolations: drive.secretLeakViolations.length,
         telegramAlertsCaptured: telegram.messages.length,
+        telegramLeaksChecked: true,
         inboundPortsOpened: 0,
       },
     };
