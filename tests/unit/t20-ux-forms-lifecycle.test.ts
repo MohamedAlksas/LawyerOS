@@ -9,8 +9,12 @@ import {
   hearingActionDraftScope,
   hearingDraftOwner,
   hearingScheduleDraftScope,
+  reconcileHearingsWithMutations,
+  type LocalHearingMutation,
+  type VersionedHearingLike,
 } from '@/components/hearings/hearing-recovery';
 import {
+  inlinePartyDraftScope,
   isValidPartyPhoneNumber,
   validatePartyFormFields,
 } from '@/components/parties/party-form-validation';
@@ -147,6 +151,57 @@ describe('T20 UX-A draft scopes and lifecycle guard', () => {
     );
     expect(deletedMatch).toBe(true);
     expect(map.has(key)).toBe(false);
+  });
+
+  it('generates distinct inline party draft scopes across matters, roles, and contexts', () => {
+    const matterA = '11111111-1111-4111-8111-111111111111';
+    const matterB = '22222222-2222-4222-8222-222222222222';
+
+    const newClient = inlinePartyDraftScope('matter-new', 'CLIENT');
+    const detailAOpp = inlinePartyDraftScope('matter-detail', 'OPPONENT', matterA);
+    const detailBOpp = inlinePartyDraftScope('matter-detail', 'OPPONENT', matterB);
+    const detailAClient = inlinePartyDraftScope('matter-detail', 'CLIENT', matterA);
+
+    expect(newClient).toBe('inline-party:matter-new:new:CLIENT');
+    expect(detailAOpp).toBe(`inline-party:matter-detail:${matterA}:OPPONENT`);
+    expect(detailBOpp).toBe(`inline-party:matter-detail:${matterB}:OPPONENT`);
+    expect(detailAClient).toBe(`inline-party:matter-detail:${matterA}:CLIENT`);
+    expect(new Set([newClient, detailAOpp, detailBOpp, detailAClient]).size).toBe(4);
+  });
+
+  it('preserves fresher local hearing mutations against stale RSC props and prunes once authoritative GET catches up', () => {
+    const sortByDateId = (a: VersionedHearingLike, b: VersionedHearingLike) =>
+      a.hearingDate.localeCompare(b.hearingDate) || a.id.localeCompare(b.id);
+    const h1: VersionedHearingLike = { id: 'h1', hearingDate: '2027-01-10', status: 'SCHEDULED', version: 1 };
+    const h2: VersionedHearingLike = { id: 'h2', hearingDate: '2027-01-20', status: 'SCHEDULED', version: 1 };
+    const h1Rescheduled: VersionedHearingLike = { ...h1, status: 'RESCHEDULED' };
+
+    const mutations = new Map<string, LocalHearingMutation<VersionedHearingLike>>([
+      ['h1', { row: h1Rescheduled, seq: 1 }],
+      ['h2', { row: h2, seq: 2 }],
+    ]);
+
+    // Stale RSC prop from after H1 (missing H2, still showing h1 as SCHEDULED v1)
+    const afterStaleRsc = reconcileHearingsWithMutations([h1], mutations, sortByDateId);
+    expect(afterStaleRsc.map((h) => [h.id, h.status, h.version])).toEqual([
+      ['h1', 'RESCHEDULED', 1],
+      ['h2', 'SCHEDULED', 1],
+    ]);
+    expect(mutations.size).toBe(2);
+
+    // Authoritative GET started after H2 confirms h1 RESCHEDULED v2 and includes h2 v1
+    const h1ServerV2: VersionedHearingLike = { ...h1, status: 'RESCHEDULED', version: 2 };
+    const afterAuthoritativeGet = reconcileHearingsWithMutations(
+      [h1ServerV2, h2],
+      mutations,
+      sortByDateId,
+      2
+    );
+    expect(afterAuthoritativeGet.map((h) => [h.id, h.status, h.version])).toEqual([
+      ['h1', 'RESCHEDULED', 2],
+      ['h2', 'SCHEDULED', 1],
+    ]);
+    expect(mutations.size).toBe(0);
   });
 });
 

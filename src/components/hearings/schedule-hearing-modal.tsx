@@ -307,22 +307,29 @@ export function ScheduleHearingModal({
         )}
 
         {/* Form */}
-        <form ref={formRef} onSubmit={handleSubmit} noValidate className="space-y-4 text-xs">
+        <form ref={formRef} onSubmit={handleSubmit} noValidate className="@container space-y-4 text-xs">
           {/* Proceeding details (read-only reference) */}
           {(defaultCourtName || defaultCircuit) && (
             <div className="p-2.5 bg-[#F7F8F5] rounded-[9px] border border-[#E1E5DF] text-[#586B65] space-y-0.5 [overflow-wrap:anywhere]">
               <span className="font-semibold text-[#182E2A]">المحكمة المحددة للقيد: </span>
               <span>{defaultCourtName || '—'}</span>
-              {defaultCircuit && (
-                <span>
-                  {' '}•{' '}
-                  <bdi dir="ltr">
-                    {defaultCircuit.trim().startsWith('دائرة')
-                      ? defaultCircuit.trim()
-                      : `دائرة ${defaultCircuit.trim()}`}
-                  </bdi>
-                </span>
-              )}
+              {defaultCircuit && (() => {
+                const token = defaultCircuit.trim().replace(/^دائرة(?:\s+|$)/, '').trim();
+                const isCodeOnly =
+                  Boolean(token) &&
+                  /^[A-Za-z0-9\u0660-\u0669\u06F0-\u06F9/\-_.]+$/.test(token);
+                return (
+                  <span>
+                    {' '}• دائرة
+                    {token ? (
+                      <>
+                        {' '}
+                        <bdi dir={isCodeOnly ? 'ltr' : 'auto'}>{token}</bdi>
+                      </>
+                    ) : null}
+                  </span>
+                );
+              })()}
             </div>
           )}
 
@@ -412,7 +419,7 @@ export function ScheduleHearingModal({
           </div>
 
           {/* Location / Court Hall & Roll Number */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 @[26rem]:grid-cols-2 gap-3">
             <div className="space-y-1 min-w-0">
               <label htmlFor="schedule-hearing-room" className="block font-semibold text-[#182E2A]">
                 القاعة / الدور (اختياري)

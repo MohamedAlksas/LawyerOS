@@ -19,7 +19,7 @@ import type {
   SavePartyInput,
 } from '@/modules/parties/types';
 import { IDENTIFICATION_TYPE_LABELS } from './party-types';
-import { validatePartyFormFields } from './party-form-validation';
+import { inlinePartyDraftScope, validatePartyFormFields } from './party-form-validation';
 
 export type InlinePartyRoleContext = 'CLIENT' | 'OPPONENT' | 'OTHER';
 export type InlinePartyFormContext = 'matter-new' | 'matter-detail';
@@ -33,6 +33,7 @@ export interface InlinePartySelectedValue {
 export interface InlinePartyCreateDialogProps {
   isOpen: boolean;
   ownerId: string;
+  matterId?: string | null;
   roleContext: InlinePartyRoleContext;
   formContext: InlinePartyFormContext;
   initialName?: string;
@@ -98,6 +99,7 @@ function blankIdentityForDraft(payload: SavePartyInput): SavePartyInput {
 export function InlinePartyCreateDialog({
   isOpen,
   ownerId,
+  matterId,
   roleContext,
   formContext,
   initialName = '',
@@ -122,7 +124,7 @@ export function InlinePartyCreateDialog({
   const identityNumberId = `${baseId}-identity-number`;
   const pendingIdentityNumberId = `${baseId}-pending-identity-number`;
 
-  const draftScope = `inline-party:${formContext}:${roleContext}`;
+  const draftScope = inlinePartyDraftScope(formContext, roleContext, matterId);
   const activePathname = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : draftScope);
   const draft = useFormDraft<SavePartyInput>(`${ownerId}:inline-party-create`, draftScope, {
     activePathname,
@@ -164,7 +166,8 @@ export function InlinePartyCreateDialog({
   const [duplicateWarnings, setDuplicateWarnings] = useState<DuplicateWarningDTO[]>([]);
   const [acknowledgedDuplicates, setAcknowledgedDuplicates] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
-  const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<'discard' | 'reset-pending' | null>(null);
+  const [alertFocusSeq, setAlertFocusSeq] = useState(0);
 
   const nameInputRef = useRef<HTMLInputElement>(null);
   const errorSummaryRef = useRef<HTMLDivElement>(null);
@@ -173,6 +176,14 @@ export function InlinePartyCreateDialog({
   const closedOnceRef = useRef(false);
   const dupGenRef = useRef(0);
   const confirmDiscardShouldRestoreRef = useRef(true);
+
+  useEffect(() => {
+    if (alertFocusSeq === 0) return;
+    const frameId = requestAnimationFrame(() => {
+      errorSummaryRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(frameId);
+  }, [alertFocusSeq]);
 
   useEffect(() => {
     return () => {
@@ -217,7 +228,7 @@ export function InlinePartyCreateDialog({
     if (isSubmitting) return;
     if (hasUserEdits) {
       confirmDiscardShouldRestoreRef.current = true;
-      setShowDiscardConfirm(true);
+      setConfirmAction('discard');
       return;
     }
     closeOnce();
@@ -277,8 +288,12 @@ export function InlinePartyCreateDialog({
 
   const handleStartNewRequest = () => {
     if (isSubmitting) return;
-    clearMatchingDraft(pending?.idempotencyKey, draft.key);
-    setPending(null);
+    if (pending) {
+      confirmDiscardShouldRestoreRef.current = true;
+      setConfirmAction('reset-pending');
+      return;
+    }
+    clearMatchingDraft(undefined, draft.key);
     setSessionExpired(false);
     setGeneralError(null);
     setDuplicateCheckError(null);
@@ -431,7 +446,7 @@ export function InlinePartyCreateDialog({
           setGeneralError(
             result.error || 'بيانات إعادة المحاولة لا تطابق الطلب الأصلي. تحقق من رقم الوثيقة أو ابدأ طلباً جديداً.'
           );
-          requestAnimationFrame(() => errorSummaryRef.current?.focus());
+          setAlertFocusSeq((seq) => seq + 1);
           return;
         }
         if (result.code === 'FORBIDDEN') {
@@ -546,31 +561,31 @@ export function InlinePartyCreateDialog({
         shouldRestoreFocusRef={shouldRestoreFocusRef}
         contentClassName="bg-white rounded-[12px] border border-[#DFE6DF] shadow-xl max-w-xl p-4 sm:p-6 space-y-4 text-right"
       >
-        <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#E8EDE8]">
-          <div className="space-y-1 min-w-0 flex-1">
+        <div className="space-y-1.5 pb-3 border-b border-[#E8EDE8]">
+          <div className="flex items-start justify-between gap-2">
             <AccessibleDialogTitle
               id={titleId}
-              className="text-base sm:text-lg font-bold text-[#162E2A] [overflow-wrap:anywhere]"
+              className="min-w-0 flex-1 text-base sm:text-lg font-bold text-[#162E2A] [overflow-wrap:anywhere]"
             >
               {roleCopy.title}
             </AccessibleDialogTitle>
-            <AccessibleDialogDescription
-              id={descId}
-              className="text-xs text-[#586E68] leading-relaxed [overflow-wrap:anywhere]"
+            <button
+              type="button"
+              onClick={handleRequestClose}
+              disabled={isSubmitting}
+              aria-label="إغلاق النافذة"
+              data-testid="inline-party-close-button"
+              className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-[9px] text-[#586E68] hover:text-[#162E2A] hover:bg-[#F5F6F2] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
-              {roleCopy.description}
-            </AccessibleDialogDescription>
+              <span aria-hidden="true">✕</span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleRequestClose}
-            disabled={isSubmitting}
-            aria-label="إغلاق النافذة"
-            data-testid="inline-party-close-button"
-            className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-[9px] text-[#586E68] hover:text-[#162E2A] hover:bg-[#F5F6F2] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+          <AccessibleDialogDescription
+            id={descId}
+            className="text-xs text-[#586E68] leading-relaxed [overflow-wrap:anywhere]"
           >
-            <span aria-hidden="true">✕</span>
-          </button>
+            {roleCopy.description}
+          </AccessibleDialogDescription>
         </div>
 
         {/* Session expiry recovery */}
@@ -710,11 +725,13 @@ export function InlinePartyCreateDialog({
         {/* Frozen retry / general error */}
         {pending && !sessionExpired && (
           <div
+            ref={errorSummaryRef}
+            tabIndex={-1}
             role="alert"
             data-testid="inline-party-retry-banner"
-            className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-amber-950 space-y-2"
+            className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-amber-950 space-y-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
           >
-            <p className="font-bold">
+            <p className="font-bold [overflow-wrap:anywhere]">
               {generalError || 'تعذر تأكيد حفظ الطرف. يمكنك إعادة المحاولة بنفس الطلب.'}
             </p>
             <p>أُبقيت بيانات الطرف ومفتاح الطلب مجمّدة لتفادي إنشاء سجل مكرر.</p>
@@ -751,7 +768,7 @@ export function InlinePartyCreateDialog({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} noValidate data-testid="inline-party-form" className="space-y-4 text-xs">
+        <form onSubmit={handleSubmit} noValidate data-testid="inline-party-form" className="@container space-y-4 text-xs">
           <fieldset
             disabled={isSubmitting || Boolean(pending)}
             className="space-y-4 border-0 p-0 m-0 min-w-0"
@@ -912,7 +929,7 @@ export function InlinePartyCreateDialog({
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 @[28rem]:grid-cols-2 gap-3">
                     <div className="space-y-1 min-w-0">
                       <label htmlFor={emailId} className="block font-semibold text-[#162E2A]">
                         البريد الإلكتروني (اختياري)
@@ -1003,7 +1020,7 @@ export function InlinePartyCreateDialog({
                     </div>
 
                     {hasIdentity && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <div className="grid grid-cols-1 @[28rem]:grid-cols-2 gap-3 pt-1">
                         <div className="space-y-1 min-w-0">
                           <label htmlFor={identityTypeId} className="block font-semibold text-[#162E2A]">
                             نوع الوثيقة
@@ -1144,22 +1161,58 @@ export function InlinePartyCreateDialog({
       </AccessibleDialog>
 
       <ConfirmModal
-        isOpen={showDiscardConfirm}
+        isOpen={confirmAction !== null}
         tone="danger"
-        title="تجاهل البيانات المدخلة؟"
-        message="لديك بيانات غير محفوظة للطرف الجديد. إذا أغلقت النافذة الآن فلن يُضاف الطرف إلى دليل الأطراف."
-        confirmLabel="تجاهل وإغلاق"
-        cancelLabel="متابعة الإدخال"
+        title={
+          confirmAction === 'reset-pending'
+            ? 'بدء طلب جديد والتخلي عن مفتاح إعادة المحاولة؟'
+            : pending
+              ? 'إغلاق النافذة ومراجعة الدليل؟'
+              : 'تجاهل البيانات المدخلة؟'
+        }
+        message={
+          confirmAction === 'reset-pending'
+            ? 'قد يكون الطلب السابق قد حُفظ بالفعل على الخادم. التخلي عن مفتاح إعادة المحاولة قد يؤدي إلى إنشاء طرف مكرر إذا أعدت الحفظ. يُنصح بمراجعة دليل الأطراف أولاً قبل بدء طلب جديد.'
+            : pending
+              ? 'قد يكون الطرف قد حُفظ بالفعل على الخادم لكن لم يتأكد الرد. إذا أغلقت النافذة الآن فستفقد مفتاح إعادة المحاولة لنفس الطلب. راجع دليل الأطراف قبل إعادة إضافة الطرف لتفادي التكرار.'
+              : 'لديك بيانات غير محفوظة للطرف الجديد. إذا أغلقت النافذة الآن فلن يُضاف الطرف إلى دليل الأطراف.'
+        }
+        confirmLabel={
+          confirmAction === 'reset-pending'
+            ? 'التخلي وبدء طلب جديد'
+            : pending
+              ? 'إغلاق ومراجعة الدليل'
+              : 'تجاهل وإغلاق'
+        }
+        cancelLabel={
+          confirmAction === 'reset-pending'
+            ? 'إلغاء والإبقاء على الطلب'
+            : pending
+              ? 'البقاء وإعادة المحاولة'
+              : 'متابعة الإدخال'
+        }
         shouldRestoreFocusRef={confirmDiscardShouldRestoreRef}
         onCancel={() => {
           confirmDiscardShouldRestoreRef.current = true;
-          setShowDiscardConfirm(false);
+          setConfirmAction(null);
         }}
         onConfirm={() => {
+          if (confirmAction === 'reset-pending') {
+            confirmDiscardShouldRestoreRef.current = true;
+            clearMatchingDraft(pending?.idempotencyKey, draft.key);
+            setPending(null);
+            setSessionExpired(false);
+            setGeneralError(null);
+            setDuplicateCheckError(null);
+            setFieldErrors({});
+            setConfirmAction(null);
+            requestAnimationFrame(() => nameInputRef.current?.focus());
+            return;
+          }
           confirmDiscardShouldRestoreRef.current = false;
           clearMatchingDraft(pending?.idempotencyKey, draft.key);
           setPending(null);
-          setShowDiscardConfirm(false);
+          setConfirmAction(null);
           closeOnce();
         }}
       />

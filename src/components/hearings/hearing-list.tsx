@@ -4,7 +4,12 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { GuardedLink as Link, useHasFormDraft } from '@/components/navigation-guard';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
-import { hearingActionDraftScope, hearingScheduleDraftScope } from './hearing-recovery';
+import {
+  hearingActionDraftScope,
+  hearingScheduleDraftScope,
+  reconcileHearingsWithMutations,
+  type LocalHearingMutation,
+} from './hearing-recovery';
 import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
 import {
   HearingDTO,
@@ -27,10 +32,14 @@ interface HearingListProps {
   isReadOnly?: boolean;
 }
 
+function sortHearingsForProceeding(a: HearingDTO, b: HearingDTO): number {
+  return a.hearingDate.localeCompare(b.hearingDate) || a.id.localeCompare(b.id);
+}
+
 function mergeHearingIntoList(list: HearingDTO[], incoming: HearingDTO): HearingDTO[] {
   const withoutExisting = list.filter((h) => h.id !== incoming.id);
   const next = [...withoutExisting, incoming];
-  next.sort((a, b) => a.hearingDate.localeCompare(b.hearingDate) || a.id.localeCompare(b.id));
+  next.sort(sortHearingsForProceeding);
   return next;
 }
 
@@ -46,9 +55,15 @@ export function HearingList({
   const router = useRouter();
   const { showToast } = useDiwanPreferences();
   const [hearings, setHearings] = useState<HearingDTO[]>(initialHearings);
+  const hearingsRef = useRef<HearingDTO[]>(initialHearings);
+  useEffect(() => {
+    hearingsRef.current = hearings;
+  }, [hearings]);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const refreshGenRef = useRef(0);
+  const mutationSeqRef = useRef(0);
+  const localMutationsRef = useRef<Map<string, LocalHearingMutation<HearingDTO>>>(new Map());
   const prevProceedingIdRef = useRef(proceedingId);
   const prevInitialHearingsRef = useRef(initialHearings);
 
@@ -57,6 +72,8 @@ export function HearingList({
       prevProceedingIdRef.current = proceedingId;
       prevInitialHearingsRef.current = initialHearings;
       refreshGenRef.current += 1;
+      mutationSeqRef.current = 0;
+      localMutationsRef.current.clear();
       setHearings(initialHearings);
       setRefreshError(null);
       setIsRefreshing(false);
@@ -64,7 +81,15 @@ export function HearingList({
     }
     if (prevInitialHearingsRef.current !== initialHearings) {
       prevInitialHearingsRef.current = initialHearings;
-      setHearings(initialHearings);
+      refreshGenRef.current += 1;
+      setIsRefreshing(false);
+      setHearings(
+        reconcileHearingsWithMutations(
+          initialHearings,
+          localMutationsRef.current,
+          sortHearingsForProceeding
+        )
+      );
     }
   }, [initialHearings, proceedingId]);
 
@@ -106,6 +131,7 @@ export function HearingList({
 
   const refreshHearingsList = useCallback(async () => {
     const gen = ++refreshGenRef.current;
+    const startedAtSeq = mutationSeqRef.current;
     setIsRefreshing(true);
     try {
       const res = await fetch(
@@ -124,7 +150,14 @@ export function HearingList({
         throw new Error('HEARINGS_REFRESH_FAILED');
       }
       if (gen !== refreshGenRef.current) return;
-      setHearings(json.hearings);
+      setHearings(
+        reconcileHearingsWithMutations(
+          json.hearings,
+          localMutationsRef.current,
+          sortHearingsForProceeding,
+          startedAtSeq
+        )
+      );
       setRefreshError(null);
       router.refresh();
     } catch {
@@ -139,37 +172,58 @@ export function HearingList({
     }
   }, [proceedingId, router]);
 
+  const recordLocalHearingMutation = useCallback((row: HearingDTO) => {
+    const seq = ++mutationSeqRef.current;
+    localMutationsRef.current.set(row.id, { row, seq });
+    return seq;
+  }, []);
+
   const handleScheduleSuccess = useCallback(
     (created: HearingDTO) => {
+      recordLocalHearingMutation(created);
       setHearings((prev) => mergeHearingIntoList(prev, created));
       requestAnimationFrame(() => {
         showToast('تمت جدولة الجلسة بنجاح');
       });
       void refreshHearingsList();
     },
-    [refreshHearingsList, showToast]
+    [recordLocalHearingMutation, refreshHearingsList, showToast]
   );
 
   const handleRescheduleSuccess = useCallback(
     (replacement: HearingDTO) => {
-      setHearings((prev) => mergeHearingIntoList(prev, replacement));
+      const superseded = replacement.supersedesHearingId
+        ? hearingsRef.current.find((h) => h.id === replacement.supersedesHearingId)
+        : undefined;
+      const supersededRow = superseded
+        ? ({ ...superseded, status: 'RESCHEDULED' } as HearingDTO)
+        : undefined;
+      if (supersededRow) {
+        recordLocalHearingMutation(supersededRow);
+      }
+      recordLocalHearingMutation(replacement);
+      setHearings((prev) => {
+        const next = supersededRow ? mergeHearingIntoList(prev, supersededRow) : prev;
+        return mergeHearingIntoList(next, replacement);
+      });
       requestAnimationFrame(() => {
         showToast('تم تعديل موعد الجلسة بنجاح');
       });
       void refreshHearingsList();
     },
-    [refreshHearingsList, showToast]
+    [recordLocalHearingMutation, refreshHearingsList, showToast]
   );
 
   const handleCancelSuccess = useCallback(
     (cancelled: HearingDTO) => {
+      recordLocalHearingMutation(cancelled);
       setHearings((prev) => mergeHearingIntoList(prev, cancelled));
       requestAnimationFrame(() => {
         showToast('تم إلغاء الجلسة بنجاح');
       });
       void refreshHearingsList();
     },
-    [refreshHearingsList, showToast]
+    [recordLocalHearingMutation, refreshHearingsList, showToast]
   );
 
   return (

@@ -33,6 +33,15 @@ export interface PartyFormValidationResult {
   normalizedAdditionalPhones: string[];
 }
 
+export function inlinePartyDraftScope(
+  formContext: 'matter-new' | 'matter-detail',
+  roleContext: 'CLIENT' | 'OPPONENT' | 'OTHER',
+  matterId?: string | null
+): string {
+  const scopeMatter = matterId && matterId.trim() ? matterId.trim() : 'new';
+  return `inline-party:${formContext}:${scopeMatter}:${roleContext}`;
+}
+
 export function validatePartyFormFields(
   input: PartyFormValidationInput
 ): PartyFormValidationResult {

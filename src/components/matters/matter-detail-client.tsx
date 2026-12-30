@@ -32,6 +32,10 @@ import {
 } from '@/components/stitch-icons';
 import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
 import { HEARING_STATUS_CLASSES, HEARING_STATUS_LABELS, type HearingDTO } from '@/components/hearings/hearing-ui-types';
+import {
+  reconcileHearingsWithMutations,
+  type LocalHearingMutation,
+} from '@/components/hearings/hearing-recovery';
 import { ScheduleHearingModal } from '@/components/hearings/schedule-hearing-modal';
 import type { MatterDetailExtrasDTO, MatterDetailHearingDTO } from '@/modules/matters/matter-detail-read-service';
 import {
@@ -200,17 +204,20 @@ function mapHearingToMatterDetailDTO(
   };
 }
 
+function sortMatterHearings(a: MatterDetailHearingDTO, b: MatterDetailHearingDTO): number {
+  return (
+    b.hearingDate.localeCompare(a.hearingDate) ||
+    (a.hearingTime ?? '99:99').localeCompare(b.hearingTime ?? '99:99') ||
+    a.id.localeCompare(b.id)
+  );
+}
+
 function mergeMatterHearing(
   list: MatterDetailHearingDTO[],
   incoming: MatterDetailHearingDTO
 ): MatterDetailHearingDTO[] {
   const next = [...list.filter((item) => item.id !== incoming.id), incoming];
-  next.sort(
-    (a, b) =>
-      b.hearingDate.localeCompare(a.hearingDate) ||
-      (a.hearingTime ?? '99:99').localeCompare(b.hearingTime ?? '99:99') ||
-      a.id.localeCompare(b.id)
-  );
+  next.sort(sortMatterHearings);
   return next;
 }
 
@@ -302,6 +309,8 @@ export function MatterDetailClient({
   const [hearingsRefreshError, setHearingsRefreshError] = useState<string | null>(null);
   const [isRefreshingHearings, setIsRefreshingHearings] = useState(false);
   const hearingsRefreshGenRef = useRef(0);
+  const hearingsMutationSeqRef = useRef(0);
+  const localHearingMutationsRef = useRef<Map<string, LocalHearingMutation<MatterDetailHearingDTO>>>(new Map());
   const prevInitialHearingsRef = useRef(initialExtras?.hearings);
   const prevHearingsMatterIdRef = useRef(initialMatter.id);
   const [managementOpen, setManagementOpen] = useState(false);
@@ -319,6 +328,8 @@ export function MatterDetailClient({
       prevHearingsMatterIdRef.current = initialMatter.id;
       prevInitialHearingsRef.current = initialExtras?.hearings;
       hearingsRefreshGenRef.current += 1;
+      hearingsMutationSeqRef.current = 0;
+      localHearingMutationsRef.current.clear();
       setMatterHearings(initialExtras?.hearings ?? []);
       setHearingsRefreshError(null);
       setIsRefreshingHearings(false);
@@ -326,12 +337,21 @@ export function MatterDetailClient({
     }
     if (prevInitialHearingsRef.current !== initialExtras?.hearings) {
       prevInitialHearingsRef.current = initialExtras?.hearings;
-      setMatterHearings(initialExtras?.hearings ?? []);
+      hearingsRefreshGenRef.current += 1;
+      setIsRefreshingHearings(false);
+      setMatterHearings(
+        reconcileHearingsWithMutations(
+          initialExtras?.hearings ?? [],
+          localHearingMutationsRef.current,
+          sortMatterHearings
+        )
+      );
     }
   }, [initialExtras?.hearings, initialMatter.id]);
 
   const refreshMatterHearings = useCallback(async () => {
     const gen = ++hearingsRefreshGenRef.current;
+    const startedAtSeq = hearingsMutationSeqRef.current;
     setIsRefreshingHearings(true);
     try {
       const res = await fetch(
@@ -350,7 +370,14 @@ export function MatterDetailClient({
         throw new Error('MATTER_HEARINGS_REFRESH_FAILED');
       }
       if (gen !== hearingsRefreshGenRef.current) return;
-      setMatterHearings(json.hearings);
+      setMatterHearings(
+        reconcileHearingsWithMutations(
+          json.hearings,
+          localHearingMutationsRef.current,
+          sortMatterHearings,
+          startedAtSeq
+        )
+      );
       setHearingsRefreshError(null);
       router.refresh();
     } catch {
@@ -785,12 +812,10 @@ export function MatterDetailClient({
     (createdHearing: HearingDTO) => {
       setShowProceedingPicker(false);
       if (chosenScheduleProceeding) {
-        setMatterHearings((prev) =>
-          mergeMatterHearing(
-            prev,
-            mapHearingToMatterDetailDTO(createdHearing, chosenScheduleProceeding)
-          )
-        );
+        const mapped = mapHearingToMatterDetailDTO(createdHearing, chosenScheduleProceeding);
+        const seq = ++hearingsMutationSeqRef.current;
+        localHearingMutationsRef.current.set(mapped.id, { row: mapped, seq });
+        setMatterHearings((prev) => mergeMatterHearing(prev, mapped));
       }
       requestAnimationFrame(() => {
         showToast('تمت جدولة الجلسة بنجاح');
@@ -5124,6 +5149,7 @@ export function MatterDetailClient({
           key={`${ownerId}:matter-inline-party:${matter.id}:${selectedPartyRole}:${inlineCreatePartyEpoch}`}
           isOpen={showInlineCreateParty}
           ownerId={ownerId}
+          matterId={matter.id}
           roleContext={selectedPartyRole}
           formContext="matter-detail"
           initialName={partySearchQuery.trim()}

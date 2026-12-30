@@ -465,7 +465,11 @@ test.describe('T20 UX-A Hearing Scheduling Suite @t08 @ux-a', () => {
     await expect(page.getByTestId('diwan-toast')).toContainText('تمت جدولة الجلسة بنجاح');
     expect(submissions).toHaveLength(2);
     expect(submissions[1]).toBe(submissions[0]);
-    expect(await prisma.hearing.count({ where: { proceedingId: proceeding.id } })).toBe(1);
+    await assertScheduledHearingDbIntegrity({
+      proceedingId: proceeding.id,
+      expectedDate: hearingDate,
+      expectedTime: null,
+    });
   });
 
   test('A2-GREEN-7: frozen schedule drafts remain isolated between proceedings on the same matter', async ({
@@ -519,13 +523,20 @@ test.describe('T20 UX-A Hearing Scheduling Suite @t08 @ux-a', () => {
   test('A2-GREEN-8: session expiry during hearing schedule recovers cleanly via re-authentication', async ({
     page,
   }) => {
-    const prisma = getPrismaClient();
     const { matter, proceedings } = await seedMatterWithProceedings({
       label: 'A2G8',
       proceedingCount: 1,
     });
     const proceeding = proceedings[0];
     const hearingDate = formatCairoOffsetYmd(22);
+    const submissions: Array<string | null> = [];
+
+    await page.route(`**/matters/${matter.id}`, async (route) => {
+      if (route.request().method() === 'POST') {
+        submissions.push(route.request().postData());
+      }
+      await route.continue();
+    });
 
     await signInWithTotp(page, owner);
     await page.goto(`/matters/${matter.id}`);
@@ -559,7 +570,14 @@ test.describe('T20 UX-A Hearing Scheduling Suite @t08 @ux-a', () => {
     await dialog.getByTestId('schedule-hearing-submit-button').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByTestId('diwan-toast')).toContainText('تمت جدولة الجلسة بنجاح');
-    expect(await prisma.hearing.count({ where: { proceedingId: proceeding.id } })).toBe(1);
+    await page.unroute(`**/matters/${matter.id}`);
+    expect(submissions).toHaveLength(2);
+    expect(submissions[1]).toBe(submissions[0]);
+    await assertScheduledHearingDbIntegrity({
+      proceedingId: proceeding.id,
+      expectedDate: hearingDate,
+      expectedTime: null,
+    });
   });
 
   test('A2-GREEN-9: rapid double-submit creates exactly 1 hearing', async ({ page }) => {
@@ -632,6 +650,10 @@ test.describe('T20 UX-A Hearing Scheduling Suite @t08 @ux-a', () => {
     const postGate = new Promise<void>((resolve) => {
       postDeferred.resolve = resolve;
     });
+    const fulfilledDeferred: { resolve: () => void } = { resolve: () => undefined };
+    const postFulfilled = new Promise<void>((resolve) => {
+      fulfilledDeferred.resolve = resolve;
+    });
     let sawPost = false;
 
     await page.route(`**/matters/${matter.id}`, async (route) => {
@@ -640,6 +662,7 @@ test.describe('T20 UX-A Hearing Scheduling Suite @t08 @ux-a', () => {
       const response = await route.fetch();
       await postGate;
       await route.fulfill({ response }).catch(() => undefined);
+      fulfilledDeferred.resolve();
     });
 
     await signInWithTotp(page, owner);
@@ -656,7 +679,10 @@ test.describe('T20 UX-A Hearing Scheduling Suite @t08 @ux-a', () => {
     await expect(page).toHaveURL(/\/matters$/);
 
     postDeferred.resolve();
-    await page.waitForTimeout(300);
+    await postFulfilled;
+    await page.evaluate(
+      () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    );
     await expect(page).toHaveURL(/\/matters$/);
     expect(await prisma.hearing.count({ where: { proceedingId: proceeding.id } })).toBe(1);
   });
@@ -807,6 +833,10 @@ test.describe('T20 UX-A Hearing Scheduling Suite @t08 @ux-a', () => {
     const proc1Gate = new Promise<void>((resolve) => {
       proc1Deferred.resolve = resolve;
     });
+    const proc1FulfilledDeferred: { resolve: () => void } = { resolve: () => undefined };
+    const proc1Fulfilled = new Promise<void>((resolve) => {
+      proc1FulfilledDeferred.resolve = resolve;
+    });
     let sawProc1Post = false;
 
     const proc1RoutePattern = `**/matters/${matter.id}/proceedings/${proc1.id}`;
@@ -816,6 +846,7 @@ test.describe('T20 UX-A Hearing Scheduling Suite @t08 @ux-a', () => {
       const response = await route.fetch();
       await proc1Gate;
       await route.fulfill({ response }).catch(() => undefined);
+      proc1FulfilledDeferred.resolve();
     });
 
     await signInWithTotp(page, owner);
@@ -854,7 +885,10 @@ test.describe('T20 UX-A Hearing Scheduling Suite @t08 @ux-a', () => {
 
     // Release delayed proc1 response while proc2 dialog is actively open
     proc1Deferred.resolve();
-    await page.waitForTimeout(400);
+    await proc1Fulfilled;
+    await page.evaluate(
+      () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    );
 
     await expect(dialog2).toBeVisible();
     await expect(purpose2).toHaveValue('مسودة قيد 2 المفتوحة');

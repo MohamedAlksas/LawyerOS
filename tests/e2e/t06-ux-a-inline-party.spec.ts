@@ -52,6 +52,21 @@ test.describe('T20 UX-A Inline Party Creation Suite @matters @ux-a', () => {
     }
   }
 
+  async function assertCreatedPartyDbIntegrity(partyId: string) {
+    const prisma = getPrismaClient();
+    expect(await prisma.party.count({ where: { id: partyId } })).toBe(1);
+    expect(
+      await prisma.auditEvent.count({
+        where: { entityType: 'Party', entityId: partyId, action: 'CREATE_PARTY' },
+      })
+    ).toBe(1);
+    expect(
+      await prisma.idempotencyRecord.count({
+        where: { actorId: owner.id, resultId: partyId, status: 'COMPLETED' },
+      })
+    ).toBe(1);
+  }
+
   test.beforeAll(async () => {
     setupTestEncryptionKeys();
     owner = await seedT04Owner({ label: `uxa-t06-${runId}`, name: `أحمد المحامي UX-A ${runId}` });
@@ -507,7 +522,7 @@ test.describe('T20 UX-A Inline Party Creation Suite @matters @ux-a', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
     expect(await prisma.party.count({ where: { createdById: owner.id, name: dupFailName } })).toBe(1);
 
-    // 2. Commit-then-abort on savePartyAction + frozen retry -> 1 Party
+    // 2. Commit-then-abort on savePartyAction + frozen retry -> 1 Party & byte-identical retry payload
     await page.getByTestId('remove-selected-client-button').click();
     const retryName = `موكل إعادة محاولة فورية ${runId}`;
     await page.getByTestId('open-inline-create-client-button').click();
@@ -515,10 +530,14 @@ test.describe('T20 UX-A Inline Party Creation Suite @matters @ux-a', () => {
     await dialog.getByTestId('inline-party-name-input').fill(retryName);
 
     let postNum = 0;
+    const retrySaveBodies: Array<string | null> = [];
     await page.route('**/matters/new', async (route) => {
       if (route.request().method() !== 'POST') return route.continue();
       postNum += 1;
-      // POST #1 = checkPartyDuplicatesAction, POST #2 = savePartyAction
+      // POST #1 = checkPartyDuplicatesAction, POST #2/#3 = savePartyAction
+      if (postNum >= 2) {
+        retrySaveBodies.push(route.request().postData());
+      }
       if (postNum === 2) {
         expect((await route.fetch()).ok()).toBe(true);
         await route.abort('failed');
@@ -528,10 +547,34 @@ test.describe('T20 UX-A Inline Party Creation Suite @matters @ux-a', () => {
     });
     await dialog.getByTestId('inline-party-submit-button').click();
     await expect(dialog.getByTestId('inline-party-retry-banner')).toBeVisible();
+
+    // QA-A-03: Resetting or closing a frozen uncertain request requires honest confirmation
+    await dialog.getByTestId('inline-party-start-new-button').click();
+    const confirmModal = page.getByTestId('confirm-modal');
+    await expect(confirmModal).toBeVisible();
+    await expect(confirmModal).toContainText('قد يكون الطلب السابق قد حُفظ بالفعل');
+    await confirmModal.getByTestId('confirm-modal-cancel').click();
+    await expect(confirmModal).toBeHidden();
+    await expect(dialog.getByTestId('inline-party-retry-banner')).toBeVisible();
+
+    await dialog.getByTestId('inline-party-cancel-button').click();
+    await expect(confirmModal).toBeVisible();
+    await expect(confirmModal).toContainText('قد يكون الطرف قد حُفظ بالفعل');
+    await expect(confirmModal.getByTestId('confirm-modal-confirm')).toHaveText('إغلاق ومراجعة الدليل');
+    await confirmModal.getByTestId('confirm-modal-cancel').click();
+    await expect(confirmModal).toBeHidden();
+    await expect(dialog.getByTestId('inline-party-retry-banner')).toBeVisible();
+
     await dialog.getByTestId('inline-party-submit-button').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await page.unroute('**/matters/new');
-    expect(await prisma.party.count({ where: { createdById: owner.id, name: retryName } })).toBe(1);
+    expect(retrySaveBodies).toHaveLength(2);
+    expect(retrySaveBodies[1]).toBe(retrySaveBodies[0]);
+    const retryParty = await prisma.party.findFirstOrThrow({
+      where: { createdById: owner.id, name: retryName },
+    });
+    createdPartyIds.push(retryParty.id);
+    await assertCreatedPartyDbIntegrity(retryParty.id);
 
     // 3. Rapid double-submit writes exactly 1 Party (hold savePartyAction POST #2)
     await page.getByTestId('remove-selected-client-button').click();
@@ -577,13 +620,26 @@ test.describe('T20 UX-A Inline Party Creation Suite @matters @ux-a', () => {
     expect(dblPostCount).toBe(2);
     expect(await prisma.party.count({ where: { createdById: owner.id, name: dblName } })).toBe(1);
 
-    // 4. Session expiry recovery via protected-view-lock
+    // 4. Session expiry recovery via protected-view-lock (revoke right before savePartyAction)
     await page.getByTestId('remove-selected-client-button').click();
     const reauthName = `موكل استعادة الجلسة ${runId}`;
     await page.getByTestId('open-inline-create-client-button').click();
     dialog = page.getByRole('dialog');
     await dialog.getByTestId('inline-party-name-input').fill(reauthName);
-    await revokeAllSessionsForUser(owner.id);
+
+    let reauthPostNum = 0;
+    const reauthSaveBodies: Array<string | null> = [];
+    await page.route('**/matters/new', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      reauthPostNum += 1;
+      if (reauthPostNum >= 2) {
+        reauthSaveBodies.push(route.request().postData());
+      }
+      if (reauthPostNum === 2) {
+        await revokeAllSessionsForUser(owner.id);
+      }
+      await route.continue();
+    });
     await dialog.getByTestId('inline-party-submit-button').click();
 
     const viewLock = page.getByTestId('protected-view-lock');
@@ -603,7 +659,14 @@ test.describe('T20 UX-A Inline Party Creation Suite @matters @ux-a', () => {
     await expect(dialog.getByTestId('inline-party-session-alert')).toBeVisible();
     await dialog.getByTestId('inline-party-submit-button').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    expect(await prisma.party.count({ where: { createdById: owner.id, name: reauthName } })).toBe(1);
+    await page.unroute('**/matters/new');
+    expect(reauthSaveBodies).toHaveLength(2);
+    expect(reauthSaveBodies[1]).toBe(reauthSaveBodies[0]);
+    const reauthParty = await prisma.party.findFirstOrThrow({
+      where: { createdById: owner.id, name: reauthName },
+    });
+    createdPartyIds.push(reauthParty.id);
+    await assertCreatedPartyDbIntegrity(reauthParty.id);
   });
 
   test('A3-GREEN-10: standalone /parties/new and /parties/[id]/edit regression works', async ({
@@ -677,5 +740,100 @@ test.describe('T20 UX-A Inline Party Creation Suite @matters @ux-a', () => {
     await page.keyboard.press('Enter');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByTestId('selected-client-card')).toContainText(name);
+  });
+
+  test('A3-GREEN-12: frozen inline party draft on matter A does not leak into matter B', async ({
+    page,
+  }) => {
+    const prisma = getPrismaClient();
+    const matterA = await prisma.matter.create({
+      data: {
+        fileCode: `UXA-ISOA-${runId}`,
+        title: `ملف أ لعزل مسودة الطرف ${runId}`,
+        kind: 'LITIGATION',
+        status: 'DRAFT',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    const matterB = await prisma.matter.create({
+      data: {
+        fileCode: `UXA-ISOB-${runId}`,
+        title: `ملف ب لعزل مسودة الطرف ${runId}`,
+        kind: 'LITIGATION',
+        status: 'DRAFT',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    createdMatterIds.push(matterA.id, matterB.id);
+
+    const frozenName = `خصم مجمد في ملف أ ${runId}`;
+    const openMatterFromList = async (targetMatterId: string) => {
+      const targetLink = page.locator(`a[href="/matters/${targetMatterId}"]:visible`).first();
+      if (!(await targetLink.isVisible())) {
+        await page.getByTestId('matters-search-input').fill(runId);
+        await page.getByTestId('matters-search-submit').click();
+      }
+      await expect(targetLink).toBeVisible();
+      await targetLink.click();
+      await expect(page).toHaveURL(new RegExp(`/matters/${targetMatterId}$`));
+    };
+
+    await signInWithTotp(page, owner);
+    await page.goto('/matters');
+    await openMatterFromList(matterA.id);
+    await page.locator('#matter-tab-parties').click();
+    await page.getByTestId('open-add-party-modal').click();
+    await page.getByTestId('party-role-select').selectOption('OPPONENT');
+    await page.getByTestId('open-inline-create-matter-party-button').click();
+
+    const dialogA = page.getByRole('dialog', { name: 'إضافة خصم جديد' });
+    await dialogA.getByTestId('inline-party-name-input').fill(frozenName);
+
+    let postNum = 0;
+    await page.route(`**/matters/${matterA.id}`, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      postNum += 1;
+      if (postNum === 2) {
+        expect((await route.fetch()).ok()).toBe(true);
+        await route.abort('failed');
+        return;
+      }
+      await route.continue();
+    });
+
+    await dialogA.getByTestId('inline-party-submit-button').click();
+    await expect(dialogA.getByTestId('inline-party-retry-banner')).toBeVisible();
+    await page.unroute(`**/matters/${matterA.id}`);
+
+    // SPA browser Back preserves FormDrafts in memory while leaving matter A
+    await page.evaluate(() => window.history.back());
+    await expect(page).toHaveURL(/\/matters(\?.*)?$/);
+    await openMatterFromList(matterB.id);
+    await page.locator('#matter-tab-parties').click();
+    await page.getByTestId('open-add-party-modal').click();
+    await page.getByTestId('party-role-select').selectOption('OPPONENT');
+    await page.getByTestId('open-inline-create-matter-party-button').click();
+
+    const dialogB = page.getByRole('dialog', { name: 'إضافة خصم جديد' });
+    await expect(dialogB.getByTestId('inline-party-retry-banner')).toHaveCount(0);
+    await expect(dialogB.getByTestId('inline-party-name-input')).toHaveValue('');
+    await expect(dialogB.getByTestId('inline-party-name-input')).toBeEnabled();
+
+    // Return to matter A via SPA links to prove FormDrafts stayed alive in memory
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.locator('a[href="/matters"]:visible').first().click();
+    await expect(page).toHaveURL(/\/matters(\?.*)?$/);
+    await openMatterFromList(matterA.id);
+    await page.locator('#matter-tab-parties').click();
+    await page.getByTestId('open-add-party-modal').click();
+    await page.getByTestId('party-role-select').selectOption('OPPONENT');
+    await page.getByTestId('open-inline-create-matter-party-button').click();
+
+    const dialogARestored = page.getByRole('dialog', { name: 'إضافة خصم جديد' });
+    await expect(dialogARestored.getByTestId('inline-party-retry-banner')).toBeVisible();
+    await expect(dialogARestored.getByTestId('inline-party-name-input')).toHaveValue(frozenName);
   });
 });
