@@ -367,7 +367,7 @@ export function ReferenceSettingsClient({
           setOfficeSessionExpired(true);
           setOfficePending(true);
           setOfficeError(
-            'انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.'
+            'انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقي الطلب معلقاً؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.'
           );
         } else if (res.code === 'CONCURRENCY_CONFLICT') {
           officePendingRef.current = null;
@@ -375,7 +375,7 @@ export function ReferenceSettingsClient({
           setOfficeConflictPending(true);
           setOfficeIdempotencyKey(generateClientRequestId('off'));
           setOfficeError(
-            'تعارض في التعديل المتزامن: تم تحديث بيانات المكتب من مستخدم أو نافذة أخرى. مسودتك محفوظة؛ يمكنك استعراض وتحديث بأحدث بيانات من الخادم واعتمادها قبل إعادة التعديل.'
+            'البيانات اتعدلت من شاشة تانية. التعديلات ما زالت في هذه الصفحة فقط ولم تُحفظ بعد؛ استعرض أحدث بيانات واعتمدها قبل إعادة التعديل.'
           );
         } else if (
           !res.code ||
@@ -387,8 +387,8 @@ export function ReferenceSettingsClient({
           setOfficeConflictPending(false);
           setOfficeError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
-              : res.error || 'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح أو ابدأ تعديلاً جديداً.'
+              ? 'الطلب لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
+              : res.error || 'تعذّر تأكيد الحفظ. أعد المحاولة بنفس الطلب أو ابدأ تعديلاً جديداً.'
           );
         } else {
           officePendingRef.current = null;
@@ -456,7 +456,7 @@ export function ReferenceSettingsClient({
         if (isAuthRecoveryCode(res.code)) {
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
         }
-        setOfficeError(res.error || 'تعذر جلب أحدث بيانات المكتب من الخادم. تم الاحتفاظ بمسودتك.');
+        setOfficeError(res.error || 'تعذر جلب أحدث بيانات المكتب. تعديلاتك ما زالت في هذه الصفحة.');
         return;
       }
       setReconcilePreview(res.data);
@@ -464,7 +464,7 @@ export function ReferenceSettingsClient({
       setOfficeError(
         toLocalizedErrorMessage(
           err,
-          'تعذر الاتصال بالخادم لجلب أحدث البيانات. تم الاحتفاظ بمسودتك.'
+          'تعذر الاتصال لجلب أحدث البيانات. تعديلاتك ما زالت في هذه الصفحة.'
         )
       );
     } finally {
@@ -491,7 +491,7 @@ export function ReferenceSettingsClient({
     setOfficeSessionExpired(false);
     setOfficeError(null);
     setOfficeIdempotencyKey(generateClientRequestId('off'));
-    setOfficeMessage('تم تحديث البيانات بأحدث نسخة من الخادم بنجاح.');
+    setOfficeMessage('تم تحديث البيانات بأحدث نسخة بنجاح.');
     router.refresh();
   };
 
@@ -538,7 +538,7 @@ export function ReferenceSettingsClient({
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setItemSessionExpired(true);
           setItemPending(true);
-          setCreateItemError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
+          setCreateItemError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقي الطلب معلقاً؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
         } else if (
           !res.code ||
           res.code === 'INTERNAL_ERROR' ||
@@ -548,8 +548,8 @@ export function ReferenceSettingsClient({
           setItemPending(true);
           setCreateItemError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
-              : res.error || 'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية مجمّدة.'
+              ? 'الطلب لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
+              : res.error || 'تعذّر تأكيد الحفظ. أُبقي الطلب معلقاً.'
           );
         } else {
           itemPendingRef.current = null;
@@ -663,7 +663,7 @@ export function ReferenceSettingsClient({
         if (isAuthRecoveryCode(res.code)) {
           setEditItemSessionExpired(true);
           setEditItemPending(true);
-          setEditItemError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
+          setEditItemError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقي الطلب معلقاً؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
         } else if (res.code === 'CONCURRENCY_CONFLICT') {
           editPendingRef.current = null;
@@ -680,8 +680,8 @@ export function ReferenceSettingsClient({
           setEditItemPending(true);
           setEditItemError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
-              : res.error || 'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية مجمّدة.'
+              ? 'الطلب لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
+              : res.error || 'تعذّر تأكيد الحفظ. أُبقي الطلب معلقاً.'
           );
         } else {
           editPendingRef.current = null;
@@ -738,12 +738,12 @@ export function ReferenceSettingsClient({
         if (isAuthRecoveryCode(res.code)) {
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
         }
-        setEditItemError(res.error || 'تعذر جلب أحدث بيانات العنصر من الخادم. تم الاحتفاظ بمسودتك.');
+        setEditItemError(res.error || 'تعذر جلب أحدث بيانات العنصر. تعديلاتك ما زالت في هذه الصفحة.');
         return;
       }
       const latest = res.data.find((i) => i.id === editingItem.id);
       if (!latest) {
-        setEditItemError('تعذر العثور على هذا العنصر على الخادم.');
+        setEditItemError('تعذر العثور على هذا العنصر.');
         return;
       }
       setEditReconcilePreview(latest);
@@ -751,7 +751,7 @@ export function ReferenceSettingsClient({
       setEditItemError(
         toLocalizedErrorMessage(
           err,
-          'تعذر الاتصال بالخادم لجلب أحدث البيانات. تم الاحتفاظ بمسودتك.'
+          'تعذر الاتصال لجلب أحدث البيانات. تعديلاتك ما زالت في هذه الصفحة.'
         )
       );
     } finally {
@@ -831,7 +831,7 @@ export function ReferenceSettingsClient({
           setToggleSessionExpired(true);
           setTogglePending(true);
           setTogglePendingItem(op.item);
-          setToggleItemError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت عملية تعديل الحالة مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
+          setToggleItemError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقي طلب تعديل الحالة معلقاً؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
         } else if (
           !res.code ||
@@ -843,8 +843,8 @@ export function ReferenceSettingsClient({
           setTogglePendingItem(op.item);
           setToggleItemError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'عملية تعديل الحالة قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
-              : res.error || 'لم يتأكد وصول عملية تعديل الحالة إلى الخادم. أُبقيت العملية مجمّدة.'
+              ? 'طلب تعديل الحالة لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
+              : res.error || 'تعذّر تأكيد تعديل الحالة. أُبقي الطلب معلقاً.'
           );
         } else {
           if (togglePendingRef.current?.key === op.key) {
@@ -936,7 +936,7 @@ export function ReferenceSettingsClient({
             <span>تعذر تحميل بعض الجداول المرجعية بالكامل</span>
           </div>
           <p className="leading-relaxed">
-            حدث خطأ أثناء استرجاع البيانات المرجعية من الخادم. يمكنك إعادة تحميل الصفحة.
+            حدث خطأ أثناء استرجاع البيانات المرجعية. يمكنك إعادة تحميل الصفحة.
           </p>
           <button
             type="button"
@@ -1065,7 +1065,7 @@ export function ReferenceSettingsClient({
                 <span>انتهت صلاحية الجلسة أو يلزم استكمال التحقق</span>
               </div>
               <p className="leading-relaxed">
-                تم الحفاظ على بيانات المكتب في الذاكرة. يرجى تسجيل الدخول أو إكمال التحقق الثنائي في نافذة جديدة
+                بيانات المكتب ما زالت في هذه الصفحة فقط ولم تُحفظ بعد — لا تغلق الصفحة. يرجى تسجيل الدخول أو إكمال التحقق الثنائي في نافذة جديدة
                 ثم العودة والضغط على &quot;إعادة محاولة الحفظ&quot;.
               </p>
               <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -1108,14 +1108,14 @@ export function ReferenceSettingsClient({
               className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-amber-950 space-y-3 text-xs"
             >
               <div className="flex items-center gap-2 font-bold text-sm">
-                <span>تعارض في التعديل المتزامن: بيانات أحدث موجودة على الخادم</span>
+                <span>البيانات اتعدلت من شاشة تانية</span>
               </div>
               <p className="leading-relaxed">
-                تم تحديث بيانات المكتب من مستخدم أو نافذة أخرى. مسودتك المحلية محفوظة. استعرض بيانات الخادم ثم اعتمدها لبدء تعديل من النسخة الحالية.
+                تم تحديث بيانات المكتب من شاشة أخرى. تعديلاتك ما زالت في هذه الصفحة فقط ولم تُحفظ بعد. استعرض أحدث بيانات ثم اعتمدها لبدء التعديل من جديد.
               </p>
               {reconcilePreview ? (
                 <div data-testid="office-reconcile-preview" className="p-3 bg-white border border-amber-200 rounded-[9px] space-y-2">
-                  <div className="font-semibold text-amber-900">البيانات الحالية على الخادم (النسخة {reconcilePreview.version}):</div>
+                  <div className="font-semibold text-amber-900">البيانات الحالية المحفوظة:</div>
                   <div className="grid grid-cols-2 gap-2 text-[11px] text-gray-700">
                     <div><span className="font-medium">الاسم:</span> {reconcilePreview.officeName}</div>
                     <div><span className="font-medium">الهاتف:</span> {reconcilePreview.phone ? <bdi dir="ltr">{reconcilePreview.phone}</bdi> : '—'}</div>
@@ -1132,7 +1132,7 @@ export function ReferenceSettingsClient({
                       disabled={isSavingOffice || isReconcilingOffice}
                       className="px-3 py-1.5 bg-[#15594B] hover:bg-[#114252] text-white font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-1"
                     >
-                      تأكيد اعتماد بيانات الخادم
+                      تأكيد اعتماد البيانات الحالية
                     </button>
                     <button
                       type="button"
@@ -1154,7 +1154,7 @@ export function ReferenceSettingsClient({
                     data-testid="office-reconcile-server-button"
                     className="px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-semibold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   >
-                    {isReconcilingOffice ? 'جارٍ جلب بيانات الخادم...' : 'استعراض وتحديث بأحدث بيانات من الخادم'}
+                    {isReconcilingOffice ? 'جارٍ جلب البيانات...' : 'استعراض وتحديث بأحدث بيانات'}
                   </button>
                 </div>
               )}
@@ -1172,7 +1172,7 @@ export function ReferenceSettingsClient({
                 <span>العملية الأصلية معلّقة بانتظار نتيجة مؤكدة</span>
               </div>
               <p className="leading-relaxed">
-                أُبقيت العملية بنفس المفتاح والبيانات المجمّدة. أعد المحاولة بنفس المفتاح أو ابدأ تعديلاً جديداً.
+                تم إبقاء الطلب بنفس بياناته. أعد المحاولة بنفس الطلب أو ابدأ تعديلاً جديداً.
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1412,7 +1412,7 @@ export function ReferenceSettingsClient({
                 <span>انتهت صلاحية الجلسة أو يلزم استكمال التحقق</span>
               </div>
               <p className="leading-relaxed">
-                تم الحفاظ على بيانات العنصر في الذاكرة. يرجى تسجيل الدخول أو إكمال التحقق الثنائي في نافذة جديدة
+                بيانات العنصر ما زالت في هذه الصفحة فقط ولم تُحفظ بعد — لا تغلق الصفحة. يرجى تسجيل الدخول أو إكمال التحقق الثنائي في نافذة جديدة
                 ثم العودة والضغط على &quot;إعادة محاولة الإضافة&quot;.
               </p>
               <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -1467,7 +1467,7 @@ export function ReferenceSettingsClient({
                 <span>عملية الإضافة معلّقة بانتظار نتيجة مؤكدة</span>
               </div>
               <p className="leading-relaxed">
-                أُبقيت العملية بنفس المفتاح والبيانات المجمّدة.
+                تم إبقاء الطلب بنفس بياناته.
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1512,7 +1512,7 @@ export function ReferenceSettingsClient({
                 <span>انتهت صلاحية الجلسة أثناء تعديل حالة العنصر</span>
               </div>
               <p className="leading-relaxed">
-                أُبقيت عملية تعديل الحالة مجمّدة بنفس المفتاح. سجّل الدخول في نافذة جديدة ثم أعد المحاولة.
+                تم إبقاء طلب تعديل الحالة معلقاً بنفس بياناته. سجّل الدخول في نافذة جديدة ثم أعد المحاولة.
               </p>
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <a
@@ -1561,7 +1561,7 @@ export function ReferenceSettingsClient({
                 <span>عملية تعديل الحالة معلّقة بانتظار نتيجة مؤكدة</span>
               </div>
               <p className="leading-relaxed">
-                أُبقيت عملية تعديل حالة العنصر مجمّدة بنفس المفتاح الأصلي.
+                تم إبقاء طلب تعديل حالة العنصر معلقاً بنفس بياناته.
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1897,15 +1897,15 @@ export function ReferenceSettingsClient({
                 className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-amber-950 space-y-2.5 text-xs"
               >
                 <div className="font-bold text-sm">
-                  تعارض في التعديل المتزامن: بيانات أحدث موجودة على الخادم
+                  البيانات اتعدلت من شاشة تانية
                 </div>
                 <p className="leading-relaxed">
-                  تم تحديث هذا العنصر المرجعي من مستخدم أو نافذة أخرى. مسودتك المحلية محفوظة. استعرض بيانات الخادم ثم اعتمدها لبدء تعديل من النسخة الحالية.
+                  تم تحديث هذا العنصر المرجعي من شاشة أخرى. تعديلاتك ما زالت في هذه الصفحة فقط ولم تُحفظ بعد. استعرض أحدث بيانات ثم اعتمدها لبدء التعديل من جديد.
                 </p>
                 {editReconcilePreview ? (
                   <div data-testid="edit-item-reconcile-preview" className="p-2.5 bg-white border border-amber-200 rounded-[9px] space-y-2">
                     <div className="font-semibold text-amber-900">
-                      البيانات الحالية على الخادم (النسخة {editReconcilePreview.version}):
+                      البيانات الحالية المحفوظة:
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-gray-700">
                       <div><span className="font-medium">الاسم:</span> {editReconcilePreview.name}</div>
@@ -1921,7 +1921,7 @@ export function ReferenceSettingsClient({
                         disabled={isSavingEditItem || isReconcilingEditItem}
                         className="px-3 py-1.5 bg-[#15594B] hover:bg-[#114252] text-white font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-1"
                       >
-                        تأكيد اعتماد بيانات الخادم
+                        تأكيد اعتماد البيانات الحالية
                       </button>
                       <button
                         type="button"
@@ -1943,7 +1943,7 @@ export function ReferenceSettingsClient({
                       data-testid="edit-item-reconcile-server-button"
                       className="px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-semibold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     >
-                      {isReconcilingEditItem ? 'جارٍ جلب بيانات الخادم...' : 'استعراض وتحديث بأحدث بيانات من الخادم'}
+                      {isReconcilingEditItem ? 'جارٍ جلب البيانات...' : 'استعراض وتحديث بأحدث بيانات'}
                     </button>
                   </div>
                 )}

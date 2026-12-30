@@ -161,7 +161,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
         return;
       }
       if (!opts?.preserveError) {
-        setErrorMsg('تعذر الاتصال بالخادم لتحميل الدفعة.');
+        setErrorMsg('تعذر الاتصال لتحميل الدفعة.');
       }
     } finally {
       if (seq === loadSeqRef.current) {
@@ -216,7 +216,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
       setSuccessMsg('تمت المعاينة الخاصة بنجاح دون إنشاء أي سجلات فعلية بعد.');
       await refreshBatchList();
     } catch {
-      setErrorMsg('تعذر الاتصال بالخادم أثناء معاينة الملف.');
+      setErrorMsg('تعذر الاتصال أثناء معاينة الملف.');
     } finally {
       setIsPreviewing(false);
     }
@@ -263,7 +263,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
             setActiveBatch(checkData.batch);
             if (res.status >= 500 || res.status === 409) {
               setCommitRecoveryNote(
-                'تم التحقق من الحالة الفعلية المحفوظة في قاعدة البيانات. الصفوف غير المعتمدة لم تُكتب ويمكنك إعادة المحاولة بنفس مفتاح عدم التكرار.'
+                'تم التحقق من الحالة المحفوظة بالفعل. الصفوف غير المعتمدة لم تُكتب، ويمكنك إعادة المحاولة بنفس الطلب.'
               );
             }
           }
@@ -298,11 +298,11 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
         if (checkRes.ok && checkData?.success && checkData.batch) {
           setActiveBatch(checkData.batch);
           setCommitRecoveryNote(
-            'تم عرض النتائج الفعلية المسجلة بالخادم. أعد المحاولة بنفس المفتاح لاستكمال أي صفوف متبقية دون تكرار.'
+            'تم عرض النتائج المسجلة بالفعل. أعد المحاولة بنفس الطلب لاستكمال أي صفوف متبقية دون تكرار.'
           );
         }
       } catch {
-        setCommitRecoveryNote('تعذر التحقق التلقائي من الخادم؛ يرجى تحديث الدفعة قبل إعادة المحاولة.');
+        setCommitRecoveryNote('تعذر التحقق التلقائي؛ يرجى تحديث الدفعة قبل إعادة المحاولة.');
       }
     } finally {
       setIsCommitting(false);
@@ -340,7 +340,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
       setSuccessMsg('تم التراجع الآمن عن الدفعة وتسجيل السبب في سجل المراجعة.');
       await refreshBatchList();
     } catch {
-      setErrorMsg('تعذر الاتصال بالخادم أثناء تنفيذ التراجع.');
+      setErrorMsg('تعذر الاتصال أثناء تنفيذ التراجع.');
     } finally {
       setIsRollingBack(false);
     }
@@ -838,7 +838,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                     className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-[9px] border border-[#15594B] text-[#15594B] hover:bg-[#E8F2ED] text-sm font-bold focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   >
                     <IconRefresh className="w-4 h-4 shrink-0" />
-                    <span>إعادة المحاولة بنفس مفتاح عدم التكرار</span>
+                    <span>إعادة المحاولة بنفس الطلب</span>
                   </button>
                 )}
               </div>

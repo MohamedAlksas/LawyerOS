@@ -31,6 +31,7 @@ import {
   IconWallet,
 } from '@/components/stitch-icons';
 import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
+import { shouldShowEverydayScanAlert } from '@/components/documents/document-ui-helpers';
 import { HEARING_STATUS_CLASSES, HEARING_STATUS_LABELS } from '@/components/hearings/hearing-ui-types';
 import { ScheduleHearingModal } from '@/components/hearings/schedule-hearing-modal';
 import type { MatterDetailExtrasDTO } from '@/modules/matters';
@@ -587,7 +588,7 @@ export function MatterDetailClient({
       isProceedingLifecycleSubmitting ||
       Boolean(pendingLifecycleOp)
     ) {
-      setActionError('يرجى إتمام أو حسم العملية النشطة أو المجمّدة قبل الانتقال إلى تبويب آخر.');
+      setActionError('يرجى إتمام أو حسم الطلب النشط أو المعلق قبل الانتقال إلى تبويب آخر.');
       return false;
     }
     if (!canLeavePage()) {
@@ -944,7 +945,7 @@ export function MatterDetailClient({
   const openArchiveMatterModal = () => {
     if (pendingLifecycleOpRef.current && pendingLifecycleOpRef.current.kind !== 'archiveMatter') {
       setActionMessage(null);
-      setActionError(`توجد عملية مجمّدة أخرى لم تُحسم بعد (${pendingLifecycleOpRef.current.description}). يرجى حسمها أولاً.`);
+      setActionError(`توجد عملية معلقة أخرى لم تُحسم بعد (${pendingLifecycleOpRef.current.description}). يرجى حسمها أولاً.`);
       return;
     }
     setActionError(null);
@@ -969,7 +970,7 @@ export function MatterDetailClient({
   const openReopenMatterModal = () => {
     if (pendingLifecycleOpRef.current && pendingLifecycleOpRef.current.kind !== 'reopenMatter') {
       setActionMessage(null);
-      setActionError(`توجد عملية مجمّدة أخرى لم تُحسم بعد (${pendingLifecycleOpRef.current.description}). يرجى حسمها أولاً.`);
+      setActionError(`توجد عملية معلقة أخرى لم تُحسم بعد (${pendingLifecycleOpRef.current.description}). يرجى حسمها أولاً.`);
       return;
     }
     setActionError(null);
@@ -1004,7 +1005,7 @@ export function MatterDetailClient({
       )
     ) {
       setActionMessage(null);
-      setActionError(`توجد عملية مجمّدة أخرى لم تُحسم بعد (${pendingLifecycleOpRef.current.description}). يرجى حسمها أولاً.`);
+      setActionError(`توجد عملية معلقة أخرى لم تُحسم بعد (${pendingLifecycleOpRef.current.description}). يرجى حسمها أولاً.`);
       return;
     }
     setActionError(null);
@@ -1094,7 +1095,7 @@ export function MatterDetailClient({
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
             updatePendingAssocOp(op);
           }
-          setPartyActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
+          setPartyActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقي الطلب معلقاً؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
         } else if (
           !res.code ||
           res.code === 'INTERNAL_ERROR' ||
@@ -1106,8 +1107,8 @@ export function MatterDetailClient({
           }
           setPartyActionError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
-              : res.error || 'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية مجمّدة.'
+              ? 'الطلب لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
+              : res.error || 'تعذّر تأكيد الحفظ. أُبقي الطلب معلقاً.'
           );
         } else {
           if (pendingAssocOpRef.current?.key === op.key) {
@@ -1213,7 +1214,7 @@ export function MatterDetailClient({
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
             updatePendingAssocOp(op);
           }
-          setPartyActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
+          setPartyActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقي الطلب معلقاً؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
         } else if (
           !res.code ||
           res.code === 'INTERNAL_ERROR' ||
@@ -1225,8 +1226,8 @@ export function MatterDetailClient({
           }
           setPartyActionError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
-              : res.error || 'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية مجمّدة.'
+              ? 'الطلب لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
+              : res.error || 'تعذّر تأكيد الحفظ. أُبقي الطلب معلقاً.'
           );
         } else {
           if (pendingAssocOpRef.current?.key === op.key) {
@@ -1315,7 +1316,7 @@ export function MatterDetailClient({
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
             updatePendingAssocOp(op);
           }
-          setPartyActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
+          setPartyActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقي الطلب معلقاً؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
         } else if (
           !res.code ||
           res.code === 'INTERNAL_ERROR' ||
@@ -1327,8 +1328,8 @@ export function MatterDetailClient({
           }
           setPartyActionError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
-              : res.error || 'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية مجمّدة.'
+              ? 'الطلب لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
+              : res.error || 'تعذّر تأكيد الحفظ. أُبقي الطلب معلقاً.'
           );
         } else {
           if (pendingAssocOpRef.current?.key === op.key) {
@@ -1458,7 +1459,7 @@ export function MatterDetailClient({
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
             updatePendingAssocOp(op);
           }
-          setPoaActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
+          setPoaActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقي الطلب معلقاً؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
         } else if (
           !res.code ||
           res.code === 'INTERNAL_ERROR' ||
@@ -1470,8 +1471,8 @@ export function MatterDetailClient({
           }
           setPoaActionError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
-              : res.error || 'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية مجمّدة.'
+              ? 'الطلب لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
+              : res.error || 'تعذّر تأكيد الحفظ. أُبقي الطلب معلقاً.'
           );
         } else {
           if (pendingAssocOpRef.current?.key === op.key) {
@@ -1566,7 +1567,7 @@ export function MatterDetailClient({
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
             updatePendingAssocOp(op);
           }
-          setActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
+          setActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقي الطلب معلقاً؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
         } else if (
           !res.code ||
           res.code === 'INTERNAL_ERROR' ||
@@ -1578,8 +1579,8 @@ export function MatterDetailClient({
           }
           setActionError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
-              : res.error || 'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية مجمّدة.'
+              ? 'الطلب لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
+              : res.error || 'تعذّر تأكيد الحفظ. أُبقي الطلب معلقاً.'
           );
         } else {
           if (pendingAssocOpRef.current?.key === op.key) {
@@ -1692,7 +1693,7 @@ export function MatterDetailClient({
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
           updatePendingLifecycleOp(op);
           setLifecycleSessionExpired(true);
-          setLifecycleError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة بنفس المفتاح.');
+          setLifecycleError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقي الطلب معلقاً؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة بنفس الطلب.');
         } else if (
           !res.code ||
           res.code === 'INTERNAL_ERROR' ||
@@ -1703,8 +1704,8 @@ export function MatterDetailClient({
           updatePendingLifecycleOp(op);
           setLifecycleError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
-              : res.error || 'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.'
+              ? 'الطلب لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
+              : res.error || 'تعذّر تأكيد الحفظ. أُبقي الطلب معلقاً؛ يمكنك إعادة المحاولة.'
           );
         } else {
           setLifecycleSessionExpired(false);
@@ -1729,7 +1730,7 @@ export function MatterDetailClient({
     } catch (err: unknown) {
       if (!lifecycleDraft.isCurrent()) return;
       updatePendingLifecycleOp(op);
-      setLifecycleError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.'));
+      setLifecycleError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال. أُبقي الطلب معلقاً؛ يمكنك إعادة المحاولة.'));
     } finally {
       lifecycleSubmittingRef.current = false;
       setIsLifecycleSubmitting(false);
@@ -1745,7 +1746,7 @@ export function MatterDetailClient({
         await executeArchiveMatter(pendingLifecycleOpRef.current as Extract<LifecycleOp, { kind: 'archiveMatter' }>);
         return;
       }
-      setLifecycleError(`توجد عملية مجمّدة أخرى لم تُحسم بعد (${pendingLifecycleOpRef.current.description}).`);
+      setLifecycleError(`توجد عملية معلقة أخرى لم تُحسم بعد (${pendingLifecycleOpRef.current.description}).`);
       return;
     }
 
@@ -1795,7 +1796,7 @@ export function MatterDetailClient({
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
           updatePendingLifecycleOp(op);
           setLifecycleSessionExpired(true);
-          setLifecycleError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة بنفس المفتاح.');
+          setLifecycleError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقي الطلب معلقاً؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة بنفس الطلب.');
         } else if (
           !res.code ||
           res.code === 'INTERNAL_ERROR' ||
@@ -1806,8 +1807,8 @@ export function MatterDetailClient({
           updatePendingLifecycleOp(op);
           setLifecycleError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
-              : res.error || 'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.'
+              ? 'الطلب لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
+              : res.error || 'تعذّر تأكيد الحفظ. أُبقي الطلب معلقاً؛ يمكنك إعادة المحاولة.'
           );
         } else {
           setLifecycleSessionExpired(false);
@@ -1832,7 +1833,7 @@ export function MatterDetailClient({
     } catch (err: unknown) {
       if (!lifecycleDraft.isCurrent()) return;
       updatePendingLifecycleOp(op);
-      setLifecycleError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.'));
+      setLifecycleError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال. أُبقي الطلب معلقاً؛ يمكنك إعادة المحاولة.'));
     } finally {
       lifecycleSubmittingRef.current = false;
       setIsLifecycleSubmitting(false);
@@ -1848,7 +1849,7 @@ export function MatterDetailClient({
         await executeReopenMatter(pendingLifecycleOpRef.current as Extract<LifecycleOp, { kind: 'reopenMatter' }>);
         return;
       }
-      setLifecycleError(`توجد عملية مجمّدة أخرى لم تُحسم بعد (${pendingLifecycleOpRef.current.description}).`);
+      setLifecycleError(`توجد عملية معلقة أخرى لم تُحسم بعد (${pendingLifecycleOpRef.current.description}).`);
       return;
     }
 
@@ -1898,7 +1899,7 @@ export function MatterDetailClient({
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
           updatePendingLifecycleOp(op);
           setLifecycleSessionExpired(true);
-          setProceedingLifecycleError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة بنفس المفتاح.');
+          setProceedingLifecycleError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقي الطلب معلقاً؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة بنفس الطلب.');
         } else if (
           !res.code ||
           res.code === 'INTERNAL_ERROR' ||
@@ -1909,8 +1910,8 @@ export function MatterDetailClient({
           updatePendingLifecycleOp(op);
           setProceedingLifecycleError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
-              : res.error || 'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.'
+              ? 'الطلب لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
+              : res.error || 'تعذّر تأكيد الحفظ. أُبقي الطلب معلقاً؛ يمكنك إعادة المحاولة.'
           );
         } else {
           setLifecycleSessionExpired(false);
@@ -1940,7 +1941,7 @@ export function MatterDetailClient({
     } catch (err: unknown) {
       if (!lifecycleDraft.isCurrent()) return;
       updatePendingLifecycleOp(op);
-      setProceedingLifecycleError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.'));
+      setProceedingLifecycleError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال. أُبقي الطلب معلقاً؛ يمكنك إعادة المحاولة.'));
     } finally {
       procLifecycleSubmittingRef.current = false;
       setIsProceedingLifecycleSubmitting(false);
@@ -1959,7 +1960,7 @@ export function MatterDetailClient({
         await executeArchiveProceeding(pendingLifecycleOpRef.current as Extract<LifecycleOp, { kind: 'archiveProceeding' }>);
         return;
       }
-      setProceedingLifecycleError(`توجد عملية مجمّدة أخرى لم تُحسم بعد (${pendingLifecycleOpRef.current.description}).`);
+      setProceedingLifecycleError(`توجد عملية معلقة أخرى لم تُحسم بعد (${pendingLifecycleOpRef.current.description}).`);
       return;
     }
 
@@ -2011,7 +2012,7 @@ export function MatterDetailClient({
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
           updatePendingLifecycleOp(op);
           setLifecycleSessionExpired(true);
-          setProceedingLifecycleError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة بنفس المفتاح.');
+          setProceedingLifecycleError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقي الطلب معلقاً؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة بنفس الطلب.');
         } else if (
           !res.code ||
           res.code === 'INTERNAL_ERROR' ||
@@ -2022,8 +2023,8 @@ export function MatterDetailClient({
           updatePendingLifecycleOp(op);
           setProceedingLifecycleError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
-              : res.error || 'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.'
+              ? 'الطلب لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
+              : res.error || 'تعذّر تأكيد الحفظ. أُبقي الطلب معلقاً؛ يمكنك إعادة المحاولة.'
           );
         } else {
           setLifecycleSessionExpired(false);
@@ -2052,7 +2053,7 @@ export function MatterDetailClient({
     } catch (err: unknown) {
       if (!lifecycleDraft.isCurrent()) return;
       updatePendingLifecycleOp(op);
-      setProceedingLifecycleError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.'));
+      setProceedingLifecycleError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال. أُبقي الطلب معلقاً؛ يمكنك إعادة المحاولة.'));
     } finally {
       procLifecycleSubmittingRef.current = false;
       setIsProceedingLifecycleSubmitting(false);
@@ -2071,7 +2072,7 @@ export function MatterDetailClient({
         await executeReopenProceeding(pendingLifecycleOpRef.current as Extract<LifecycleOp, { kind: 'reopenProceeding' }>);
         return;
       }
-      setProceedingLifecycleError(`توجد عملية مجمّدة أخرى لم تُحسم بعد (${pendingLifecycleOpRef.current.description}).`);
+      setProceedingLifecycleError(`توجد عملية معلقة أخرى لم تُحسم بعد (${pendingLifecycleOpRef.current.description}).`);
       return;
     }
 
@@ -2339,7 +2340,7 @@ export function MatterDetailClient({
               <span>عملية غير محسومة قيد الانتظار: {pendingLifecycleOp.description}</span>
             </div>
             <p className="text-amber-800">
-              لم يتأكد اكتمال العملية على الخادم. أُبقيت العملية مجمّدة بنفس المفتاح والسبب الأصلي.
+              تعذّر تأكيد اكتمال العملية. أُبقي الطلب معلقاً بنفس السبب والبيانات.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -2471,7 +2472,7 @@ export function MatterDetailClient({
             <span>انتهت صلاحية الجلسة أو يلزم استكمال التحقق أثناء تعديل العلاقات</span>
           </div>
           <p className="leading-relaxed">
-            تم الحفاظ على العملية الأصلية ({pendingAssocOp?.description || 'العملية'}) مجمّدة بنفس المفتاح. سجّل الدخول في نافذة جديدة ثم اضغط على زر إعادة المحاولة لإتمام العملية دون تكرار.
+            تم إبقاء الطلب الأصلي ({pendingAssocOp?.description || 'العملية'}) معلقاً بنفس بياناته. سجّل الدخول في نافذة جديدة ثم اضغط على زر إعادة المحاولة لإتمامه دون تكرار.
           </p>
           <div className="flex items-center gap-3 pt-1">
             <a
@@ -2522,7 +2523,7 @@ export function MatterDetailClient({
             <span>عملية ({pendingAssocOp.description}) معلّقة بانتظار نتيجة مؤكدة</span>
           </div>
           <p className="leading-relaxed">
-            أُبقيت العملية بنفس المفتاح الأصلي لمنع التكرار. أعد المحاولة للتأكد من النتيجة.
+            أُبقي الطلب بنفس بياناته لمنع التكرار. أعد المحاولة للتأكد من النتيجة.
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -2918,7 +2919,9 @@ export function MatterDetailClient({
                       >
                         <div className="min-w-0 flex-1">
                           <div className="text-[0.92rem] font-semibold text-[#162E2A] truncate">{doc.title}</div>
-                          <div className="text-[0.8rem] text-[#586E68]">{doc.scanStatusLabel}</div>
+                          {shouldShowEverydayScanAlert(doc.scanStatus) && (
+                            <div className="text-[0.8rem] text-[#586E68]">{doc.scanStatusLabel}</div>
+                          )}
                         </div>
                         <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
                       </Link>
@@ -4032,7 +4035,9 @@ export function MatterDetailClient({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="text-sm font-semibold text-[#162E2A] truncate">{doc.title}</div>
-                      <div className="text-xs text-[#586E68]">{doc.scanStatusLabel}</div>
+                      {shouldShowEverydayScanAlert(doc.scanStatus) && (
+                        <div className="text-xs text-[#586E68]">{doc.scanStatusLabel}</div>
+                      )}
                     </div>
                     <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
                   </Link>
@@ -4240,7 +4245,7 @@ export function MatterDetailClient({
                 data-testid="frozen-reason-notice"
                 className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-amber-900 font-medium"
               >
-                <span>العملية مجمّدة بنفس مفتاح الطلب والسبب الأصلي لضمان عدم التكرار. لا يمكن تعديل السبب أثناء إعادة المحاولة.</span>
+                <span>الطلب معلق بنفس البيانات والسبب الأصلي لضمان عدم التكرار. لا يمكن تعديل السبب أثناء إعادة المحاولة.</span>
                 <div className="flex flex-wrap items-center gap-2">
                   {lifecycleSessionExpired && (
                     <NextLink
@@ -4374,7 +4379,7 @@ export function MatterDetailClient({
                 data-testid="frozen-reason-notice"
                 className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-sky-50 border border-sky-300 rounded-[9px] text-xs text-sky-900 font-medium"
               >
-                <span>العملية مجمّدة بنفس مفتاح الطلب والسبب الأصلي لضمان عدم التكرار. لا يمكن تعديل السبب أثناء إعادة المحاولة.</span>
+                <span>الطلب معلق بنفس البيانات والسبب الأصلي لضمان عدم التكرار. لا يمكن تعديل السبب أثناء إعادة المحاولة.</span>
                 <div className="flex flex-wrap items-center gap-2">
                   {lifecycleSessionExpired && (
                     <NextLink
@@ -4516,7 +4521,7 @@ export function MatterDetailClient({
                   data-testid="frozen-reason-notice"
                   className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-amber-900 font-medium"
                 >
-                  <span>العملية مجمّدة بنفس مفتاح الطلب والسبب الأصلي لضمان عدم التكرار. لا يمكن تعديل السبب أثناء إعادة المحاولة.</span>
+                  <span>الطلب معلق بنفس البيانات والسبب الأصلي لضمان عدم التكرار. لا يمكن تعديل السبب أثناء إعادة المحاولة.</span>
                   <div className="flex flex-wrap items-center gap-2">
                     {lifecycleSessionExpired && (
                       <NextLink

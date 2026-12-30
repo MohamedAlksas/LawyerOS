@@ -716,7 +716,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                   وثيقة إثبات الهوية (اختياري)
                 </span>
                 <p className="text-xs text-[#586B65] mt-0.5">
-                  تُشفر بيانات الهوية الحساسة خادمياً بخوارزمية <bdi dir="ltr">AES-256-GCM</bdi> ولا تُخزن نصاً صريحاً.
+                  تُحفظ بيانات الهوية بشكل محمي ومشفّر، ولا يظهر الرقم الكامل إلا عند الطلب.
                 </p>
               </div>
 

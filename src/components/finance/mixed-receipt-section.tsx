@@ -510,7 +510,7 @@ export function MixedReceiptSection({
         .catch(() => {
           if (gen === targetGenRef.current && !controller.signal.aborted) {
             setTargetLoadError(true);
-            setErrorMessage('تعذر الاتصال بالخادم لتحميل بنود الملف المختار.');
+            setErrorMessage('تعذر الاتصال لتحميل بنود الملف المختار.');
           }
         })
         .finally(() => {
@@ -1325,7 +1325,7 @@ export function MixedReceiptSection({
               className="p-3 rounded-[9px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
             >
               <p className="font-bold">
-                تنبيه: قد يكون الخادم قد سجّل هذا الإيصال المجمع أثناء انقطاع الاتصال. تحقق من السجل المالي قبل إلغاء المحاولة وإصدار مفتاح جديد.
+                تنبيه: قد يكون هذا الإيصال المجمع قد سُجّل أثناء انقطاع الاتصال. أعد المحاولة بنفس الطلب أولاً، وتحقق من السجل المالي قبل إلغاء المحاولة وبدء طلب جديد.
               </p>
               <div className="flex flex-wrap gap-2 justify-end">
                 <button

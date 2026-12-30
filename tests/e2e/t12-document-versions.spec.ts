@@ -355,6 +355,7 @@ test.describe('T12 E2E: Document Versions, Paper Originals, Links & Search', () 
 
       await expect(page.getByTestId('version-upload-success')).toContainText('الإصدار رقم 2');
       await expect(page.getByTestId('detail-current-version-badge')).toContainText('الإصدار الحالي: 2');
+      await page.getByRole('button', { name: 'تفاصيل فنية للملف' }).first().click();
       await expect(page.getByTestId('detail-sha256')).toContainText(v2Hash);
       await expect(page.getByTestId('version-current-badge-2')).toHaveText('الحالي');
       await expect(page.getByTestId('version-scan-badge-2')).toContainText(UNSCANNED_POLICY_NOTICE_AR);

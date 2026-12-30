@@ -11,13 +11,11 @@ import type {
   AgendaHearingItemDTO,
   HomeActiveMatterDTO,
   HomeOverviewDTO,
-  HomePrintTasksPageDTO,
   HomeTaskItemDTO,
 } from '@/modules/productivity/productivity-types';
 import { formatCairoDateArabic, formatCairoInstantArabic } from '@/lib/cairo-date';
 import { formatEgpPiastres } from '@/lib/egp-money';
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
-import { validateAssembledPrintSnapshot } from '@/lib/home-print-consistency';
 import { resolvePinnedMattersInBatches } from '@/lib/pinned-matters-batch';
 import { CourtElevationArt } from '@/components/diwan-artwork';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
@@ -47,7 +45,6 @@ import {
   IconDeadline,
   IconFolder,
   IconGavel,
-  IconPrint,
   IconRefresh,
   IconStar,
   IconTask,
@@ -151,48 +148,6 @@ export function DiwanHomeView({
   });
   const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
 
-  // R06: Full-day print tasks fetch state (invalidated unconditionally on overview mutation)
-  const [overviewRevision, setOverviewRevision] = useState(0);
-  const overviewRevisionRef = useRef(0);
-  const [printTasksState, setPrintTasksState] = useState<{
-    status: 'idle' | 'loading' | 'complete' | 'error';
-    cairoDate: string | null;
-    snapshotRevision: number;
-    items: HomeTaskItemDTO[];
-    total: number;
-    completedCount: number;
-    error: string | null;
-  }>({
-    status: 'idle',
-    cairoDate: null,
-    snapshotRevision: -1,
-    items: [],
-    total: 0,
-    completedCount: 0,
-    error: null,
-  });
-  const printAbortRef = useRef<AbortController | null>(null);
-  const printSeqRef = useRef(0);
-
-  const invalidatePrintSnapshot = useCallback(() => {
-    printAbortRef.current?.abort();
-    printSeqRef.current += 1;
-    setPrintTasksState({
-      status: 'idle',
-      cairoDate: null,
-      snapshotRevision: -1,
-      items: [],
-      total: 0,
-      completedCount: 0,
-      error: null,
-    });
-  }, []);
-
-  const bumpOverviewRevision = useCallback(() => {
-    overviewRevisionRef.current += 1;
-    setOverviewRevision(overviewRevisionRef.current);
-  }, []);
-
   // R07: Resolved pinned matters outside recent top-12 slice (actor-scoped in memory only)
   const [resolvedPinnedMap, setResolvedPinnedMap] = useState<Map<string, MatterListItemDTO>>(() => new Map());
   const [settledPinnedIdsState, setSettledPinnedIdsState] = useState<Set<string>>(() => new Set());
@@ -244,9 +199,7 @@ export function DiwanHomeView({
     return () => {
       isMountedRef.current = false;
       refreshAbortRef.current?.abort();
-      printAbortRef.current?.abort();
       refreshSeqRef.current += 1;
-      printSeqRef.current += 1;
       pinnedSeqRef.current += 1;
     };
   }, []);
@@ -263,14 +216,13 @@ export function DiwanHomeView({
     setTaskError(null);
     setJustCheckedTaskIds((prev) => (prev.size === 0 ? prev : new Set()));
     lastRolloverAttemptDateRef.current = null;
-    invalidatePrintSnapshot();
     setOverview(null);
     // A successful recheck of the same session does not remount the dashboard.
     // Leave a recovery action behind the session lock, never a stale snapshot.
     setLoadError(options?.blockPinnedRetries
       ? 'تعذر التحقق من صلاحية عرض اللوحة. أعد المحاولة لتحميل البيانات.'
       : null);
-  }, [invalidatePrintSnapshot]);
+  }, []);
 
   const refreshHome = useCallback(async (opts?: { silent?: boolean; rolloverForDate?: string }) => {
     refreshAbortRef.current?.abort();
@@ -314,8 +266,6 @@ export function DiwanHomeView({
         setSettledPinnedIdsState((prev) => (prev.size === 0 ? prev : new Set()));
         setPinnedRefreshNonce((n) => n + 1);
       }
-      bumpOverviewRevision();
-      invalidatePrintSnapshot();
     } catch (err) {
       if (controller.signal.aborted || !isMountedRef.current || seq !== refreshSeqRef.current) return;
       setLoadError(toLocalizedErrorMessage(err, 'تعذر تحميل بيانات الرئيسية. يرجى المحاولة مجدداً.'));
@@ -327,7 +277,7 @@ export function DiwanHomeView({
         setIsRefreshing(false);
       }
     }
-  }, [bumpOverviewRevision, clearPrivateHomeState, invalidatePrintSnapshot]);
+  }, [clearPrivateHomeState]);
 
   // R05: Compute skew-safe authoritative Cairo clock and schedule minute/midnight/focus updates
   const authoritativeNowMs = liveNowMs + (timeAnchor.serverMs - timeAnchor.clientAnchorMs);
@@ -551,170 +501,6 @@ export function DiwanHomeView({
     };
   }, [overview, pinnedMatterIds, pinnedRetryNonce, pinnedRefreshNonce]);
 
-  // R06: Fetch ALL pages of today's tasks before triggering window.print()
-  const handlePrintDay = useCallback(async () => {
-    if (!overview) return;
-    printAbortRef.current?.abort();
-    const controller = new AbortController();
-    printAbortRef.current = controller;
-    const seq = ++printSeqRef.current;
-    const targetDate = overview.cairoToday;
-    const targetRevision = overviewRevisionRef.current;
-
-    const triggerPrintAfterPaint = (
-      targetSeq: number,
-      targetController: AbortController,
-      expectedRevision: number
-    ) => {
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => {
-          if (
-            targetSeq === printSeqRef.current &&
-            !targetController.signal.aborted &&
-            overviewRevisionRef.current === expectedRevision
-          ) {
-            window.print();
-          }
-        });
-      });
-    };
-
-    if (overview.todayTasksTotal <= overview.todayTasks.length) {
-      setPrintTasksState({
-        status: 'complete',
-        cairoDate: targetDate,
-        snapshotRevision: targetRevision,
-        items: overview.todayTasks,
-        total: overview.todayTasksTotal,
-        completedCount: overview.todayTasksCompleted,
-        error: null,
-      });
-      triggerPrintAfterPaint(seq, controller, targetRevision);
-      return;
-    }
-
-    setPrintTasksState({
-      status: 'loading',
-      cairoDate: targetDate,
-      snapshotRevision: -1,
-      items: [],
-      total: overview.todayTasksTotal,
-      completedCount: overview.todayTasksCompleted,
-      error: null,
-    });
-
-    try {
-      const pages: HomePrintTasksPageDTO[] = [];
-      const seenIds = new Set<string>();
-      let page = 1;
-      let expectedTotal = overview.todayTasksTotal;
-      let expectedCompleted: number | null = null;
-      let expectedTotalPages = 1;
-      let expectedFingerprint: string | null = null;
-
-      while (page <= expectedTotalPages && page <= 100) {
-        const res = await fetch(
-          `/api/home/print-tasks?date=${encodeURIComponent(targetDate)}&page=${page}&limit=100`,
-          { cache: 'no-store', signal: controller.signal }
-        );
-        const body = (await res.json().catch(() => null)) as ActionResult<HomePrintTasksPageDTO> | null;
-        if (
-          isAuthFailureResponse(res, body && !body.success ? body.code : null) &&
-          typeof window !== 'undefined'
-        ) {
-          window.dispatchEvent(new Event('lawoffice:recheck-session'));
-        }
-        if (
-          controller.signal.aborted ||
-          seq !== printSeqRef.current ||
-          overviewRevisionRef.current !== targetRevision
-        ) {
-          return;
-        }
-        if (!res.ok || !body || !body.success) {
-          throw new LocalizedApiError(
-            body && !body.success ? body.error : 'تعذر تحميل كامل مهام اليوم للطباعة.'
-          );
-        }
-        const pageData = body.data;
-        if (pageData.cairoDate !== targetDate) {
-          throw new LocalizedApiError('تغيّر تاريخ يوم العمل أثناء تجهيز الطباعة. حدّث الصفحة ثم أعد المحاولة.');
-        }
-        const pageFingerprint =
-          typeof pageData.datasetFingerprint === 'string' ? pageData.datasetFingerprint.trim() : '';
-        if (!pageFingerprint) {
-          throw new LocalizedApiError('تغيّرت قائمة مهام اليوم أثناء تجهيز الطباعة. يرجى إعادة المحاولة لتحميل النسخة المحدّثة المتسقة.');
-        }
-        if (page === 1) {
-          expectedTotal = pageData.total;
-          expectedCompleted = pageData.completedCount;
-          expectedTotalPages = pageData.totalPages;
-          expectedFingerprint = pageFingerprint;
-        } else if (
-          pageData.total !== expectedTotal ||
-          pageData.completedCount !== expectedCompleted ||
-          pageData.totalPages !== expectedTotalPages ||
-          pageFingerprint !== expectedFingerprint
-        ) {
-          throw new LocalizedApiError('تغيّرت قائمة مهام اليوم أثناء تجهيز الطباعة. يرجى إعادة المحاولة لتحميل النسخة المحدّثة المتسقة.');
-        }
-        for (const item of pageData.items) {
-          if (seenIds.has(item.id)) {
-            throw new LocalizedApiError('تغيّرت قائمة مهام اليوم أثناء تجهيز الطباعة. يرجى إعادة المحاولة لتحميل النسخة المحدّثة المتسقة.');
-          }
-          seenIds.add(item.id);
-        }
-        pages.push(pageData);
-        if (!pageData.hasMore) break;
-        page += 1;
-      }
-
-      const validation = validateAssembledPrintSnapshot({ targetDate, pages });
-      if (!validation.ok) {
-        throw new LocalizedApiError(validation.message);
-      }
-
-      if (
-        controller.signal.aborted ||
-        seq !== printSeqRef.current ||
-        overviewRevisionRef.current !== targetRevision
-      ) {
-        return;
-      }
-
-      setPrintTasksState({
-        status: 'complete',
-        cairoDate: targetDate,
-        snapshotRevision: targetRevision,
-        items: validation.items,
-        total: validation.total,
-        completedCount: validation.completedCount,
-        error: null,
-      });
-      triggerPrintAfterPaint(seq, controller, targetRevision);
-    } catch (err) {
-      if (
-        controller.signal.aborted ||
-        seq !== printSeqRef.current ||
-        overviewRevisionRef.current !== targetRevision
-      ) {
-        return;
-      }
-      setPrintTasksState({
-        status: 'error',
-        cairoDate: targetDate,
-        snapshotRevision: -1,
-        items: [],
-        total: overview.todayTasksTotal,
-        completedCount: overview.todayTasksCompleted,
-        error: toLocalizedErrorMessage(
-          err,
-          'تغيّرت قائمة مهام اليوم أثناء تجهيز الطباعة. يرجى إعادة المحاولة لتحميل النسخة المحدّثة المتسقة.'
-        ),
-      });
-    }
-  }, [overview]);
-
   const handleCompleteTask = async (task: HomeTaskItemDTO) => {
     if (task.status === 'DONE' || task.status === 'CANCELLED' || completingTaskId) return;
     setCompletingTaskId(task.id);
@@ -761,8 +547,6 @@ export function DiwanHomeView({
             : Math.min(prev.todayTasksTotal, prev.todayTasksCompleted + 1),
         };
       });
-      bumpOverviewRevision();
-      invalidatePrintSnapshot();
       showToast('تم إنجاز المهمة');
       void refreshHome({ silent: true });
     } catch {
@@ -892,23 +676,6 @@ export function DiwanHomeView({
       ? Math.min(1, Math.max(0, overview.todayTasksCompleted / overview.todayTasksTotal))
       : 0;
 
-  const hasCompleteOverviewTasks = overview.todayTasksTotal <= overview.todayTasks.length;
-  const hasValidFetchedPrintSnapshot =
-    printTasksState.status === 'complete' &&
-    printTasksState.cairoDate === overview.cairoToday &&
-    printTasksState.snapshotRevision === overviewRevision;
-  const isPrintComplete = hasCompleteOverviewTasks || hasValidFetchedPrintSnapshot;
-  const renderedPrintTasks = hasValidFetchedPrintSnapshot
-    ? printTasksState.items
-    : overview.todayTasks;
-  const renderedPrintTasksTotal = hasValidFetchedPrintSnapshot
-    ? printTasksState.total
-    : overview.todayTasksTotal;
-  const renderedPrintTasksCompleted = hasValidFetchedPrintSnapshot
-    ? printTasksState.completedCount
-    : overview.todayTasksCompleted;
-  const isPrintTruncated = !isPrintComplete;
-
   const urgentCount =
     consolidatedAlerts.conflictAlerts.length +
     consolidatedAlerts.summaryItems.reduce((acc, item) => acc + item.count, 0) +
@@ -965,20 +732,6 @@ export function DiwanHomeView({
 
           <button
             type="button"
-            data-testid="home-print-day-button"
-            disabled={printTasksState.status === 'loading'}
-            onClick={() => void handlePrintDay()}
-            className="hidden min-[740px]:inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F9FBF7] hover:border-[#75948A] text-[0.92rem] font-semibold text-[#162E2A] disabled:opacity-60 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
-          >
-            <IconPrint className="w-[18px] h-[18px] text-[#15594B] shrink-0" />
-            <span>{printTasksState.status === 'loading' ? 'جارٍ تجهيز الطباعة...' : 'طباعة اليوم'}</span>
-          </button>
-          <span className="sr-only" role="status" aria-live="polite">
-            {printTasksState.status === 'loading' ? 'جارٍ تجهيز كشف الطباعة الكامل...' : ''}
-          </span>
-
-          <button
-            type="button"
             data-testid="home-refresh-button"
             aria-label="تحديث الرئيسية"
             disabled={isRefreshing}
@@ -1014,24 +767,6 @@ export function DiwanHomeView({
             className="min-h-[44px] px-3 rounded-[8px] bg-[#15594B] disabled:opacity-50 text-white text-xs font-bold shrink-0 focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
           >
             تحديث الآن
-          </button>
-        </div>
-      )}
-
-      {printTasksState.status === 'error' && (
-        <div
-          role="alert"
-          data-testid="home-print-error"
-          className="print:hidden rounded-[12px] border border-[#A83828]/35 bg-[#FCECE8] text-[#A83828] px-4 py-2.5 text-sm font-medium flex flex-wrap items-center justify-between gap-2"
-        >
-          <span>{printTasksState.error}</span>
-          <button
-            type="button"
-            data-testid="home-print-retry-button"
-            onClick={() => void handlePrintDay()}
-            className="min-h-[44px] px-3 rounded-[8px] bg-[#A83828] text-white text-xs font-bold shrink-0 focus-visible:outline-[3px] focus-visible:outline-solid focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
-          >
-            إعادة المحاولة
           </button>
         </div>
       )}
@@ -1846,104 +1581,18 @@ export function DiwanHomeView({
       </div>
 
       <div
-        className="hidden print:block text-black bg-white space-y-5"
-        id="printDay"
-        data-print-ready={isPrintComplete ? 'complete' : 'incomplete'}
+        className="hidden print:block text-black bg-white space-y-3 p-4 border border-black"
+        id="printHomeNotice"
+        data-testid="home-browser-print-notice"
       >
-        <div className="border-b-2 border-black pb-3 flex items-start justify-between gap-4">
-          <div>
-            <h1 className="text-xl font-bold">ديوان — كشف عمل اليوم</h1>
-            <p className="text-sm"><bdi dir="rtl">{overview.cairoTodayFormatted}</bdi> (<bdi dir="ltr">{overview.cairoToday}</bdi>)</p>
-          </div>
-          <div className="text-xs text-end">
-            <div>الجلسات: <bdi dir="ltr">{agenda.hearings.length}</bdi></div>
-            <div>المهام: <bdi dir="ltr">{renderedPrintTasksCompleted} / {renderedPrintTasksTotal}</bdi></div>
-          </div>
-        </div>
-
-        {privacyMode && (
-          <div className="border border-black p-2 text-xs font-bold">
-            ملاحظة خصوصية: وضع إخفاء المبالغ مفعّل أثناء الطباعة — المبالغ المالية محجوبة في هذه النسخة.
-          </div>
-        )}
-
-        <section className="space-y-2">
-          <h2 className="text-base font-bold border-b border-black pb-1">جلسات اليوم (<bdi dir="ltr">{agenda.hearings.length}</bdi>)</h2>
-          {agenda.hearings.length === 0 ? (
-            <p className="text-xs">لا توجد جلسات مسجّلة اليوم.</p>
-          ) : (
-            <table className="w-full border-collapse border border-black text-xs">
-              <thead>
-                <tr className="bg-[#EFEFEF]">
-                  <th className="border border-black px-2 py-1.5 text-right">الوقت</th>
-                  <th className="border border-black px-2 py-1.5 text-right">الملف</th>
-                  <th className="border border-black px-2 py-1.5 text-right">المحكمة والدائرة</th>
-                  <th className="border border-black px-2 py-1.5 text-right">الموكل</th>
-                </tr>
-              </thead>
-              <tbody>
-                {agenda.hearings.map((h) => (
-                  <tr key={h.id}>
-                    <td className="border border-black px-2 py-1.5">{h.hearingTime ? renderArabicTimeLabel(h.timeLabel) : 'بدون ساعة'}</td>
-                    <td className="border border-black px-2 py-1.5">{h.matterTitle} (<bdi dir="ltr">{h.matterFileCode}</bdi>)</td>
-                    <td className="border border-black px-2 py-1.5">{h.courtName}{h.circuit ? ` — ${h.circuit}` : ''}</td>
-                    <td className="border border-black px-2 py-1.5">{h.clientNames.join('، ') || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </section>
-
-        <section className="space-y-2">
-          <h2 className="text-base font-bold border-b border-black pb-1">
-            مهام اليوم (<bdi dir="ltr">{renderedPrintTasks.length}</bdi>)
-          </h2>
-          {isPrintTruncated && (
-            <div
-              data-testid="home-print-incomplete-warning"
-              className="border border-black p-2 text-xs font-bold"
-            >
-              تنبيه: القائمة المعروضة جزئية (<bdi dir="ltr">{renderedPrintTasks.length}</bdi> من{' '}
-              <bdi dir="ltr">{renderedPrintTasksTotal}</bdi>). استخدم زر «طباعة اليوم» لتحميل جميع المهام قبل الطباعة.
-            </div>
-          )}
-          {renderedPrintTasks.length === 0 ? (
-            <p className="text-xs">لا توجد مهام مستحقة اليوم.</p>
-          ) : (
-            <ul className="list-disc ps-5 text-xs space-y-1">
-              {renderedPrintTasks.map((t) => (
-                <li key={t.id}>
-                  {t.title} — {t.status === 'DONE' ? 'منجزة' : 'مفتوحة'}
-                  {t.matterTitle ? ` (${t.matterTitle})` : ''}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        {financeSummary && !financeUnavailable && (
-          <section className="space-y-1">
-            <h2 className="text-base font-bold border-b border-black pb-1">ملخص الحسابات</h2>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              {financeLines.map((l) => (
-                <div key={l.label} className="flex justify-between border-b border-black/30 py-1">
-                  <span>{l.label}</span>
-                  <strong>
-                    {privacyMode ? (
-                      <span data-privacy-masked="true">
-                        <span className="sr-only">المبلغ مخفي</span>
-                        <span aria-hidden="true">{maskMoneyDisplay('')}</span>
-                      </span>
-                    ) : (
-                      renderMoneyBidi(l.value)
-                    )}
-                  </strong>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
+        <h1 className="text-lg font-bold">ديوان — الصفحة الرئيسية</h1>
+        <p className="text-sm">
+          <bdi dir="rtl">{overview.cairoTodayFormatted}</bdi>
+        </p>
+        <p className="text-sm leading-relaxed">
+          للطباعة، استخدم «طباعة رول الجلسات» من صفحة الأجندة، أو افتح صفحة «التقارير».
+          لا تُطبع المبالغ المالية أو قوائم المهام من الصفحة الرئيسية مباشرة حفاظاً على الخصوصية ودقة البيانات.
+        </p>
       </div>
     </div>
   );

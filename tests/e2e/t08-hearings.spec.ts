@@ -269,11 +269,19 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
     await page.getByLabel('ملخص الجلسة (اختياري)').fill('تأجيل للمذكرات');
     await page.getByLabel('الحضور (اختياري)').fill('حضر وكيل المدعي');
 
-    // Check pre-save mobile confirmation summary
-    await expect(page.getByText(new RegExp(`هتسجل النتيجة، وتضيف جلسة بتاريخ.*${nextHearingDate}.*2.*مهام`, 'i'))).toBeVisible();
+    // Check live structured outcome summary card before saving
+    const summaryCard = page.getByTestId('presave-summary-banner');
+    await expect(summaryCard).toBeVisible();
+    await expect(summaryCard).not.toHaveAttribute('aria-live');
+    await expect(summaryCard).toContainText('ملخص الجلسة');
+    await expect(summaryCard).toContainText(formatHearingDateDisplay(nextHearingDate));
+    await expect(summaryCard).toContainText('10:30');
+    await expect(summaryCard).toContainText('مهمتان');
+    await expect(summaryCard).toContainText('إعداد مذكرة الدفاع بالدفوع الشكلية');
+    await expect(summaryCard).toContainText('استخراج صورة رسمية من محضر الجلسة');
 
     // Click save
-    await page.getByRole('button', { name: /حفظ النتيجة|تأكيد وحفظ/i }).click();
+    await page.getByRole('button', { name: 'حفظ النتيجة' }).click();
 
     // Verify redirected or success state
     await expect(page.getByText('تم حفظ النتيجة بنجاح')).toBeVisible();
@@ -498,7 +506,8 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
     // Session 1 submits first and succeeds
     await page1.getByLabel(/منطوق القرار|قرار المحكمة/i).fill('حكمت المحكمة بندب خبير حسابي');
     await page1.getByRole('button', { name: /حفظ النتيجة|تأكيد وحفظ/i }).click();
-    await expect(page1.getByText(/تم حفظ النتيجة|حكمت المحكمة بندب خبير حسابي/i)).toBeVisible();
+    await expect(page1.getByTestId('save-success-banner')).toBeVisible();
+    await expect(page1.getByTestId('save-success-banner')).toContainText('حكمت المحكمة بندب خبير حسابي');
 
     // Session 2 attempts to submit conflicting decision
     await page2.getByLabel(/منطوق القرار|قرار المحكمة/i).fill('تأجيل لحضور المدعي شخصياً');

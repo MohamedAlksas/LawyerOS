@@ -213,7 +213,7 @@ export function MatterForm({
       }
     } catch {
       if (gen === searchGenRef.current) {
-        setClientSearchError('حدث خطأ أثناء الاتصال بالخادم للبحث عن الأطراف.');
+        setClientSearchError('حدث خطأ أثناء الاتصال للبحث عن الأطراف.');
       }
     } finally {
       if (gen === searchGenRef.current) {
@@ -326,7 +326,7 @@ export function MatterForm({
           setSessionExpired(true);
           setOperationPending(true);
           setGeneralError(
-            'انتهت صلاحية الجلسة أو يلزم استكمال التحقق أثناء تحرير النموذج. تم تجميد العملية الأصلية والحفاظ على البيانات في الذاكرة؛ سجّل الدخول في نافذة جديدة ثم أعد محاولة الحفظ الأصلية.'
+            'انتهت صلاحية الجلسة أو يلزم استكمال التحقق أثناء تحرير النموذج. البيانات ما زالت في هذه الصفحة فقط ولم تُحفظ بعد — لا تغلق الصفحة؛ سجّل الدخول في نافذة جديدة ثم أعد محاولة الحفظ الأصلية.'
           );
         } else if (res.code === 'CONCURRENCY_CONFLICT') {
           // The server definitively rejected the operation: a newer version exists.
@@ -344,9 +344,9 @@ export function MatterForm({
           setOperationPending(true);
           setGeneralError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
+              ? 'الطلب لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
               : res.error ||
-                'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية الأصلية مجمّدة؛ أعد المحاولة أو ابدأ تعديلاً جديداً بعد التحقق من النتيجة.'
+                'تعذّر تأكيد الحفظ. أعد المحاولة بنفس الطلب، وتحقق من النتيجة قبل بدء تعديل جديد.'
           );
         } else {
           // Definitive validation rejection: the transaction rolled back.
@@ -414,7 +414,7 @@ export function MatterForm({
             <span>تعذر تحميل بعض البيانات المرجعية بالكامل</span>
           </div>
           <p className="leading-relaxed">
-            حدث خطأ أثناء استرجاع دوائر التخصص أو أماكن الحفظ من الخادم. يمكنك إعادة تحميل الصفحة.
+            حدث خطأ أثناء استرجاع دوائر التخصص أو أماكن الحفظ. يمكنك إعادة تحميل الصفحة.
           </p>
           <button
             type="button"
@@ -459,7 +459,7 @@ export function MatterForm({
           className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-amber-900 space-y-3"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
-            <span>تعارض في التعديل المتزامن (تحديث أحدث متوفر)</span>
+            <span>البيانات اتعدلت من شاشة تانية</span>
           </div>
           <p className="text-xs leading-relaxed">
             تم تعديل بيانات هذا الملف من نافذة أخرى أو مستخدم آخر أثناء تحريرك للبيانات. للحفاظ على سلامة القيود، يرجى تحديث الصفحة لمراجعة أحدث التعديلات ثم إعادة الحفظ.
@@ -493,7 +493,7 @@ export function MatterForm({
             <span>انتهت صلاحية الجلسة أو تم إلغاؤها أثناء تحرير النموذج</span>
           </div>
           <p className="text-xs leading-relaxed">
-            تم الحفاظ على كافة البيانات والتعديلات المدخلة في ذاكرة الصفحة دون فقدان. يرجى تسجيل الدخول في نافذة جديدة لتجديد الجلسة ثم العودة هنا والضغط على زر &quot;إعادة محاولة الحفظ&quot; لإتمام العملية الأصلية.
+            البيانات ما زالت في هذه الصفحة فقط ولم تُحفظ بعد — لا تغلق الصفحة. يرجى تسجيل الدخول في نافذة جديدة ثم العودة هنا والضغط على زر &quot;إعادة محاولة الحفظ&quot; لإتمام الطلب الأصلي.
           </p>
           <div className="flex items-center gap-3 pt-1">
             <a
@@ -530,7 +530,7 @@ export function MatterForm({
             <span>العملية الأصلية معلّقة بانتظار نتيجة مؤكدة</span>
           </div>
           <p className="text-xs leading-relaxed">
-            أُبقيت العملية الأصلية بنفس المفتاح ونفس البيانات المجمّدة. الحقول معطّلة حتى تتأكد النتيجة؛
+            تم إبقاء الطلب الأصلي بنفس بياناته، والحقول معطّلة حتى تتأكد النتيجة؛
             إعادة المحاولة لا تنشئ عملية مكررة. إذا كنت تريد اعتماد تعديلات جديدة بدلاً منها، ابدأ تعديلاً جديداً صراحةً.
           </p>
           <div className="flex flex-wrap items-center gap-2">
@@ -793,7 +793,7 @@ export function MatterForm({
                   type="text"
                   value={clientSearchQuery}
                   onChange={(e) => handleClientSearchChange(e.target.value)}
-                  placeholder="ابحث عن موكل بالاسم (يدعم التوحيد اللغوي للألف والهمزة)..."
+                  placeholder="ابحث باسم الموكل"
                   aria-label="البحث عن موكل في دليل الأطراف"
                   data-testid="client-search-input"
                   className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
@@ -814,7 +814,7 @@ export function MatterForm({
                     >
                       إضافة طرف جديد في نافذة جديدة ↗
                     </NextLink>
-                    {' '}ثم العودة لهذه الصفحة لاختياره (تبقى المسودة الحالية في الذاكرة).
+                    {' '}ثم العودة لهذه الصفحة لاختياره (تبقى المسودة في هذه الصفحة فقط ولن تُحفظ إذا أُغلقت).
                   </p>
                 ) : (
                   <div className="max-h-48 overflow-y-auto divide-y divide-[#E8F2ED] border border-[#E1E5DF] rounded-[9px]">

@@ -218,7 +218,11 @@ export function HearingList({
                   >
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-emerald-900 flex items-center gap-1">
-                        <span>قرار المحكمة (الإصدار {latestResult.revision}):</span>
+                        <span>
+                          {latestResult.revision > 1
+                            ? `قرار المحكمة (مصحح — مراجعة ${latestResult.revision}):`
+                            : 'قرار المحكمة:'}
+                        </span>
                       </span>
                       {latestResult.correctionReason && (
                         <span className="text-[11px] bg-amber-100 text-amber-900 px-2 py-0.5 rounded border border-amber-300 font-semibold">

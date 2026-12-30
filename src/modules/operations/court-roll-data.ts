@@ -51,7 +51,40 @@ export const COURT_ROLL_PRIVACY_NOTICE_AR =
 
 const DEFAULT_OFFICE_NAME = 'مكتب المحاماة';
 const OFFICE_SETTINGS_FALLBACK_NOTICE_AR =
-  'بيانات ترويسة المكتب افتراضية أو غير مكتملة. يمكنك تحديث اسم المكتب والمحامي من إعدادات المكتب.';
+  'اسم المكتب في الترويسة افتراضي. يمكنك تحديث اسم المكتب من إعدادات المكتب.';
+
+function formatArabicIndicCount(
+  count: number,
+  forms: { singular: string; dual: string; plural: string; elevenTo99: string; other: string }
+): string {
+  const mod100 = count % 100;
+  if (count === 1) return forms.singular;
+  if (count === 2) return forms.dual;
+  const digits = toArabicIndicDigits(count);
+  if (mod100 >= 3 && mod100 <= 10) return `${digits} ${forms.plural}`;
+  if (mod100 >= 11 && mod100 <= 99) return `${digits} ${forms.elevenTo99}`;
+  return `${digits} ${forms.other}`;
+}
+
+function formatArabicIndicHearingsCount(count: number): string {
+  return formatArabicIndicCount(count, {
+    singular: 'جلسة واحدة',
+    dual: 'جلستان',
+    plural: 'جلسات',
+    elevenTo99: 'جلسة',
+    other: 'جلسة',
+  });
+}
+
+function formatArabicIndicDaysCount(count: number): string {
+  return formatArabicIndicCount(count, {
+    singular: 'يوم واحد',
+    dual: 'يومان',
+    plural: 'أيام',
+    elevenTo99: 'يوماً',
+    other: 'يوم',
+  });
+}
 
 const LEGAL_CAPACITY_LABELS_AR: Record<ProceedingLegalCapacity, string> = {
   PLAINTIFF: 'مدعي',
@@ -162,24 +195,14 @@ export function resolveCourtRollDateRange(
 function buildOfficeHeading(
   row: {
     officeName: string;
-    lawyerName: string | null;
-    phone: string | null;
-    email: string | null;
-    address: string | null;
   } | null
 ): CourtRollOfficeHeadingDTO {
-  const officeName = row?.officeName?.trim() || DEFAULT_OFFICE_NAME;
-  const lawyerName = row?.lawyerName?.trim() || null;
-  const contactParts = [row?.phone?.trim(), row?.email?.trim()].filter(
-    (part): part is string => Boolean(part && part.length > 0)
-  );
-  const usedFallback = !row || (officeName === DEFAULT_OFFICE_NAME && !lawyerName);
+  const trimmedName = row?.officeName?.trim() || '';
+  const officeName = trimmedName || DEFAULT_OFFICE_NAME;
+  const usedFallback = !row || !trimmedName || officeName === DEFAULT_OFFICE_NAME;
 
   return {
     officeName,
-    lawyerName,
-    contactLine: contactParts.length > 0 ? contactParts.join(' | ') : null,
-    address: row?.address?.trim() || null,
     usedFallback,
     fallbackNoticeAr: usedFallback ? OFFICE_SETTINGS_FALLBACK_NOTICE_AR : null,
     settingsHref: '/settings/reference',
@@ -684,10 +707,11 @@ function buildSuggestedDateSplits(
   const flushBin = () => {
     if (!binStart) return;
     const countArabic = toArabicIndicDigits(binCount);
+    const countLabel = formatArabicIndicHearingsCount(binCount);
     const labelAr =
       binStart === binEnd
-        ? `${formatCairoDateArabicIndic(binStart)} (${countArabic} جلسة)`
-        : `من ${formatCairoDateArabicIndic(binStart)} إلى ${formatCairoDateArabicIndic(binEnd)} (${countArabic} جلسة)`;
+        ? `${formatCairoDateArabicIndic(binStart)} (${countLabel})`
+        : `من ${formatCairoDateArabicIndic(binStart)} إلى ${formatCairoDateArabicIndic(binEnd)} (${countLabel})`;
     splits.push({
       dateFrom: binStart,
       dateTo: binEnd,
@@ -712,7 +736,7 @@ function buildSuggestedDateSplits(
         count: day.count,
         countArabic,
         exceedsSingleDayLimit: true,
-        labelAr: `${formatCairoDateArabicIndic(day.hearingDate)} (${countArabic} جلسة — يلزم التصفية حسب المحكمة)`,
+        labelAr: `${formatCairoDateArabicIndic(day.hearingDate)} (${formatArabicIndicHearingsCount(day.count)} — يلزم التصفية حسب المحكمة)`,
       });
       continue;
     }
@@ -857,37 +881,37 @@ function collectRollWarnings(
 
   if (multiCourtConflictDays > 0) {
     warnings.push(
-      `تنبيه تعارض محاكم: يوجد ${toArabicIndicDigits(multiCourtConflictDays)} يوم به جلسات أمام أكثر من محكمة في نفس اليوم.`
+      `تنبيه تعارض محاكم: يوجد ${formatArabicIndicDaysCount(multiCourtConflictDays)} به جلسات أمام أكثر من محكمة في نفس اليوم.`
     );
   }
   if (unverifiedCount > 0) {
     warnings.push(
-      `يوجد ${toArabicIndicDigits(unverifiedCount)} جلسة في ملفات غير مراجعة أو محل خلاف؛ يُرجى مراجعة السجل قبل الطباعة.`
+      `يوجد ${formatArabicIndicHearingsCount(unverifiedCount)} في ملفات غير مراجعة أو محل خلاف؛ يُرجى مراجعة السجل قبل الطباعة.`
     );
   }
   if (noPriorCount > 0) {
     warnings.push(
-      `يوجد ${toArabicIndicDigits(noPriorCount)} جلسة بدون جلسة سابقة مسجلة وبدون تأكيد مراجعة للسجل.`
+      `يوجد ${formatArabicIndicHearingsCount(noPriorCount)} بدون جلسة سابقة مسجلة وبدون تأكيد مراجعة للسجل.`
     );
   }
   if (ambiguousCount > 0) {
     warnings.push(
-      `يوجد ${toArabicIndicDigits(ambiguousCount)} جلسة بها أكثر من جلسة مرشحة في نفس التاريخ دون ربط صريح.`
+      `يوجد ${formatArabicIndicHearingsCount(ambiguousCount)} بها أكثر من جلسة مرشحة في نفس التاريخ دون ربط صريح.`
     );
   }
   if (cancelledOnlyCount > 0) {
     warnings.push(
-      `يوجد ${toArabicIndicDigits(cancelledOnlyCount)} جلسة أقرب جلسة سابقة لها ملغاة فقط.`
+      `يوجد ${formatArabicIndicHearingsCount(cancelledOnlyCount)} أقرب جلسة سابقة لها ملغاة فقط.`
     );
   }
   if (missingPriorResultCount > 0) {
     warnings.push(
-      `يوجد ${toArabicIndicDigits(missingPriorResultCount)} جلسة لم تُسجّل نتيجة جلستها السابقة بعد.`
+      `يوجد ${formatArabicIndicHearingsCount(missingPriorResultCount)} لم تُسجّل نتيجة جلستها السابقة بعد.`
     );
   }
   if (rescheduledLinkCount > 0) {
     warnings.push(
-      `يوجد ${toArabicIndicDigits(rescheduledLinkCount)} جلسة مُعاد جدولتها بدون نتيجة تأجيل سابقة مرتبطة بها.`
+      `يوجد ${formatArabicIndicHearingsCount(rescheduledLinkCount)} مُعاد جدولتها بدون نتيجة تأجيل سابقة مرتبطة بها.`
     );
   }
 
@@ -945,10 +969,6 @@ export async function buildCourtRollData(
         where: { id: 'singleton' },
         select: {
           officeName: true,
-          lawyerName: true,
-          phone: true,
-          email: true,
-          address: true,
         },
       }),
       courtFilterId
@@ -1092,9 +1112,6 @@ export async function buildCourtRollData(
         },
         officeHeading: {
           officeName: officeHeading.officeName,
-          lawyerName: officeHeading.lawyerName,
-          contactLine: officeHeading.contactLine,
-          address: officeHeading.address,
           usedFallback: officeHeading.usedFallback,
         },
         totalRowCount,
@@ -1125,9 +1142,6 @@ export async function buildCourtRollData(
         },
         officeHeading: {
           officeName: officeHeading.officeName,
-          lawyerName: officeHeading.lawyerName,
-          contactLine: officeHeading.contactLine,
-          address: officeHeading.address,
           usedFallback: officeHeading.usedFallback,
         },
         totalRowCount: 0,
@@ -1565,9 +1579,6 @@ export async function buildCourtRollData(
       },
       officeHeading: {
         officeName: officeHeading.officeName,
-        lawyerName: officeHeading.lawyerName,
-        contactLine: officeHeading.contactLine,
-        address: officeHeading.address,
         usedFallback: officeHeading.usedFallback,
       },
       totalRowCount,

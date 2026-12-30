@@ -266,13 +266,13 @@ export function TransactionRefundDialog({
             window.dispatchEvent(new CustomEvent('lawoffice:recheck-session'));
           }
           setFrozenPayload(payload);
-          setSubmitError('انتهت صلاحية الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس المفتاح.');
+          setSubmitError('انتهت صلاحية الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس الطلب.');
           return;
         }
         if (res.status >= 500 || isUncertainMutationOutcome(errCode)) {
           setFrozenPayload(payload);
           setSubmitError(
-            'انتهت مهلة الاتصال أو لم يصل تأكيد من الخادم. تم حفظ مفتاح منع التكرار للمحاولة الآمنة بنفس البيانات.'
+            'انتهت مهلة الاتصال أو تعذّر تأكيد الحفظ. أعد المحاولة بنفس الطلب أولاً، وتحقق من السجل المالي قبل بدء طلب جديد.'
           );
           return;
         }
@@ -310,7 +310,7 @@ export function TransactionRefundDialog({
     } catch {
       setFrozenPayload(payload);
       setSubmitError(
-        'انقطع الاتصال بالخادم أثناء تسجيل رد المبلغ. يمكنك إعادة المحاولة بأمان بنفس مفتاح منع التكرار.'
+        'انقطع الاتصال أثناء تسجيل رد المبلغ. أعد المحاولة بنفس الطلب أولاً لضمان عدم التكرار، وتحقق من السجل المالي قبل بدء طلب جديد.'
       );
     } finally {
       submittingRef.current = false;
@@ -854,7 +854,7 @@ export function TransactionRefundDialog({
                   className="p-3 rounded-[9px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
                 >
                   <p className="font-bold">
-                    تنبيه: قد يكون الخادم قد سجّل هذا الرد الفعلي أثناء انقطاع الاتصال. تحقق من السجل المالي قبل إلغاء المحاولة وإصدار مفتاح جديد.
+                    تنبيه: قد يكون هذا الرد الفعلي قد سُجّل أثناء انقطاع الاتصال. أعد المحاولة بنفس الطلب أولاً، وتحقق من السجل المالي قبل إلغاء المحاولة وبدء طلب جديد.
                   </p>
                   <div className="flex flex-wrap gap-2 justify-end">
                     <button
@@ -862,7 +862,7 @@ export function TransactionRefundDialog({
                       onClick={() => setConfirmDiscardFrozen(false)}
                       className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[9px] font-semibold min-h-[44px]"
                     >
-                      الاحتفاظ بالمفتاح
+                      الاحتفاظ بالطلب
                     </button>
                     <button
                       type="button"
@@ -884,7 +884,7 @@ export function TransactionRefundDialog({
                       }}
                       className="px-3 py-1.5 bg-red-700 text-white rounded-[9px] font-bold min-h-[44px]"
                     >
-                      إغلاق النافذة وتجاهل المفتاح
+                      إغلاق النافذة وإلغاء الطلب
                     </button>
                   </div>
                 </div>
@@ -919,7 +919,7 @@ export function TransactionRefundDialog({
                   {frozenPayload ? (
                     <>
                       <IconRefresh className="w-4 h-4" />
-                      <span>{isSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة بنفس المفتاح'}</span>
+                      <span>{isSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة بنفس الطلب'}</span>
                     </>
                   ) : (
                     <>

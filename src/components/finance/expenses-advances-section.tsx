@@ -402,7 +402,7 @@ export function ExpensesAdvancesSection({
         setSessionExpired(true);
         setFrozenPayload(payload);
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
-        setStatusError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس مفتاح منع التكرار.');
+        setStatusError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس الطلب.');
         focusErrorBanner();
         return;
       }
@@ -450,7 +450,7 @@ export function ExpensesAdvancesSection({
     } catch {
       setFrozenPayload(payload);
       setStatusError(
-        'انقطع الاتصال أثناء ترحيل العملية. تم تجميد الطلب بنفس مفتاح منع التكرار — اضغط إعادة المحاولة بأمان دون تكرار القيد.'
+        'انقطع الاتصال أثناء ترحيل العملية. أعد المحاولة بنفس الطلب أولاً لضمان عدم تكرار القيد، وتحقق من كشف الحساب قبل بدء طلب جديد.'
       );
     } finally {
       submittingRef.current = false;
@@ -832,7 +832,7 @@ export function ExpensesAdvancesSection({
           className="p-3 rounded-[9px] bg-amber-50 border border-amber-200 text-sm text-[#805C24] flex flex-wrap items-center justify-between gap-2"
         >
           <span className="font-semibold">
-            تم تجميد الطلب بنفس مفتاح منع التكرار لحمايته من التكرار. يمكنك إعادة المحاولة أو إلغاء الطلب لتعديله.
+            أُبقي الطلب معلقاً بنفس بياناته لحمايته من التكرار. أعد المحاولة بنفس الطلب أولاً، أو تحقق من كشف الحساب قبل إلغائه وتعديله.
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -842,7 +842,7 @@ export function ExpensesAdvancesSection({
               onClick={() => void submitFrozenOrNew(frozenPayload, 'تمت إعادة المحاولة وتأكيد الترحيل بنجاح.')}
               className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
-              إعادة المحاولة بنفس مفتاح منع التكرار
+              إعادة المحاولة بنفس الطلب
             </button>
             <button
               type="button"
@@ -1628,8 +1628,8 @@ export function ExpensesAdvancesSection({
       </div>
       <ConfirmModal
         isOpen={confirmCancelFrozen}
-        title="إلغاء الطلب المجمّد"
-        message="تنبيه: قد تكون العملية المالية السابقة قد نُفذت بالفعل على الخادم أثناء انقطاع الاتصال. إلغاء الطلب سيُنشئ مفتاحاً جديداً عند إعادة الإرسال. هل تأكدت من كشف الحساب قبل المتابعة؟"
+        title="إلغاء الطلب المعلق"
+        message="تنبيه: قد تكون العملية المالية السابقة قد تم تسجيلها بالفعل أثناء انقطاع الاتصال. إلغاء هذا الطلب وبدء طلب جديد قد يكرر القيد. هل تأكدت من كشف الحساب قبل المتابعة؟"
         confirmLabel="نعم، إلغاء الطلب وتعديله"
         cancelLabel="البقاء وإعادة المحاولة"
         tone="danger"

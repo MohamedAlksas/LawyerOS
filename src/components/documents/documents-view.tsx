@@ -44,9 +44,9 @@ import {
   SCAN_STATUS_BADGE_CLASSES,
   SENSITIVITY_BADGE_CLASSES,
   SENSITIVITY_LABELS,
-  UNSCANNED_POLICY_NOTICE_AR,
   DOWNLOAD_DEVICE_RETENTION_NOTICE_AR,
   formatFileSizeArabic,
+  shouldShowEverydayScanAlert,
   type SelectablePartyOption,
 } from './document-ui-helpers';
 
@@ -532,17 +532,6 @@ export function DocumentsView({
         </div>
       </div>
 
-      {/* Truthful ADR 0003 workspace banner */}
-      <div
-        data-testid="documents-adr0003-banner"
-        className="rounded-[9px] bg-[#FBF3DF] border border-[#EACA88] px-4 py-3 text-sm text-[#805C24] flex items-start gap-2.5"
-      >
-        <IconWarning className="w-5 h-5 shrink-0 mt-0.5" />
-        <p className="leading-relaxed">
-          نتحقق من صيغة الملف وحجمه وتوقيعه فقط. <strong>«{UNSCANNED_POLICY_NOTICE_AR}»</strong>. افتح الملفات الموثوقة فقط.
-        </p>
-      </div>
-
       {/* Expandable Upload Form */}
       {canWriteDocuments && isUploadOpen && (
         <DocumentUploadForm
@@ -803,12 +792,19 @@ export function DocumentsView({
 
       {!isLoading && !loadError && documents.length > 0 && (
         <div className="space-y-3" data-testid="documents-list">
+          <p
+            data-testid="documents-safety-note"
+            className="text-xs text-[#586E68] px-1"
+          >
+            تحقّق من مصدر الملف قبل تحميله أو فتحه؛ تفاصيل حالة الفحص تظهر داخل صفحة المستند.
+          </p>
           {documents.map((doc) => {
             const ver = doc.currentVersion;
+            const showScanAlert = shouldShowEverydayScanAlert(ver?.scanStatus);
             const scanBadgeClass = ver
               ? SCAN_STATUS_BADGE_CLASSES[ver.scanStatus]
               : SCAN_STATUS_BADGE_CLASSES.PENDING;
-            const scanLabel = ver?.scanStatusLabel ?? UNSCANNED_POLICY_NOTICE_AR;
+            const scanLabel = ver?.scanStatusLabel ?? 'غير جاهز';
 
             return (
               <article
@@ -836,7 +832,7 @@ export function DocumentsView({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-[9px] border bg-[#E8F2ED] text-[#15594B] border-[#206452/20] font-semibold">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-[9px] border bg-[#E8F2ED] text-[#15594B] border-[#206452]/20 font-semibold">
                         {DOCUMENT_TYPE_LABELS_AR[doc.documentType]}
                       </span>
                       <span
@@ -844,19 +840,21 @@ export function DocumentsView({
                       >
                         {SENSITIVITY_LABELS[doc.sensitivity]}
                       </span>
-                      <span
-                        data-testid={`document-scan-badge-${doc.id}`}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[9px] border font-semibold ${scanBadgeClass}`}
-                      >
-                        {ver?.scanStatus === 'CLEAN' ? (
-                          <IconCheck className="w-3.5 h-3.5 shrink-0" />
-                        ) : ver?.scanStatus === 'PENDING' ? (
-                          <IconClock className="w-3.5 h-3.5 shrink-0" />
-                        ) : (
-                          <IconWarning className="w-3.5 h-3.5 shrink-0" />
-                        )}
-                        <span>{scanLabel}</span>
-                      </span>
+                      {showScanAlert && (
+                        <span
+                          data-testid={`document-scan-badge-${doc.id}`}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[9px] border font-semibold ${scanBadgeClass}`}
+                        >
+                          {ver?.scanStatus === 'CLEAN' ? (
+                            <IconCheck className="w-3.5 h-3.5 shrink-0" />
+                          ) : ver?.scanStatus === 'PENDING' ? (
+                            <IconClock className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <IconWarning className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>{scanLabel}</span>
+                        </span>
+                      )}
                     </div>
                   </div>
 

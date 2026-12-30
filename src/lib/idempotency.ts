@@ -2,14 +2,14 @@ import crypto from 'crypto';
 import { Prisma } from '@prisma/client';
 
 export class IdempotencyPayloadMismatchError extends Error {
-  constructor(message = 'لا يمكن إعادة استخدام مفتاح التكرار نفسه مع بيانات مختلفة.') {
+  constructor(message = 'لا يمكن إعادة إرسال الطلب نفسه ببيانات مختلفة.') {
     super(message);
     this.name = 'IdempotencyPayloadMismatchError';
   }
 }
 
 export class IdempotencyConcurrentConflictError extends Error {
-  constructor(message = 'هناك عملية قيد التنفيذ حالياً بنفس مفتاح التكرار، يرجى الانتظار.') {
+  constructor(message = 'هناك طلب مشابه قيد التنفيذ حالياً، يرجى الانتظار.') {
     super(message);
     this.name = 'IdempotencyConcurrentConflictError';
   }

@@ -185,14 +185,14 @@ export function TransactionReversalDialog({
           setFrozenPayload(payload);
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setSubmitError(
-            'انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس المفتاح.'
+            'انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس الطلب.'
           );
           return;
         }
         if (res.status >= 500 || isUncertainMutationOutcome(errCode)) {
           setFrozenPayload(payload);
           setSubmitError(
-            'انتهت مهلة الاتصال أو لم يصل تأكيد من الخادم. تم حفظ مفتاح منع التكرار للمحاولة الآمنة بنفس البيانات.'
+            'انتهت مهلة الاتصال أو تعذّر تأكيد الحفظ. أعد المحاولة بنفس الطلب أولاً، وتحقق من سجل المعاملات قبل بدء طلب جديد.'
           );
           return;
         }
@@ -228,7 +228,7 @@ export function TransactionReversalDialog({
     } catch {
       setFrozenPayload(payload);
       setSubmitError(
-        'انقطع الاتصال بالخادم أثناء تنفيذ العكس. يمكنك إعادة المحاولة بأمان بنفس مفتاح منع التكرار.'
+        'انقطع الاتصال أثناء تنفيذ العكس. أعد المحاولة بنفس الطلب أولاً لضمان عدم التكرار، وتحقق من سجل المعاملات قبل بدء طلب جديد.'
       );
     } finally {
       submittingRef.current = false;
@@ -579,7 +579,7 @@ export function TransactionReversalDialog({
             className="p-3 rounded-[9px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
           >
             <p className="font-bold">
-              تنبيه: قد يكون الخادم قد سجّل هذا العكس أثناء انقطاع الاتصال. تحقق من سجل المعاملات قبل إلغاء المحاولة وإصدار مفتاح جديد.
+              تنبيه: قد يكون هذا العكس قد سُجّل أثناء انقطاع الاتصال. أعد المحاولة بنفس الطلب أولاً، وتحقق من سجل المعاملات قبل إلغاء المحاولة وبدء طلب جديد.
             </p>
             <div className="flex flex-wrap gap-2 justify-end">
               <button
@@ -587,7 +587,7 @@ export function TransactionReversalDialog({
                 onClick={() => setConfirmDiscardFrozen(false)}
                 className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[9px] font-semibold min-h-[44px]"
               >
-                الاحتفاظ بالمفتاح
+                الاحتفاظ بالطلب
               </button>
               <button
                 type="button"
@@ -609,7 +609,7 @@ export function TransactionReversalDialog({
                 }}
                 className="px-3 py-1.5 bg-red-700 text-white rounded-[9px] font-bold min-h-[44px]"
               >
-                إغلاق النافذة وتجاهل المفتاح
+                إغلاق النافذة وإلغاء الطلب
               </button>
             </div>
           </div>
@@ -644,7 +644,7 @@ export function TransactionReversalDialog({
             {frozenPayload ? (
               <>
                 <IconRefresh className="w-4 h-4" />
-                <span>{isSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة بنفس المفتاح'}</span>
+                <span>{isSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة بنفس الطلب'}</span>
               </>
             ) : (
               <>
