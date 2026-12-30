@@ -907,6 +907,8 @@ html[data-diwan-launch="pending"] body {
 .diwan-rdp-months {
   display: block;
   width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .diwan-rdp-month {
@@ -918,6 +920,7 @@ html[data-diwan-launch="pending"] body {
   align-items: center;
   gap: 8px 4px;
   width: 100%;
+  min-width: 18rem;
 }
 
 .diwan-rdp-prev {
@@ -1017,6 +1020,7 @@ html[data-diwan-launch="pending"] body {
 .diwan-rdp-month-grid {
   grid-area: grid;
   width: 100%;
+  min-width: 18rem;
   border-collapse: collapse;
   table-layout: fixed;
 }

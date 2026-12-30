@@ -828,12 +828,20 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     await expect(zoomedSurface).toBeVisible();
     const zoomedGridVisible = await zoomedSurface.locator('.diwan-rdp-month-grid').isVisible();
     expect(zoomedGridVisible).toBe(true);
+    await zoomedSurface.evaluate(async (el) => {
+      void (el as HTMLElement).offsetWidth;
+      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      const anims = el.getAnimations({ subtree: true });
+      await Promise.allSettled(anims.map((a) => a.finished));
+    });
     const zoomedBox = await zoomedSurface.boundingBox();
     expect(zoomedBox).not.toBeNull();
     expect(zoomedBox!.y).toBeGreaterThanOrEqual(-1);
     expect(zoomedBox!.y + zoomedBox!.height).toBeLessThanOrEqual(originalViewport.height + 1);
     if (testInfo.project.name === 'desktop-1440') {
       await page.screenshot({ path: path.join(EVIDENCE_DIR, 'zoom-200.png') });
+    } else if (testInfo.project.name === 'mobile-390') {
+      await page.screenshot({ path: path.join(EVIDENCE_DIR, 'mobile-zoom-200.png') });
     }
     await page.keyboard.press('Escape');
     await page.evaluate(() => {
