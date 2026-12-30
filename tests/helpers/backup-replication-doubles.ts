@@ -1,0 +1,1128 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+
+const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+const GENERATION_ID_RE = /^gen-\d{8}T\d{6}Z-[0-9a-f]{8}$/;
+
+function sha256Hex(buf: Buffer | Uint8Array | string): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function md5Hex(buf: Buffer): string {
+  return crypto.createHash('md5').update(buf).digest('hex');
+}
+
+function hmacSha256(key: string | Buffer, data: string): Buffer {
+  return crypto.createHmac('sha256', key).update(data, 'utf8').digest();
+}
+
+function rfc3986Encode(str: string): string {
+  return encodeURIComponent(str).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+function encodeCanonicalPath(pathname: string): string {
+  if (!pathname || pathname === '/') return '/';
+  return pathname.split('/').map((seg) => rfc3986Encode(seg)).join('/');
+}
+
+function buildCanonicalQueryString(searchParams: URLSearchParams): string {
+  const pairs: Array<[string, string]> = [];
+  for (const [k, v] of searchParams.entries()) {
+    pairs.push([rfc3986Encode(k), rfc3986Encode(v)]);
+  }
+  pairs.sort((a, b) => (a[0] === b[0] ? (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) : (a[0] < b[0] ? -1 : 1)));
+  return pairs.map(([k, v]) => `${k}=${v}`).join('&');
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function s3ErrorXml(code: string, message: string, resource = ''): string {
+  return `<?xml version="1.0" encoding="UTF-8"?><Error><Code>${escapeXml(code)}</Code><Message>${escapeXml(message)}</Message><Resource>${escapeXml(resource)}</Resource></Error>`;
+}
+
+function readRawBody(req: http.IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function listenLoopback(server: http.Server): Promise<number> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      const addr = server.address();
+      resolve(typeof addr === 'object' && addr ? addr.port : 0);
+    });
+  });
+}
+
+function closeServer(server: http.Server): Promise<void> {
+  return new Promise((resolve) => {
+    server.close(() => resolve());
+    if (typeof server.closeAllConnections === 'function') {
+      server.closeAllConnections();
+    }
+  });
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  if (!/^[0-9a-f]+$/i.test(a) || !/^[0-9a-f]+$/i.test(b) || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a.toLowerCase(), 'hex'), Buffer.from(b.toLowerCase(), 'hex'));
+}
+
+function matchesPattern(target: string, pattern: string | RegExp): boolean {
+  return typeof pattern === 'string' ? target.includes(pattern) : pattern.test(target);
+}
+
+export interface OciKeyPair {
+  accessKeyId: string;
+  secretAccessKey: string;
+}
+
+export interface OciObjectRecord {
+  key: string;
+  body: Buffer;
+  contentType: string;
+  etag: string;
+  metadata: Record<string, string>;
+  lastModified: string;
+  retained: boolean;
+}
+
+export interface OciDoubleOptions {
+  bucket?: string;
+  region?: string;
+  writerKey: OciKeyPair;
+  readerKey: OciKeyPair;
+  retentionEnabled?: boolean;
+  storageLimitBytes?: number | null;
+}
+
+export interface OciDoubleMetrics {
+  storageBytes: number;
+  objectCount: number;
+  uploadBytes: number;
+  downloadBytes: number;
+  apiRequests: {
+    total: number;
+    byMethod: Record<string, number>;
+    byIdentity: Record<string, number>;
+  };
+}
+
+export interface OciDoubleHandle {
+  url: string;
+  port: number;
+  bucket: string;
+  region: string;
+  objects: Map<string, OciObjectRecord>;
+  getMetrics: () => OciDoubleMetrics;
+  resetMetrics: () => void;
+  wipeAllObjects: () => void;
+  setRetentionEnabled: (enabled: boolean) => void;
+  setStorageLimitBytes: (limit: number | null) => void;
+  injectStatusOnce: (method: string, pathPattern: string | RegExp, status: number, body?: string) => void;
+  injectTruncateOnce: (pathPattern: string | RegExp, bytes: number) => void;
+  corruptObject: (key: string) => void;
+  close: () => Promise<void>;
+}
+
+export async function startOciObjectStorageDouble(opts: OciDoubleOptions): Promise<OciDoubleHandle> {
+  const bucket = opts.bucket ?? 'diwan-pilot-backups-encrypted';
+  const region = opts.region ?? 'me-jeddah-1';
+  const objects = new Map<string, OciObjectRecord>();
+  let retentionEnabled = Boolean(opts.retentionEnabled);
+  let storageLimitBytes: number | null = opts.storageLimitBytes ?? null;
+
+  let uploadBytes = 0;
+  let downloadBytes = 0;
+  let apiTotal = 0;
+  const byMethod: Record<string, number> = {};
+  const byIdentity: Record<string, number> = {};
+
+  const statusFaults: Array<{ method: string; pattern: string | RegExp; status: number; body?: string }> = [];
+  const truncateFaults: Array<{ pattern: string | RegExp; bytes: number }> = [];
+
+  const getStorageBytes = (): number => {
+    let total = 0;
+    for (const rec of objects.values()) total += rec.body.length;
+    return total;
+  };
+
+  function verifySigV4(
+    req: http.IncomingMessage,
+    parsedUrl: URL,
+    bodyBuf: Buffer
+  ): { ok: true; identity: 'backup-writer' | 'backup-reader' } | { ok: false; code: string; message: string } {
+    const authHeader = String(req.headers.authorization || '');
+    const m = /^AWS4-HMAC-SHA256\s+Credential=([^/]+)\/(\d{8})\/([^/]+)\/([^/]+)\/aws4_request,\s*SignedHeaders=([^,]+),\s*Signature=([0-9a-f]+)$/i.exec(authHeader);
+    if (!m) {
+      return { ok: false, code: 'InvalidSecurity', message: 'Missing or malformed AWS4-HMAC-SHA256 Authorization header' };
+    }
+    const [, accessKeyId, dateStamp, reqRegion, reqService, signedHeadersRaw, providedSig] = m;
+    if (reqRegion !== region || reqService !== 's3') {
+      return { ok: false, code: 'AuthorizationHeaderMalformed', message: `Expected region=${region}, service=s3` };
+    }
+    let identity: 'backup-writer' | 'backup-reader' | null = null;
+    let secretKey = '';
+    if (accessKeyId === opts.writerKey.accessKeyId) {
+      identity = 'backup-writer';
+      secretKey = opts.writerKey.secretAccessKey;
+    } else if (accessKeyId === opts.readerKey.accessKeyId) {
+      identity = 'backup-reader';
+      secretKey = opts.readerKey.secretAccessKey;
+    } else {
+      return { ok: false, code: 'InvalidAccessKeyId', message: 'Unknown Customer Secret Key' };
+    }
+
+    const amzDate = String(req.headers['x-amz-date'] || '');
+    if (!amzDate || !amzDate.startsWith(dateStamp)) {
+      return { ok: false, code: 'RequestTimeTooSkewed', message: 'Missing or mismatched x-amz-date header' };
+    }
+    const payloadHash = String(req.headers['x-amz-content-sha256'] || '');
+    if (!payloadHash) {
+      return { ok: false, code: 'XAmzContentSHA256Mismatch', message: 'Missing x-amz-content-sha256 header' };
+    }
+    if (payloadHash !== 'UNSIGNED-PAYLOAD') {
+      const actualHash = bodyBuf.length === 0 ? EMPTY_SHA256 : sha256Hex(bodyBuf);
+      if (actualHash !== payloadHash.toLowerCase()) {
+        return { ok: false, code: 'XAmzContentSHA256Mismatch', message: 'Payload SHA-256 mismatch' };
+      }
+    }
+
+    const headerNames = signedHeadersRaw.split(';').map((h) => h.trim().toLowerCase());
+    const canonicalHeaders = headerNames.map((name) => {
+      const raw = req.headers[name];
+      const val = Array.isArray(raw) ? raw.join(',') : String(raw ?? '');
+      return `${name}:${val.trim().replace(/\s+/g, ' ')}\n`;
+    }).join('');
+
+    const canonicalRequest = [
+      String(req.method || 'GET').toUpperCase(),
+      encodeCanonicalPath(parsedUrl.pathname),
+      buildCanonicalQueryString(parsedUrl.searchParams),
+      canonicalHeaders,
+      headerNames.join(';'),
+      payloadHash,
+    ].join('\n');
+
+    const scope = `${dateStamp}/${region}/s3/aws4_request`;
+    const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalRequest)].join('\n');
+
+    const kDate = hmacSha256(`AWS4${secretKey}`, dateStamp);
+    const kRegion = hmacSha256(kDate, region);
+    const kService = hmacSha256(kRegion, 's3');
+    const kSigning = hmacSha256(kService, 'aws4_request');
+    const expectedSig = crypto.createHmac('sha256', kSigning).update(stringToSign, 'utf8').digest('hex');
+
+    if (!timingSafeHexEqual(expectedSig, providedSig)) {
+      return { ok: false, code: 'SignatureDoesNotMatch', message: 'AWS4-HMAC-SHA256 signature verification failed' };
+    }
+    return { ok: true, identity };
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const method = String(req.method || 'GET').toUpperCase();
+      const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+      const bodyBuf = await readRawBody(req);
+
+      apiTotal += 1;
+      byMethod[method] = (byMethod[method] ?? 0) + 1;
+
+      const faultIdx = statusFaults.findIndex(
+        (f) => (f.method === '*' || f.method === method) && matchesPattern(parsedUrl.pathname + parsedUrl.search, f.pattern)
+      );
+      if (faultIdx !== -1) {
+        const fault = statusFaults.splice(faultIdx, 1)[0];
+        res.writeHead(fault.status, { 'content-type': 'application/xml' });
+        res.end(fault.body ?? s3ErrorXml('InjectedFault', `Injected HTTP ${fault.status}`, parsedUrl.pathname));
+        return;
+      }
+
+      const auth = verifySigV4(req, parsedUrl, bodyBuf);
+      if (!auth.ok) {
+        res.writeHead(403, { 'content-type': 'application/xml' });
+        res.end(s3ErrorXml(auth.code, auth.message, parsedUrl.pathname));
+        return;
+      }
+      byIdentity[auth.identity] = (byIdentity[auth.identity] ?? 0) + 1;
+
+      const bucketPrefix = `/${encodeURIComponent(bucket)}`;
+      const decodedPath = decodeURIComponent(parsedUrl.pathname);
+      if (decodedPath !== `/${bucket}` && !decodedPath.startsWith(`/${bucket}/`) && !parsedUrl.pathname.startsWith(`${bucketPrefix}/`) && parsedUrl.pathname !== bucketPrefix) {
+        res.writeHead(404, { 'content-type': 'application/xml' });
+        res.end(s3ErrorXml('NoSuchBucket', 'Bucket not found', parsedUrl.pathname));
+        return;
+      }
+      const key = decodedPath.length > bucket.length + 2 ? decodedPath.slice(bucket.length + 2) : '';
+
+      if (method === 'GET' && key === '' && parsedUrl.searchParams.get('list-type') === '2') {
+        const prefix = parsedUrl.searchParams.get('prefix') ?? '';
+        const maxKeys = Math.max(1, Math.min(1000, Number(parsedUrl.searchParams.get('max-keys') ?? '1000')));
+        const token = parsedUrl.searchParams.get('continuation-token');
+        const allKeys = Array.from(objects.keys())
+          .filter((k) => !prefix || k.startsWith(prefix))
+          .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+        const startIdx = token ? Math.max(0, Number(token)) : 0;
+        const slice = allKeys.slice(startIdx, startIdx + maxKeys);
+        const isTruncated = startIdx + maxKeys < allKeys.length;
+        const nextToken = isTruncated ? String(startIdx + maxKeys) : null;
+        const itemsXml = slice.map((k) => {
+          const rec = objects.get(k)!;
+          return `<Contents><Key>${escapeXml(rec.key)}</Key><LastModified>${escapeXml(rec.lastModified)}</LastModified><ETag>"${escapeXml(rec.etag)}"</ETag><Size>${rec.body.length}</Size></Contents>`;
+        }).join('');
+        const xml = `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>${escapeXml(bucket)}</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${slice.length}</KeyCount><MaxKeys>${maxKeys}</MaxKeys><IsTruncated>${isTruncated ? 'true' : 'false'}</IsTruncated>${nextToken ? `<NextContinuationToken>${escapeXml(nextToken)}</NextContinuationToken>` : ''}${itemsXml}</ListBucketResult>`;
+        const xmlBuf = Buffer.from(xml, 'utf8');
+        downloadBytes += xmlBuf.length;
+        res.writeHead(200, { 'content-type': 'application/xml', 'content-length': String(xmlBuf.length) });
+        res.end(xmlBuf);
+        return;
+      }
+
+      if (!key) {
+        res.writeHead(400, { 'content-type': 'application/xml' });
+        res.end(s3ErrorXml('InvalidRequest', 'Object key required', parsedUrl.pathname));
+        return;
+      }
+
+      if (method === 'PUT') {
+        if (auth.identity !== 'backup-writer') {
+          res.writeHead(403, { 'content-type': 'application/xml' });
+          res.end(s3ErrorXml('AccessDenied', 'backup-reader is read-only', key));
+          return;
+        }
+        const existing = objects.get(key);
+        if (existing) {
+          if (retentionEnabled || existing.retained) {
+            res.writeHead(409, { 'content-type': 'application/xml' });
+            res.end(s3ErrorXml('ObjectLockedByBucketPolicy', 'Bucket retention rule blocks overwrite', key));
+            return;
+          }
+          res.writeHead(403, { 'content-type': 'application/xml' });
+          res.end(s3ErrorXml('AccessDenied', 'backup-writer IAM policy forbids OBJECT_OVERWRITE', key));
+          return;
+        }
+        if (storageLimitBytes !== null && getStorageBytes() + bodyBuf.length > storageLimitBytes) {
+          res.writeHead(507, { 'content-type': 'application/xml' });
+          res.end(s3ErrorXml('QuotaExceeded', 'Simulated OCI storage limit exceeded', key));
+          return;
+        }
+        const metadata: Record<string, string> = {};
+        for (const [hk, hv] of Object.entries(req.headers)) {
+          if (hk.startsWith('x-amz-meta-') && hv !== undefined) {
+            metadata[hk.slice('x-amz-meta-'.length)] = Array.isArray(hv) ? hv.join(',') : String(hv);
+          }
+        }
+        const etag = md5Hex(bodyBuf);
+        objects.set(key, {
+          key,
+          body: Buffer.from(bodyBuf),
+          contentType: String(req.headers['content-type'] || 'application/octet-stream'),
+          etag,
+          metadata,
+          lastModified: new Date().toISOString(),
+          retained: retentionEnabled,
+        });
+        uploadBytes += bodyBuf.length;
+        res.writeHead(200, { ETag: `"${etag}"`, 'content-length': '0' });
+        res.end();
+        return;
+      }
+
+      if (method === 'DELETE') {
+        const existing = objects.get(key);
+        if (existing && (retentionEnabled || existing.retained)) {
+          res.writeHead(409, { 'content-type': 'application/xml' });
+          res.end(s3ErrorXml('ObjectLockedByBucketPolicy', 'Bucket retention rule blocks delete', key));
+          return;
+        }
+        res.writeHead(403, { 'content-type': 'application/xml' });
+        res.end(s3ErrorXml('AccessDenied', `${auth.identity} IAM policy forbids OBJECT_DELETE`, key));
+        return;
+      }
+
+      if (method === 'HEAD' || method === 'GET') {
+        const rec = objects.get(key);
+        if (!rec) {
+          res.writeHead(404, { 'content-type': 'application/xml' });
+          res.end(s3ErrorXml('NoSuchKey', 'Object not found', key));
+          return;
+        }
+        const outHeaders: Record<string, string> = {
+          'content-type': rec.contentType,
+          etag: `"${rec.etag}"`,
+          'last-modified': new Date(rec.lastModified).toUTCString(),
+        };
+        for (const [mk, mv] of Object.entries(rec.metadata)) {
+          outHeaders[`x-amz-meta-${mk}`] = mv;
+        }
+        if (method === 'HEAD') {
+          outHeaders['content-length'] = String(rec.body.length);
+          res.writeHead(200, outHeaders);
+          res.end();
+          return;
+        }
+
+        let payload = rec.body;
+        let status = 200;
+        const rangeHeader = req.headers.range;
+        if (typeof rangeHeader === 'string') {
+          const rm = /^bytes=(\d+)-(\d*)$/i.exec(rangeHeader.trim());
+          if (rm) {
+            const start = Number(rm[1]);
+            const end = rm[2] ? Math.min(rec.body.length - 1, Number(rm[2])) : rec.body.length - 1;
+            if (start >= rec.body.length || end < start) {
+              res.writeHead(416, { 'content-range': `bytes */${rec.body.length}` });
+              res.end();
+              return;
+            }
+            payload = rec.body.subarray(start, end + 1);
+            outHeaders['content-range'] = `bytes ${start}-${end}/${rec.body.length}`;
+            status = 206;
+          }
+        }
+        const truncIdx = truncateFaults.findIndex((f) => matchesPattern(key, f.pattern));
+        if (truncIdx !== -1) {
+          const trunc = truncateFaults.splice(truncIdx, 1)[0];
+          payload = payload.subarray(0, Math.max(0, Math.min(payload.length, trunc.bytes)));
+        }
+        outHeaders['content-length'] = String(payload.length);
+        downloadBytes += payload.length;
+        res.writeHead(status, outHeaders);
+        res.end(payload);
+        return;
+      }
+
+      res.writeHead(405, { 'content-type': 'application/xml' });
+      res.end(s3ErrorXml('MethodNotAllowed', `Method ${method} not allowed`, key));
+    } catch (err) {
+      res.writeHead(500, { 'content-type': 'application/xml' });
+      res.end(s3ErrorXml('InternalError', err instanceof Error ? err.message : 'Internal error'));
+    }
+  });
+
+  const port = await listenLoopback(server);
+  return {
+    url: `http://127.0.0.1:${port}`,
+    port,
+    bucket,
+    region,
+    objects,
+    getMetrics: () => ({
+      storageBytes: getStorageBytes(),
+      objectCount: objects.size,
+      uploadBytes,
+      downloadBytes,
+      apiRequests: {
+        total: apiTotal,
+        byMethod: { ...byMethod },
+        byIdentity: { ...byIdentity },
+      },
+    }),
+    resetMetrics: () => {
+      uploadBytes = 0;
+      downloadBytes = 0;
+      apiTotal = 0;
+      for (const k of Object.keys(byMethod)) delete byMethod[k];
+      for (const k of Object.keys(byIdentity)) delete byIdentity[k];
+    },
+    wipeAllObjects: () => {
+      objects.clear();
+    },
+    setRetentionEnabled: (enabled: boolean) => {
+      retentionEnabled = Boolean(enabled);
+    },
+    setStorageLimitBytes: (limit: number | null) => {
+      storageLimitBytes = limit;
+    },
+    injectStatusOnce: (method, pathPattern, status, body) => {
+      statusFaults.push({ method: method.toUpperCase(), pattern: pathPattern, status, body });
+    },
+    injectTruncateOnce: (pathPattern, bytes) => {
+      truncateFaults.push({ pattern: pathPattern, bytes });
+    },
+    corruptObject: (key: string) => {
+      const rec = objects.get(key);
+      if (!rec) return;
+      const corrupted = Buffer.from(rec.body);
+      if (corrupted.length === 0) return;
+      corrupted[0] ^= 0xff;
+      rec.body = corrupted;
+    },
+    close: () => closeServer(server),
+  };
+}
+export interface DriveFileRecord {
+  id: string;
+  name: string;
+  mimeType: string;
+  parents: string[];
+  appProperties: Record<string, string>;
+  body: Buffer;
+  size: number;
+  sha256Checksum: string;
+  md5Checksum: string;
+  trashed: boolean;
+}
+
+export interface DriveDoubleOptions {
+  driveRootFolderId: string;
+  quotaBytes?: number;
+}
+
+export interface DriveDoubleHandle {
+  url: string;
+  port: number;
+  tokenEndpoint: string;
+  apiBaseUrl: string;
+  uploadBaseUrl: string;
+  driveRootFolderId: string;
+  files: Map<string, DriveFileRecord>;
+  deletedFileIds: string[];
+  secretLeakViolations: string[];
+  getMetrics: () => {
+    subrequests: number;
+    uploadedBytes: number;
+    downloadedBytes: number;
+    usedBytes: number;
+    fileCount: number;
+    deletedCount: number;
+  };
+  resetSubrequests: () => void;
+  setQuotaBytes: (quota: number) => void;
+  revokeAuth: (revoked: boolean) => void;
+  expireSessionOnce: () => void;
+  injectStatusOnce: (method: string, pathPattern: string | RegExp, status: number, body?: string) => void;
+  injectCorruptChecksumOnce: () => void;
+  setForbiddenSecrets: (secrets: string[]) => void;
+  createAdapter: () => {
+    targetHint: string;
+    listCompletedGenerations: () => Promise<string[]>;
+    listGenerationEntries: (generationId: string) => Promise<string[]>;
+    fetchObject: (relPath: string) => Promise<Buffer>;
+  };
+  close: () => Promise<void>;
+}
+
+export async function startGoogleDriveDouble(opts: DriveDoubleOptions): Promise<DriveDoubleHandle> {
+  const driveRootFolderId = opts.driveRootFolderId;
+  let quotaBytes = opts.quotaBytes ?? 15_000_000_000;
+  let authRevoked = false;
+  let expireNextSession = false;
+  let corruptNextChecksum = false;
+  let forbiddenSecrets: string[] = [];
+
+  const files = new Map<string, DriveFileRecord>();
+  const deletedFileIds: string[] = [];
+  const secretLeakViolations: string[] = [];
+  const validTokens = new Set<string>();
+  const sessions = new Map<string, {
+    id: string;
+    name: string;
+    parents: string[];
+    appProperties: Record<string, string>;
+    mimeType: string;
+    totalBytes: number;
+    chunks: Buffer[];
+    receivedBytes: number;
+  }>();
+  const statusFaults: Array<{ method: string; pattern: string | RegExp; status: number; body?: string }> = [];
+
+  let subrequests = 0;
+  let uploadedBytes = 0;
+  let downloadedBytes = 0;
+  let idSeq = 1;
+
+  const getUsedBytes = (): number => {
+    let sum = 0;
+    for (const f of files.values()) {
+      if (!f.trashed) sum += f.size;
+    }
+    return sum;
+  };
+
+  const scanForSecrets = (urlStr: string, headers: http.IncomingHttpHeaders, bodyBuf: Buffer) => {
+    if (forbiddenSecrets.length === 0) return;
+    const headerStr = JSON.stringify(headers);
+    const bodyStr = bodyBuf.length > 0 ? bodyBuf.toString('latin1') : '';
+    for (const secret of forbiddenSecrets) {
+      if (!secret || secret.length < 4) continue;
+      if (urlStr.includes(secret) || headerStr.includes(secret) || bodyStr.includes(secret)) {
+        secretLeakViolations.push(`SECRET_EXPOSED_LEN_${secret.length}`);
+      }
+    }
+  };
+
+  const checkBearer = (req: http.IncomingMessage): boolean => {
+    if (authRevoked) return false;
+    const auth = String(req.headers.authorization || '');
+    if (!auth.startsWith('Bearer ')) return false;
+    const tok = auth.slice('Bearer '.length).trim();
+    return validTokens.has(tok);
+  };
+
+  let baseUrl = '';
+  const server = http.createServer(async (req, res) => {
+    try {
+      const method = String(req.method || 'GET').toUpperCase();
+      const parsedUrl = new URL(req.url || '/', baseUrl || 'http://127.0.0.1');
+      const bodyBuf = await readRawBody(req);
+      subrequests += 1;
+      scanForSecrets(parsedUrl.toString(), req.headers, bodyBuf);
+
+      const faultIdx = statusFaults.findIndex(
+        (f) => (f.method === '*' || f.method === method) && matchesPattern(parsedUrl.pathname + parsedUrl.search, f.pattern)
+      );
+      if (faultIdx !== -1) {
+        const fault = statusFaults.splice(faultIdx, 1)[0];
+        res.writeHead(fault.status, { 'content-type': 'application/json' });
+        res.end(fault.body ?? JSON.stringify({ error: { code: fault.status, message: 'Injected fault' } }));
+        return;
+      }
+
+      if (method === 'POST' && (parsedUrl.pathname === '/oauth2/v4/token' || parsedUrl.pathname === '/token')) {
+        if (authRevoked) {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'invalid_grant', error_description: 'Token has been revoked or expired' }));
+          return;
+        }
+        const params = new URLSearchParams(bodyBuf.toString('utf8'));
+        const grantType = params.get('grant_type');
+        if (grantType !== 'refresh_token' && grantType !== 'authorization_code') {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'unsupported_grant_type' }));
+          return;
+        }
+        const accessToken = `drive-acc-${crypto.randomBytes(12).toString('hex')}`;
+        validTokens.add(accessToken);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          access_token: accessToken,
+          refresh_token: grantType === 'authorization_code' ? `drive-ref-${crypto.randomBytes(12).toString('hex')}` : undefined,
+          token_type: 'Bearer',
+          expires_in: 3600,
+          scope: 'https://www.googleapis.com/auth/drive.file',
+        }));
+        return;
+      }
+
+      if (method === 'POST' && parsedUrl.pathname === '/upload/drive/v3/files' && parsedUrl.searchParams.get('uploadType') === 'resumable') {
+        if (!checkBearer(req)) {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 401, message: 'Invalid Credentials' } }));
+          return;
+        }
+        const meta = JSON.parse(bodyBuf.toString('utf8') || '{}') as {
+          name?: string;
+          parents?: string[];
+          appProperties?: Record<string, string>;
+        };
+        const parents = Array.isArray(meta.parents) ? meta.parents : [];
+        if (parents.length !== 1 || parents[0] !== driveRootFolderId) {
+          res.writeHead(403, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({
+            error: { code: 403, message: 'Parent folder restricted to driveRootFolderId', errors: [{ reason: 'forbidden' }] },
+          }));
+          return;
+        }
+        const totalBytes = Number(req.headers['x-upload-content-length'] ?? '0');
+        if (getUsedBytes() + totalBytes > quotaBytes) {
+          res.writeHead(403, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({
+            error: { code: 403, message: 'storageQuotaExceeded', errors: [{ reason: 'storageQuotaExceeded' }] },
+          }));
+          return;
+        }
+        const uploadId = `sess-${crypto.randomBytes(8).toString('hex')}`;
+        sessions.set(uploadId, {
+          id: uploadId,
+          name: String(meta.name || 'unnamed'),
+          parents,
+          appProperties: { ...(meta.appProperties ?? {}) },
+          mimeType: String(req.headers['x-upload-content-type'] || 'application/octet-stream'),
+          totalBytes,
+          chunks: [],
+          receivedBytes: 0,
+        });
+        const location = `${baseUrl}/upload/drive/v3/files?uploadType=resumable&upload_id=${uploadId}`;
+        res.writeHead(200, { Location: location, 'content-length': '0' });
+        res.end();
+        return;
+      }
+
+      if (method === 'PUT' && parsedUrl.pathname === '/upload/drive/v3/files' && parsedUrl.searchParams.get('uploadType') === 'resumable') {
+        const uploadId = parsedUrl.searchParams.get('upload_id') || '';
+        const sess = sessions.get(uploadId);
+        if (!sess || expireNextSession) {
+          if (expireNextSession) {
+            expireNextSession = false;
+            sessions.delete(uploadId);
+          }
+          res.writeHead(410, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 410, message: 'Upload session expired' } }));
+          return;
+        }
+        const contentRange = String(req.headers['content-range'] || '');
+        const reqRange = String(req.headers.range || '');
+        if ((reqRange === 'bytes=0-0' && bodyBuf.length === 0) || /^bytes \*\/\d+$/i.test(contentRange)) {
+          const headers: Record<string, string> = {};
+          if (sess.receivedBytes > 0) headers.Range = `bytes=0-${sess.receivedBytes - 1}`;
+          res.writeHead(308, headers);
+          res.end();
+          return;
+        }
+        const crm = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(contentRange);
+        const start = crm ? Number(crm[1]) : sess.receivedBytes;
+        const total = crm ? Number(crm[3]) : sess.totalBytes;
+        if (start === sess.receivedBytes) {
+          sess.chunks.push(Buffer.from(bodyBuf));
+          sess.receivedBytes += bodyBuf.length;
+          uploadedBytes += bodyBuf.length;
+        }
+        if (sess.receivedBytes < total) {
+          res.writeHead(308, { Range: `bytes=0-${sess.receivedBytes - 1}` });
+          res.end();
+          return;
+        }
+        const fullBuf = Buffer.concat(sess.chunks);
+        sessions.delete(uploadId);
+        if (getUsedBytes() + fullBuf.length > quotaBytes) {
+          res.writeHead(403, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({
+            error: { code: 403, message: 'storageQuotaExceeded', errors: [{ reason: 'storageQuotaExceeded' }] },
+          }));
+          return;
+        }
+        const fileId = `drv-${idSeq++}-${crypto.randomBytes(4).toString('hex')}`;
+        const realSha = sha256Hex(fullBuf);
+        const reportedSha = corruptNextChecksum ? '0'.repeat(64) : realSha;
+        if (corruptNextChecksum) corruptNextChecksum = false;
+        const record: DriveFileRecord = {
+          id: fileId,
+          name: sess.name,
+          mimeType: sess.mimeType,
+          parents: sess.parents,
+          appProperties: sess.appProperties,
+          body: fullBuf,
+          size: fullBuf.length,
+          sha256Checksum: realSha,
+          md5Checksum: md5Hex(fullBuf),
+          trashed: false,
+        };
+        files.set(fileId, record);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          id: record.id,
+          name: record.name,
+          size: String(record.size),
+          sha256Checksum: reportedSha,
+          md5Checksum: record.md5Checksum,
+          parents: record.parents,
+          appProperties: record.appProperties,
+        }));
+        return;
+      }
+
+      if (!checkBearer(req)) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 401, message: 'Invalid Credentials' } }));
+        return;
+      }
+
+      if (method === 'POST' && parsedUrl.pathname === '/drive/v3/files') {
+        const meta = JSON.parse(bodyBuf.toString('utf8') || '{}') as {
+          name?: string;
+          mimeType?: string;
+          parents?: string[];
+          appProperties?: Record<string, string>;
+        };
+        const fileId = `drv-folder-${idSeq++}`;
+        files.set(fileId, {
+          id: fileId,
+          name: String(meta.name || 'folder'),
+          mimeType: String(meta.mimeType || 'application/vnd.google-apps.folder'),
+          parents: Array.isArray(meta.parents) ? meta.parents : [],
+          appProperties: { ...(meta.appProperties ?? {}) },
+          body: Buffer.alloc(0),
+          size: 0,
+          sha256Checksum: EMPTY_SHA256,
+          md5Checksum: md5Hex(Buffer.alloc(0)),
+          trashed: false,
+        });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: fileId, name: meta.name }));
+        return;
+      }
+
+      if (method === 'GET' && parsedUrl.pathname === '/drive/v3/files') {
+        const q = parsedUrl.searchParams.get('q') || '';
+        const parentMatch = /'([^']+)'\s+in\s+parents/i.exec(q);
+        const appPropFilters: Array<{ key: string; value: string }> = [];
+        const propRe = /key='([^']+)'\s+and\s+value='([^']+)'/gi;
+        let pm;
+        while ((pm = propRe.exec(q)) !== null) {
+          appPropFilters.push({ key: pm[1], value: pm[2] });
+        }
+        const requireNotTrashed = /trashed\s*=\s*false/i.test(q);
+        const matched = Array.from(files.values()).filter((f) => {
+          if (requireNotTrashed && f.trashed) return false;
+          if (parentMatch && !f.parents.includes(parentMatch[1])) return false;
+          for (const pf of appPropFilters) {
+            if (f.appProperties[pf.key] !== pf.value) return false;
+          }
+          return true;
+        });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          files: matched.map((f) => ({
+            id: f.id,
+            name: f.name,
+            size: String(f.size),
+            sha256Checksum: f.sha256Checksum,
+            md5Checksum: f.md5Checksum,
+            parents: f.parents,
+            appProperties: f.appProperties,
+          })),
+        }));
+        return;
+      }
+
+      const fileMatch = /^\/drive\/v3\/files\/([^/]+)$/.exec(parsedUrl.pathname);
+      if (fileMatch) {
+        const fileId = decodeURIComponent(fileMatch[1]);
+        const rec = files.get(fileId);
+        if (!rec) {
+          res.writeHead(404, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 404, message: 'File not found' } }));
+          return;
+        }
+        if (method === 'DELETE') {
+          files.delete(fileId);
+          deletedFileIds.push(fileId);
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        if (method === 'GET' && parsedUrl.searchParams.get('alt') === 'media') {
+          downloadedBytes += rec.body.length;
+          res.writeHead(200, { 'content-type': rec.mimeType, 'content-length': String(rec.body.length) });
+          res.end(rec.body);
+          return;
+        }
+        if (method === 'GET') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({
+            id: rec.id,
+            name: rec.name,
+            size: String(rec.size),
+            sha256Checksum: rec.sha256Checksum,
+            md5Checksum: rec.md5Checksum,
+            parents: rec.parents,
+            appProperties: rec.appProperties,
+          }));
+          return;
+        }
+      }
+
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 404, message: 'Not found' } }));
+    } catch (err) {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 500, message: err instanceof Error ? err.message : 'Internal error' } }));
+    }
+  });
+
+  const port = await listenLoopback(server);
+  baseUrl = `http://127.0.0.1:${port}`;
+
+  return {
+    url: baseUrl,
+    port,
+    tokenEndpoint: `${baseUrl}/oauth2/v4/token`,
+    apiBaseUrl: `${baseUrl}/drive/v3`,
+    uploadBaseUrl: `${baseUrl}/upload/drive/v3`,
+    driveRootFolderId,
+    files,
+    deletedFileIds,
+    secretLeakViolations,
+    getMetrics: () => ({
+      subrequests,
+      uploadedBytes,
+      downloadedBytes,
+      usedBytes: getUsedBytes(),
+      fileCount: files.size,
+      deletedCount: deletedFileIds.length,
+    }),
+    resetSubrequests: () => {
+      subrequests = 0;
+    },
+    setQuotaBytes: (quota: number) => {
+      quotaBytes = quota;
+    },
+    revokeAuth: (revoked: boolean) => {
+      authRevoked = revoked;
+    },
+    expireSessionOnce: () => {
+      expireNextSession = true;
+    },
+    injectStatusOnce: (method, pathPattern, status, body) => {
+      statusFaults.push({ method: method.toUpperCase(), pattern: pathPattern, status, body });
+    },
+    injectCorruptChecksumOnce: () => {
+      corruptNextChecksum = true;
+    },
+    setForbiddenSecrets: (secrets: string[]) => {
+      forbiddenSecrets = [...secrets];
+    },
+    createAdapter: () => {
+      const findByRepoPath = (relPath: string): DriveFileRecord | null => {
+        for (const f of files.values()) {
+          if (!f.trashed && f.parents.includes(driveRootFolderId) && f.appProperties.diwanRepoPath === relPath) {
+            return f;
+          }
+        }
+        return null;
+      };
+      return {
+        targetHint: 'google_drive',
+        async listCompletedGenerations() {
+          const ids = new Set<string>();
+          for (const f of files.values()) {
+            if (f.trashed || !f.parents.includes(driveRootFolderId)) continue;
+            const rp = f.appProperties.diwanRepoPath || '';
+            const m = /^generations\/(gen-\d{8}T\d{6}Z-[0-9a-f]{8})\/COMPLETE\.json$/.exec(rp);
+            if (m && GENERATION_ID_RE.test(m[1])) ids.add(m[1]);
+          }
+          return Array.from(ids).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+        },
+        async listGenerationEntries(generationId: string) {
+          const prefix = `generations/${generationId}/`;
+          const names = new Set<string>();
+          for (const f of files.values()) {
+            if (f.trashed || !f.parents.includes(driveRootFolderId)) continue;
+            const rp = f.appProperties.diwanRepoPath || '';
+            if (rp.startsWith(prefix)) names.add(rp.slice(prefix.length));
+          }
+          return Array.from(names).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+        },
+        async fetchObject(relPath: string) {
+          const rec = findByRepoPath(relPath);
+          if (!rec) {
+            const err = new Error(`REPLICA_OBJECT_MISSING: ${relPath}`) as Error & { code: string };
+            err.code = 'REPLICA_OBJECT_MISSING';
+            throw err;
+          }
+          downloadedBytes += rec.body.length;
+          return Buffer.from(rec.body);
+        },
+      };
+    },
+    close: () => closeServer(server),
+  };
+}
+
+export interface CapturedTelegramMessage {
+  pathRedacted: string;
+  chatId: string;
+  text: string;
+  disableWebPagePreview: boolean;
+  timestampUtc: string;
+}
+
+export interface TelegramSinkHandle {
+  url: string;
+  port: number;
+  messages: CapturedTelegramMessage[];
+  clear: () => void;
+  assertNoLeaks: (forbiddenValues: string[]) => { ok: boolean; leaked: string[] };
+  close: () => Promise<void>;
+}
+
+export async function startTelegramSink(): Promise<TelegramSinkHandle> {
+  const messages: CapturedTelegramMessage[] = [];
+  const server = http.createServer(async (req, res) => {
+    const method = String(req.method || 'GET').toUpperCase();
+    const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    const bodyBuf = await readRawBody(req);
+    const m = /^\/bot([^/]+)\/sendMessage$/.exec(parsedUrl.pathname);
+    if (method === 'POST' && m) {
+      const payload = JSON.parse(bodyBuf.toString('utf8') || '{}') as {
+        chat_id?: string | number;
+        text?: string;
+        disable_web_page_preview?: boolean;
+      };
+      messages.push({
+        pathRedacted: '/bot[REDACTED]/sendMessage',
+        chatId: String(payload.chat_id ?? ''),
+        text: String(payload.text ?? ''),
+        disableWebPagePreview: Boolean(payload.disable_web_page_preview),
+        timestampUtc: new Date().toISOString(),
+      });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, result: { message_id: messages.length } }));
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: false }));
+  });
+
+  const port = await listenLoopback(server);
+  return {
+    url: `http://127.0.0.1:${port}`,
+    port,
+    messages,
+    clear: () => {
+      messages.length = 0;
+    },
+    assertNoLeaks: (forbiddenValues: string[]) => {
+      const leaked: string[] = [];
+      for (const msg of messages) {
+        const serialized = JSON.stringify(msg);
+        for (const val of forbiddenValues) {
+          if (val && val.length >= 3 && serialized.includes(val)) {
+            leaked.push(`LEAK_DETECTED_LEN_${val.length}`);
+          }
+        }
+      }
+      return { ok: leaked.length === 0, leaked };
+    },
+    close: () => closeServer(server),
+  };
+}
+
+export interface LanHttpSourceHandle {
+  url: string;
+  port: number;
+  setOnline: (online: boolean) => void;
+  injectTruncateOnce: (relPath: string, bytes: number) => void;
+  corruptServedOnce: (relPath: string) => void;
+  resetBytes: () => void;
+  getMetrics: () => { downloadBytes: number; requests: number; rejectWriteCount: number };
+  close: () => Promise<void>;
+}
+
+export async function startLanHttpSourceDouble(exportDir: string): Promise<LanHttpSourceHandle> {
+  const root = path.resolve(exportDir);
+  let online = true;
+  let downloadBytes = 0;
+  let requests = 0;
+  let rejectWriteCount = 0;
+  const truncateFaults = new Map<string, number>();
+  const corruptOnce = new Set<string>();
+
+  const server = http.createServer((req, res) => {
+    requests += 1;
+    const method = String(req.method || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      rejectWriteCount += 1;
+      res.writeHead(405, { 'content-type': 'text/plain' });
+      res.end('READ_ONLY_SOURCE');
+      return;
+    }
+    if (!online) {
+      res.writeHead(503, { 'content-type': 'text/plain' });
+      res.end('SOURCE_OFFLINE');
+      return;
+    }
+    const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    const relPath = decodeURIComponent(parsedUrl.pathname).replace(/^\/+/, '');
+    if (relPath === 'generations/index.json') {
+      const genRoot = path.join(root, 'generations');
+      const ids = fs.existsSync(genRoot)
+        ? fs.readdirSync(genRoot, { withFileTypes: true })
+            .filter((d) => d.isDirectory() && GENERATION_ID_RE.test(d.name))
+            .map((d) => d.name)
+            .filter((id) => fs.existsSync(path.join(genRoot, id, 'COMPLETE.json')))
+            .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+        : [];
+      const buf = Buffer.from(JSON.stringify({ generations: ids }), 'utf8');
+      downloadBytes += buf.length;
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': String(buf.length) });
+      res.end(buf);
+      return;
+    }
+
+    if (!relPath || relPath.includes('..') || relPath.includes('\\')) {
+      res.writeHead(400, { 'content-type': 'text/plain' });
+      res.end('INVALID_PATH');
+      return;
+    }
+    const full = path.resolve(root, ...relPath.split('/'));
+    if (!full.startsWith(root + path.sep) || !fs.existsSync(full) || !fs.lstatSync(full).isFile()) {
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('NOT_FOUND');
+      return;
+    }
+
+    let buf = fs.readFileSync(full);
+    if (corruptOnce.has(relPath)) {
+      corruptOnce.delete(relPath);
+      buf = Buffer.from(buf);
+      if (buf.length > 0) buf[0] ^= 0xff;
+    }
+    if (truncateFaults.has(relPath)) {
+      const limit = truncateFaults.get(relPath)!;
+      truncateFaults.delete(relPath);
+      buf = buf.subarray(0, Math.max(0, Math.min(buf.length, limit)));
+    }
+
+    let status = 200;
+    let payload = buf;
+    const headers: Record<string, string> = { 'content-type': 'application/octet-stream' };
+    const rangeHeader = req.headers.range;
+    if (typeof rangeHeader === 'string') {
+      const rm = /^bytes=(\d+)-(\d*)$/i.exec(rangeHeader.trim());
+      if (rm) {
+        const start = Number(rm[1]);
+        const end = rm[2] ? Math.min(buf.length - 1, Number(rm[2])) : buf.length - 1;
+        if (start <= end && start < buf.length) {
+          payload = buf.subarray(start, end + 1);
+          status = 206;
+          headers['content-range'] = `bytes ${start}-${end}/${buf.length}`;
+        }
+      }
+    }
+    headers['content-length'] = String(payload.length);
+    downloadBytes += payload.length;
+    res.writeHead(status, headers);
+    if (method === 'HEAD') {
+      res.end();
+      return;
+    }
+    res.end(payload);
+  });
+
+  const port = await listenLoopback(server);
+  return {
+    url: `http://127.0.0.1:${port}`,
+    port,
+    setOnline: (state: boolean) => {
+      online = state;
+    },
+    injectTruncateOnce: (relPath: string, bytes: number) => {
+      truncateFaults.set(relPath, bytes);
+    },
+    corruptServedOnce: (relPath: string) => {
+      corruptOnce.add(relPath);
+    },
+    resetBytes: () => {
+      downloadBytes = 0;
+    },
+    getMetrics: () => ({ downloadBytes, requests, rejectWriteCount }),
+    close: () => closeServer(server),
+  };
+}

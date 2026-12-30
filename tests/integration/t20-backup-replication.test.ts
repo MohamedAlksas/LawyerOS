@@ -1,0 +1,159 @@
+import { describe, expect, it } from 'vitest';
+import { runT20ReplicationDrill as runT20ReplicationDrillRaw } from '../../ops/scripts/drill-t20-backup-replication.mjs';
+
+interface VerifySummary {
+  hearingsVerified: number;
+  documentsVerified: number;
+  identitiesDecrypted: number;
+  oldSessionsRemaining: number;
+  totalsPiastres: {
+    feeCharge: string;
+    feePayment: string;
+    reimbursableExpense: string;
+    advanceReceipt: string;
+  };
+}
+
+interface T20DrillReport {
+  ok: boolean;
+  rpoSeconds: number;
+  rtoSeconds: number;
+  rpoTargetMet: boolean;
+  rtoTargetMet: boolean;
+  generations: {
+    gen1: {
+      id: string;
+      lanBytes: number;
+      ociUploadBytes: number;
+      ociApiRequests: number;
+      driveTicks: number;
+      driveBytes: number;
+      homeRelayWritesDuringWorker: number;
+    };
+    gen2: {
+      id: string;
+      lanSkipped: number;
+      ociSkippedImmutable: number;
+      ociUploadBytes: number;
+      ociApiRequests: number;
+      driveSkipped: number;
+      driveTicks: number;
+      driveBytes: number;
+    };
+    gen3: {
+      id: string;
+      lanBytes: number;
+      ociSkippedImmutable: number;
+      ociUploadBytes: number;
+      ociApiRequests: number;
+      driveSkipped: number;
+      driveTicks: number;
+      driveBytes: number;
+      maxSubrequestsPerTick: number;
+    };
+  };
+  faults: {
+    competingLeaseBlocked: boolean;
+    offlineCatchupRecovered: boolean;
+    budgetBlockedOci: boolean;
+    quotaFaultStatus: string;
+    authFaultStatus: string;
+    driveFilesPreservedAfterFaults: boolean;
+  };
+  independentRestores: {
+    sourceRepoDeletedBeforeRestore: boolean;
+    ociBucketWipedBeforeDriveRestore: boolean;
+    windowsLanGen1: VerifySummary;
+    windowsLanGen3: VerifySummary;
+    ociGen3: VerifySummary;
+    googleDriveGen1: VerifySummary;
+    googleDriveGen3: VerifySummary;
+  };
+  securityChecks: {
+    driveSecretLeakViolations: number;
+    telegramAlertsCaptured: number;
+    inboundPortsOpened: number;
+  };
+}
+
+const runT20ReplicationDrill = runT20ReplicationDrillRaw as unknown as (opts?: {
+  adminDatabaseUrl?: string | null;
+  withAppVerify?: boolean;
+}) => Promise<T20DrillReport>;
+
+describe('T20 encrypted backup replication integration drill (real PostgreSQL + restic)', () => {
+  it(
+    'replicates Gen1 -> Gen2 -> Gen3 across LAN, OCI, and Drive, survives faults, and independently restores after source delete & OCI wipe',
+    async () => {
+      const report = await runT20ReplicationDrill({
+        adminDatabaseUrl: process.env.TEST_DATABASE_URL || null,
+        withAppVerify: false,
+      });
+
+      expect(report.ok).toBe(true);
+      expect(report.rpoTargetMet).toBe(true);
+      expect(report.rtoTargetMet).toBe(true);
+
+      // Zero home relay writes during Cloudflare Worker OCI -> Drive copy
+      expect(report.generations.gen1.homeRelayWritesDuringWorker).toBe(0);
+      expect(report.generations.gen3.maxSubrequestsPerTick).toBeLessThanOrEqual(48);
+
+      // Gen 2 identical repeat skips immutable objects on LAN, OCI, and Drive
+      expect(report.generations.gen2.lanSkipped).toBeGreaterThan(0);
+      expect(report.generations.gen2.ociSkippedImmutable).toBeGreaterThan(0);
+      expect(report.generations.gen2.driveSkipped).toBeGreaterThan(0);
+
+      // Gen 3 incremental delta skips prior immutable packs on OCI & Drive
+      expect(report.generations.gen3.ociSkippedImmutable).toBeGreaterThan(0);
+      expect(report.generations.gen3.driveSkipped).toBeGreaterThan(0);
+
+      // Resilience & fault assertions
+      expect(report.faults.competingLeaseBlocked).toBe(true);
+      expect(report.faults.offlineCatchupRecovered).toBe(true);
+      expect(report.faults.budgetBlockedOci).toBe(true);
+      expect(report.faults.quotaFaultStatus).toBe('QUOTA_EXCEEDED');
+      expect(report.faults.authFaultStatus).toBe('AUTH_REVOKED');
+      expect(report.faults.driveFilesPreservedAfterFaults).toBe(true);
+
+      // Destructive independence proof
+      expect(report.independentRestores.sourceRepoDeletedBeforeRestore).toBe(true);
+      expect(report.independentRestores.ociBucketWipedBeforeDriveRestore).toBe(true);
+
+      // Older Gen 1 vs current Gen 3 verified across LAN, OCI, and Drive (post-OCI wipe!)
+      for (const older of [report.independentRestores.windowsLanGen1, report.independentRestores.googleDriveGen1]) {
+        expect(older.hearingsVerified).toBe(1);
+        expect(older.documentsVerified).toBe(1);
+        expect(older.identitiesDecrypted).toBe(2);
+        expect(older.oldSessionsRemaining).toBe(0);
+        expect(older.totalsPiastres).toEqual({
+          feeCharge: '1500000',
+          feePayment: '500000',
+          reimbursableExpense: '120000',
+          advanceReceipt: '300000',
+        });
+      }
+      for (const latest of [
+        report.independentRestores.windowsLanGen3,
+        report.independentRestores.ociGen3,
+        report.independentRestores.googleDriveGen3,
+      ]) {
+        expect(latest.hearingsVerified).toBe(2);
+        expect(latest.documentsVerified).toBe(2);
+        expect(latest.identitiesDecrypted).toBe(2);
+        expect(latest.oldSessionsRemaining).toBe(0);
+        expect(latest.totalsPiastres).toEqual({
+          feeCharge: '1500000',
+          feePayment: '750000',
+          reimbursableExpense: '120000',
+          advanceReceipt: '300000',
+        });
+      }
+
+      // Security checks
+      expect(report.securityChecks.driveSecretLeakViolations).toBe(0);
+      expect(report.securityChecks.telegramAlertsCaptured).toBeGreaterThanOrEqual(2);
+      expect(report.securityChecks.inboundPortsOpened).toBe(0);
+    },
+    240_000
+  );
+});

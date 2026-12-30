@@ -345,7 +345,7 @@ export async function verifyLocalResticRepoConsistency({ repoDir, databaseUrl = 
     }
   }
 
-  // Validate config
+  // Validate config (real restic config is AES-256-CTR + Poly1305 encrypted binary, not JSON)
   const configPath = path.join(resolvedRepo, 'config');
   if (!fs.existsSync(configPath)) {
     throw createCodedError('INVALID_RESTIC_REPO', 'restic config file is missing');
@@ -354,16 +354,13 @@ export async function verifyLocalResticRepoConsistency({ repoDir, databaseUrl = 
   if (configStat.isSymbolicLink() || !configStat.isFile()) {
     throw createCodedError('INVALID_RESTIC_REPO', 'restic config must be a regular non-symlink file');
   }
+  if (configStat.size === 0) {
+    throw createCodedError('INVALID_RESTIC_REPO', 'restic config file is empty');
+  }
+  if (configStat.size > 1_048_576) {
+    throw createCodedError('INVALID_RESTIC_REPO', 'restic config file exceeds maximum expected size (1 MiB)');
+  }
   const configBytes = fs.readFileSync(configPath);
-  let parsedConfig;
-  try {
-    parsedConfig = JSON.parse(configBytes.toString('utf8'));
-  } catch (err) {
-    throw createCodedError('INVALID_RESTIC_REPO', 'restic config is not valid JSON', err);
-  }
-  if (!parsedConfig || typeof parsedConfig !== 'object' || Array.isArray(parsedConfig)) {
-    throw createCodedError('INVALID_RESTIC_REPO', 'restic config must be a JSON object');
-  }
   const configSha = crypto.createHash('sha256').update(configBytes).digest('hex');
 
   const objects = [{
