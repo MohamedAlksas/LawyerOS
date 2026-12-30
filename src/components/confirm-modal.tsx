@@ -6,6 +6,7 @@ import { useAppShellViewLocked } from '@/components/app-shell';
 import { useDialogExitGhost } from '@/components/diwan-motion';
 import {
   isFocusableElement,
+  isTopModalLayer,
   registerModalLayer,
   unregisterModalLayer,
 } from '@/components/productivity/productivity-ui-types';
@@ -20,6 +21,8 @@ interface ConfirmModalProps {
   cancelLabel?: string;
   tone?: 'danger' | 'primary';
   isSubmitting?: boolean;
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
+  shouldRestoreFocusRef?: React.RefObject<boolean>;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -32,15 +35,30 @@ export function ConfirmModal({
   cancelLabel = 'إلغاء',
   tone = 'danger',
   isSubmitting = false,
+  returnFocusRef,
+  shouldRestoreFocusRef,
   onConfirm,
   onCancel,
 }: ConfirmModalProps) {
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const layerIdRef = useRef<symbol | null>(null);
+  const isOpenRef = useRef(isOpen);
+  useIsomorphicLayoutEffect(() => {
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   const prevOpenForFocusRef = useRef(isOpen);
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
   const viewLocked = useAppShellViewLocked();
+  const onCancelRef = useRef(onCancel);
+  const viewLockedRef = useRef(viewLocked);
+  const isSubmittingRef = useRef(isSubmitting);
+  useIsomorphicLayoutEffect(() => {
+    onCancelRef.current = onCancel;
+    viewLockedRef.current = viewLocked;
+    isSubmittingRef.current = isSubmitting;
+  }, [onCancel, viewLocked, isSubmitting]);
   const { captureContentNode } = useDialogExitGhost({
     isOpen,
     mountedRoot,
@@ -54,6 +72,9 @@ export function ConfirmModal({
     (node: HTMLDivElement | null) => {
       contentRef.current = node;
       captureContentNode(node);
+      if (isOpenRef.current && layerIdRef.current) {
+        registerModalLayer(layerIdRef.current, node);
+      }
     },
     [captureContentNode]
   );
@@ -79,8 +100,30 @@ export function ConfirmModal({
     if (!isOpen) return;
     previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
     const layerId = Symbol('confirm-modal');
-    registerModalLayer(layerId, null);
-    return () => unregisterModalLayer(layerId);
+    layerIdRef.current = layerId;
+    registerModalLayer(layerId, contentRef.current);
+    return () => {
+      layerIdRef.current = null;
+      unregisterModalLayer(layerId);
+    };
+  }, [isOpen]);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!isOpen) return;
+    const handleWindowEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      if (!isTopModalLayer(layerIdRef.current)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (!viewLockedRef.current && !isSubmittingRef.current) {
+        onCancelRef.current();
+      }
+    };
+    window.addEventListener('keydown', handleWindowEscape, { capture: true });
+    return () => {
+      window.removeEventListener('keydown', handleWindowEscape, { capture: true });
+    };
   }, [isOpen]);
 
   return (
@@ -108,13 +151,29 @@ export function ConfirmModal({
               cancelButtonRef.current?.focus();
             }}
             onCloseAutoFocus={(e) => {
-              const fallback = previouslyFocusedRef.current;
-              if (isFocusableElement(fallback)) {
+              if (shouldRestoreFocusRef?.current === false) {
                 e.preventDefault();
-                fallback.focus();
+                return;
+              }
+              const preferred = returnFocusRef?.current ?? null;
+              const fallback = previouslyFocusedRef.current;
+              const target = isFocusableElement(preferred)
+                ? preferred
+                : isFocusableElement(fallback)
+                  ? fallback
+                  : null;
+              if (target) {
+                e.preventDefault();
+                target.focus();
               }
             }}
             onEscapeKeyDown={(e) => {
+              if (!isTopModalLayer(layerIdRef.current)) {
+                e.preventDefault();
+                return;
+              }
+              e.stopImmediatePropagation?.();
+              e.stopPropagation();
               if (viewLocked || isSubmitting) e.preventDefault();
             }}
             onPointerDownOutside={(e) => {
