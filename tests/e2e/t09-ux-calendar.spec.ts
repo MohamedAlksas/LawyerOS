@@ -869,6 +869,16 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
       await Promise.allSettled(anims.map((a) => a.finished));
     });
     await expectCalendarToFit(zoomedSurface);
+    const headers = zoomedSurface.locator('th');
+    expect(new Set(await headers.evaluateAll((cells) =>
+      cells.map((cell) => cell.getAttribute('aria-label') || '')
+    )).size).toBe(7);
+    if (isMobile) {
+      const marks = await headers.evaluateAll((cells) =>
+        cells.map((cell) => getComputedStyle(cell, '::before').content)
+      );
+      expect(new Set(marks).size).toBe(7);
+    }
     const zoomedBox = await zoomedSurface.boundingBox();
     expect(zoomedBox).not.toBeNull();
     expect(zoomedBox!.y).toBeGreaterThanOrEqual(-1);

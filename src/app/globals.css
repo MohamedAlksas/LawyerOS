@@ -1046,6 +1046,12 @@ html[data-diwan-launch="pending"] body {
   }
 }
 
+@container (width < 15rem) {
+  .diwan-rdp-weekday::before {
+    content: attr(data-narrow);
+  }
+}
+
 .diwan-rdp-day {
   padding: 1px;
   text-align: center;

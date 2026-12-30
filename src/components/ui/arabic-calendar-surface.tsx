@@ -76,10 +76,20 @@ function isoToMonthStartTzDate(iso: string): TZDate | null {
   );
 }
 
+// Distinguish Sunday, Monday and Wednesday, which all start with an alif.
+const narrowWeekdays: Record<string, string> = {
+  سبت: 'س', أحد: 'ح', اثن: 'ن', ثلاث: 'ث', أرب: 'ر', خميس: 'خ', جمعة: 'ج',
+};
+
 function CalendarWeekday({ children, ...props }: React.ComponentPropsWithoutRef<'th'>) {
   const label = String(children);
   return (
-    <th {...props} abbr={label.slice(0, 2)} aria-label={props['aria-label'] ?? label}>
+    <th
+      {...props}
+      abbr={label.slice(0, 2)}
+      data-narrow={narrowWeekdays[label] ?? label}
+      aria-label={props['aria-label'] ?? label}
+    >
       <span>{children}</span>
     </th>
   );
