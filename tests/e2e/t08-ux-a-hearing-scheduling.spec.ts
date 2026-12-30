@@ -20,6 +20,7 @@ import {
 import { setupTestEncryptionKeys, cleanupPartyFixtures } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
+import { formatIsoToArabicDmy } from '@/lib/arabic-date-input';
 
 /**
  * Swarm A (fix/t20-ux-forms) — Full Green-Phase Hearing Scheduling Suite
@@ -456,8 +457,10 @@ test.describe('T20 UX-A Hearing Scheduling Suite @t08 @ux-a', () => {
 
     await page.getByTestId('matter-schedule-hearing-button').click();
     const reopened = page.getByRole('dialog');
-    await expect(reopened.getByTestId('schedule-hearing-date-input')).toHaveValue(hearingDate);
-    await expect(reopened.getByTestId('schedule-hearing-date-input')).toBeDisabled();
+    const frozenDate = reopened.getByTestId('schedule-hearing-date-input');
+    await expect(frozenDate).toHaveValue(formatIsoToArabicDmy(hearingDate));
+    await expect(frozenDate).toHaveAttribute('data-iso-value', hearingDate);
+    await expect(frozenDate).toBeDisabled();
     await reopened.getByTestId('schedule-hearing-submit-button').click();
 
     await expect(page.getByRole('dialog')).toHaveCount(0);

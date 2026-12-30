@@ -81,8 +81,6 @@ export function HearingList({
     }
     if (prevInitialHearingsRef.current !== initialHearings) {
       prevInitialHearingsRef.current = initialHearings;
-      refreshGenRef.current += 1;
-      setIsRefreshing(false);
       setHearings(
         reconcileHearingsWithMutations(
           initialHearings,
@@ -131,6 +129,7 @@ export function HearingList({
 
   const refreshHearingsList = useCallback(async () => {
     const gen = ++refreshGenRef.current;
+    const snapshotAtStart = prevInitialHearingsRef.current;
     const startedAtSeq = mutationSeqRef.current;
     setIsRefreshing(true);
     try {
@@ -150,14 +149,18 @@ export function HearingList({
         throw new Error('HEARINGS_REFRESH_FAILED');
       }
       if (gen !== refreshGenRef.current) return;
-      setHearings(
-        reconcileHearingsWithMutations(
-          json.hearings,
-          localMutationsRef.current,
-          sortHearingsForProceeding,
-          startedAtSeq
-        )
-      );
+      // Do not overwrite a newer same-proceeding render with an older GET.
+      // A successful retry still clears its own error.
+      if (snapshotAtStart === prevInitialHearingsRef.current) {
+        setHearings(
+          reconcileHearingsWithMutations(
+            json.hearings,
+            localMutationsRef.current,
+            sortHearingsForProceeding,
+            startedAtSeq
+          )
+        );
+      }
       setRefreshError(null);
       router.refresh();
     } catch {

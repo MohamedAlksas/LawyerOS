@@ -340,8 +340,6 @@ export function MatterDetailClient({
     }
     if (prevInitialHearingsRef.current !== initialExtras?.hearings) {
       prevInitialHearingsRef.current = initialExtras?.hearings;
-      hearingsRefreshGenRef.current += 1;
-      setIsRefreshingHearings(false);
       setMatterHearings(
         reconcileHearingsWithMutations(
           initialExtras?.hearings ?? [],
@@ -354,6 +352,7 @@ export function MatterDetailClient({
 
   const refreshMatterHearings = useCallback(async () => {
     const gen = ++hearingsRefreshGenRef.current;
+    const snapshotAtStart = prevInitialHearingsRef.current;
     const startedAtSeq = hearingsMutationSeqRef.current;
     setIsRefreshingHearings(true);
     try {
@@ -373,14 +372,18 @@ export function MatterDetailClient({
         throw new Error('MATTER_HEARINGS_REFRESH_FAILED');
       }
       if (gen !== hearingsRefreshGenRef.current) return;
-      setMatterHearings(
-        reconcileHearingsWithMutations(
-          json.hearings,
-          localHearingMutationsRef.current,
-          sortMatterHearings,
-          startedAtSeq
-        )
-      );
+      // A same-matter server render can arrive while the retry is pending.
+      // Keep its newer rows, but still settle this request's error and busy state.
+      if (snapshotAtStart === prevInitialHearingsRef.current) {
+        setMatterHearings(
+          reconcileHearingsWithMutations(
+            json.hearings,
+            localHearingMutationsRef.current,
+            sortMatterHearings,
+            startedAtSeq
+          )
+        );
+      }
       setHearingsRefreshError(null);
       router.refresh();
     } catch {
