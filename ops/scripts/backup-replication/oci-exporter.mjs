@@ -208,14 +208,17 @@ function pruneInventoryCacheKey(cachePath, { endpoint, bucket, region, namespace
   }
 }
 
+// Note: injected createS3CompatClient instances should supply beforeRequest at construction
+// if internal retry interception is required; this wrapper intercepts top-level client calls once.
 function wrapInjectedS3Client(client, beforeRequest) {
   const wrap = (op, fn) => {
     if (typeof fn !== 'function') return fn;
     return async (...args) => {
+      const key = op === 'put' || op === 'head' || op === 'get' ? args[0] : null;
       const bodyBytes = op === 'put' && args[1] !== undefined && args[1] !== null
-        ? (Buffer.isBuffer(args[1]) ? args[1].length : Buffer.byteLength(String(args[1])))
+        ? (ArrayBuffer.isView(args[1]) ? args[1].byteLength : Buffer.byteLength(String(args[1])))
         : 0;
-      await beforeRequest({ op, method: op.toUpperCase(), attempt: 0, bodyBytes });
+      await beforeRequest({ op, key, method: op.toUpperCase(), attempt: 0, bodyBytes });
       return fn.apply(client, args);
     };
   };
@@ -259,7 +262,7 @@ function verifyHeadMatchesLocal({ head, key, obj, localMd5Hex, endpoint, bucket,
       hmacVerified = true;
     }
   }
-  return { etag, hmacVerified };
+  return { etag, metaSha256Verified: true, hmacVerified };
 }
 
 async function verifyUploadedObjectReceipt({
@@ -320,12 +323,14 @@ async function verifyUploadedObjectReceipt({
   }
 
   // Never substitute localMd5Hex when provider omits/malforms ETag! Verify via HEAD (OBJECT_INSPECT).
+  // PUT-only receipt does not echo x-amz-meta-sha256 or x-amz-meta-integrity-sig, so mark both false
+  // here; the next run will perform a budgeted HEAD check before trusting the cache to skip.
   const rawEtag = putRes?.etag ? String(putRes.etag).replace(/^"|"$/g, '').trim().toLowerCase() : null;
   if (isValidSinglePartMd5Etag(rawEtag)) {
     if (rawEtag !== localMd5Hex) {
       throw createCodedError(conflictCode, `uploaded object ETag mismatch for "${key}"`);
     }
-    return { etag: rawEtag, hmacVerified: Boolean(hmacKey) };
+    return { etag: rawEtag, metaSha256Verified: false, hmacVerified: false };
   }
 
   return runHeadVerification();
@@ -432,9 +437,20 @@ export async function replicateGenerationToOci(opts = {}) {
     ? createInMemoryRunBudgetGuard({ usageSnapshot, config: budgetConfig, checkDrive })
     : null;
 
-  const beforeRequest = async ({ op, bodyBytes = 0 }) => {
-    const addStorageBytes = op === 'put' ? bodyBytes : 0;
-    const addDriveBytes = op === 'put' ? bodyBytes : 0;
+  let lastActiveObjectKey = null;
+  const chargedPutKeys = new Set();
+
+  const beforeRequest = async ({ op, key = null, bodyBytes = 0 }) => {
+    let addStorageBytes = 0;
+    let addDriveBytes = 0;
+    if (op === 'put' && bodyBytes > 0) {
+      const dedupKey = key ?? lastActiveObjectKey;
+      if (!dedupKey || !chargedPutKeys.has(dedupKey)) {
+        addStorageBytes = bodyBytes;
+        addDriveBytes = bodyBytes;
+        if (dedupKey) chargedPutKeys.add(dedupKey);
+      }
+    }
     if (budgetLedgerPath && reservation) {
       consumeBudgetIncrement(budgetLedgerPath, reservation.reservationId, {
         usageSnapshot,
@@ -473,7 +489,6 @@ export async function replicateGenerationToOci(opts = {}) {
   let lastGuardStatus = 'OK';
   let discoveryApiRequests = 0;
   let budgetBlockedStatusWritten = false;
-  let lastActiveObjectKey = null;
 
   try {
     // Verify local staged objects & compute MD5 + SHA-256 up front
@@ -705,8 +720,8 @@ export async function replicateGenerationToOci(opts = {}) {
         sha256: obj.sha256,
         md5Hex: localMd5Hex,
         etag: verified.etag,
-        metaSha256Verified: true,
-        hmacVerified: verified.hmacVerified,
+        metaSha256Verified: verified.metaSha256Verified === true,
+        hmacVerified: verified.hmacVerified === true,
         verifiedAtUtc: nowIso,
       };
       uploadedObjects += 1;

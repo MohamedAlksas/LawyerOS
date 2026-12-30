@@ -310,8 +310,9 @@ export function runRetentionPolicy({
   backupHostId,
   backupSetId,
   leaseFilePath,
+  env = process.env,
 }) {
-  if (resolveEffectiveRestoreMode().effective) {
+  if (resolveEffectiveRestoreMode({ env }).effective) {
     throw new Error('RESTORE_MODE_ACTIVE: retention/prune is blocked while RESTORE_MODE is enabled');
   }
   if (typeof dryRun !== 'boolean') {
@@ -329,8 +330,8 @@ export function runRetentionPolicy({
 
   const effectiveLeaseFilePath =
     leaseFilePath ??
-    (process.env.REPLICATION_LEASE_FILE && process.env.REPLICATION_LEASE_FILE.trim()
-      ? process.env.REPLICATION_LEASE_FILE.trim()
+    (env?.REPLICATION_LEASE_FILE && String(env.REPLICATION_LEASE_FILE).trim()
+      ? String(env.REPLICATION_LEASE_FILE).trim()
       : null);
   const fileLease = effectiveLeaseFilePath
     ? acquireGenerationFileLeaseSync({ leaseFilePath: effectiveLeaseFilePath })

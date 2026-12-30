@@ -562,6 +562,7 @@ function defaultCheckpointForNewGen(generationId, nowMs) {
     completedKeys: [],
     verifiedPaths: [],
     verifyPageToken: null,
+    verifySeenTokens: [],
     verifyStartedAtMs: null,
     verifyMode: null,
     repairPaths: [],
@@ -901,17 +902,32 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
     }
 
     if (!checkpoint || checkpoint.status === 'COMPLETE' || checkpoint.status === 'DEGRADED') {
+      const degradedCooling = checkpoint?.status === 'DEGRADED' &&
+        typeof checkpoint.cooldownUntilMs === 'number' &&
+        nowMs < checkpoint.cooldownUntilMs;
+      const shouldPollOciOnDegraded = !degradedCooling ||
+        (hasBudget(2) && (nowMs - Number(checkpoint.lastOciCheckAtMs ?? 0)) >= driftCheckIntervalMs);
+      if (degradedCooling && !shouldPollOciOnDegraded) {
+        return makeResult('DEGRADED', { errorCode: checkpoint.lastErrorCode || 'INTEGRITY_BLOCKED', health: checkpoint.health || 'INTEGRITY_BLOCKED', driveVerified: false });
+      }
       const completedIds = await listCompletedOciGenerations();
       if (completedIds.length === 0) return makeResult('BLOCKED', { errorCode: 'NO_COMPLETED_GENERATION' });
       const latestId = completedIds[completedIds.length - 1];
+      if (degradedCooling && latestId === checkpoint.generationId) {
+        checkpoint.lastOciCheckAtMs = nowMs;
+        await saveCheckpoint(checkpoint);
+        return makeResult('DEGRADED', { errorCode: checkpoint.lastErrorCode || 'INTEGRITY_BLOCKED', health: checkpoint.health || 'INTEGRITY_BLOCKED', driveVerified: false });
+      }
       if (checkpoint && latestId === checkpoint.generationId && (checkpoint.status === 'COMPLETE' || checkpoint.status === 'DEGRADED')) {
         checkpoint.status = 'IN_PROGRESS';
         checkpoint.phase = 'VERIFYING';
         checkpoint.verifyMode = 'DRIFT_CHECK';
         checkpoint.verifyPageToken = null;
+        checkpoint.verifySeenTokens = [];
         checkpoint.verifiedPaths = [];
         checkpoint.verifyStartedAtMs = nowMs;
         checkpoint.lastOciCheckAtMs = nowMs;
+        checkpoint.cooldownUntilMs = null;
         verifiedSet = new Set();
       } else {
         checkpoint = switchToGeneration(latestId, checkpoint);
@@ -922,6 +938,11 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       checkpoint.lastOciCheckAtMs = nowMs;
       const latest = ids[ids.length - 1] ?? null;
       if (latest && latest > checkpoint.generationId) checkpoint.pendingGenerationId = latest;
+    }
+
+    // R2-E fix 1: Count every active IN_PROGRESS invocation once before work begins.
+    if (checkpoint.status === 'IN_PROGRESS') {
+      checkpoint.generationAttempts = Number(checkpoint.generationAttempts ?? 0) + 1;
     }
 
     activeGenerationId = checkpoint.generationId;
@@ -939,7 +960,14 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
     if (tokenRes.status === 401 || tokenRes.status === 400) {
       const bodyText = await tokenRes.text().catch(() => '');
       if (tokenRes.status === 401 || bodyText.includes('invalid_grant')) {
-        await emitSanitizedAlert('DRIVE_AUTH_REVOKED', 'AUTH_REVOKED', activeGenerationId);
+        checkpoint.consecutiveFailures = Number(checkpoint.consecutiveFailures ?? 0) + 1;
+        checkpoint.totalFailures = Number(checkpoint.totalFailures ?? 0) + 1;
+        checkpoint.health = 'FAILED';
+        checkpoint.lastErrorCode = 'AUTH_REVOKED';
+        checkpoint.status = 'COOLDOWN';
+        checkpoint.cooldownUntilMs = nowMs + cooldownBaseMs;
+        await emitSanitizedAlert('DRIVE_AUTH_REVOKED', 'AUTH_REVOKED', activeGenerationId, cooldownBaseMs);
+        await saveCheckpoint(checkpoint).catch(() => {});
         return makeResult('AUTH_REVOKED', { errorCode: 'AUTH_REVOKED', health: 'FAILED' });
       }
       return makeResult('FAILED', { errorCode: 'DRIVE_TOKEN_REFRESH_FAILED', health: 'FAILED' });
@@ -947,7 +975,17 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
     if (!tokenRes.ok) return makeResult('FAILED', { errorCode: `DRIVE_TOKEN_HTTP_${tokenRes.status}`, health: 'FAILED' });
     const tokenJson = await tokenRes.json();
     const accessToken = tokenJson.access_token;
-    if (!accessToken) return makeResult('AUTH_REVOKED', { errorCode: 'DRIVE_ACCESS_TOKEN_MISSING', health: 'FAILED' });
+    if (!accessToken) {
+      checkpoint.consecutiveFailures = Number(checkpoint.consecutiveFailures ?? 0) + 1;
+      checkpoint.totalFailures = Number(checkpoint.totalFailures ?? 0) + 1;
+      checkpoint.health = 'FAILED';
+      checkpoint.lastErrorCode = 'DRIVE_ACCESS_TOKEN_MISSING';
+      checkpoint.status = 'COOLDOWN';
+      checkpoint.cooldownUntilMs = nowMs + cooldownBaseMs;
+      await emitSanitizedAlert('DRIVE_AUTH_REVOKED', 'DRIVE_ACCESS_TOKEN_MISSING', activeGenerationId, cooldownBaseMs);
+      await saveCheckpoint(checkpoint).catch(() => {});
+      return makeResult('AUTH_REVOKED', { errorCode: 'DRIVE_ACCESS_TOKEN_MISSING', health: 'FAILED' });
+    }
 
     const completeRes = await ociRequest('GET', `generations/${activeGenerationId}/COMPLETE.json`);
     if (!completeRes.ok) throw Object.assign(new Error('OCI_GET_COMPLETE_FAILED'), { code: 'OCI_GET_COMPLETE_FAILED' });
@@ -1057,10 +1095,14 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       driveBytesUploaded += contentBytes.length;
       const created = await putRes.json();
       try {
-        validateDriveObjectStrict({ ...created, trashed: false, parents: created.parents ?? [rootFolderId], appProperties: created.appProperties ?? { diwanRepoPath: repoPath, diwanSha256: sha256 } }, { rootFolderId, repoPath, expectedSize: contentBytes.length, expectedSha256: sha256, isMetadata: true });
+        if (!created || typeof created.id !== 'string' || !created.id.trim()) {
+          throw Object.assign(new Error('DRIVE_METADATA_CONFLICT'), { code: 'DRIVE_METADATA_CONFLICT' });
+        }
+        validateDriveObjectStrict(created, { rootFolderId, repoPath, expectedSize: contentBytes.length, expectedSha256: sha256, isMetadata: true });
       } catch (verErr) {
-        await deleteBadUploadById(created.id);
-        throw Object.assign(new Error(verErr?.code === 'DRIVE_CHECKSUM_UNAVAILABLE' ? 'DRIVE_CHECKSUM_UNAVAILABLE' : 'DRIVE_CHECKSUM_MISMATCH'), { code: verErr?.code === 'DRIVE_CHECKSUM_UNAVAILABLE' ? 'DRIVE_CHECKSUM_UNAVAILABLE' : 'DRIVE_CHECKSUM_MISMATCH' });
+        await deleteBadUploadById(created?.id);
+        const errCode = verErr?.code === 'DRIVE_CHECKSUM_UNAVAILABLE' ? 'DRIVE_CHECKSUM_UNAVAILABLE' : 'DRIVE_CHECKSUM_MISMATCH';
+        throw Object.assign(new Error(errCode), { code: errCode });
       }
       if (repairSet.has(repoPath)) { repairedObjects += 1; repairSet.delete(repoPath); }
       uploadedMetadataObjects += 1;
@@ -1182,9 +1224,12 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
           driveBytesUploaded += chunkBytes.length;
           const created = await putRes.json();
           try {
-            validateDriveObjectStrict({ ...created, trashed: false, parents: created.parents ?? [rootFolderId], appProperties: created.appProperties ?? { diwanRepoPath: repoPath, diwanSha256: obj.sha256 } }, { rootFolderId, repoPath, expectedSize: obj.sizeBytes, expectedSha256: obj.sha256, isMetadata: false });
+            if (!created || typeof created.id !== 'string' || !created.id.trim()) {
+              throw Object.assign(new Error('DRIVE_IMMUTABLE_CONFLICT'), { code: 'DRIVE_IMMUTABLE_CONFLICT' });
+            }
+            validateDriveObjectStrict(created, { rootFolderId, repoPath, expectedSize: obj.sizeBytes, expectedSha256: obj.sha256, isMetadata: false });
           } catch (verErr) {
-            await deleteBadUploadById(created.id);
+            await deleteBadUploadById(created?.id);
             checkpoint.activeUpload = null;
             const code = verErr?.code === 'DRIVE_CHECKSUM_UNAVAILABLE' ? 'DRIVE_CHECKSUM_UNAVAILABLE' : 'DRIVE_CHECKSUM_MISMATCH';
             throw Object.assign(new Error(code), { code });
@@ -1207,14 +1252,16 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       checkpoint.phase = 'VERIFYING';
       checkpoint.verifyMode = 'PRE_COMPLETE';
       checkpoint.verifyPageToken = null;
+      checkpoint.verifySeenTokens = [];
       checkpoint.verifiedPaths = [];
       checkpoint.verifyStartedAtMs = nowFn();
       verifiedSet = new Set();
     }
 
-    const seenVerifyTokens = new Set();
+    const seenVerifyTokens = new Set(Array.isArray(checkpoint.verifySeenTokens) ? checkpoint.verifySeenTokens : []);
     while (checkpoint.phase === 'VERIFYING') {
       if (!hasBudget(2)) {
+        checkpoint.verifySeenTokens = Array.from(seenVerifyTokens);
         syncCheckpointFields();
         await saveCheckpoint(checkpoint);
         return makeResult('IN_PROGRESS', { generationId: activeGenerationId });
@@ -1237,14 +1284,16 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       }
       madeProgress = true;
       if (data.nextPageToken) {
-        if (seenVerifyTokens.has(data.nextPageToken) || data.nextPageToken === pt) {
+        if (seenVerifyTokens.has(data.nextPageToken) || data.nextPageToken === pt || seenVerifyTokens.size >= 500) {
           throw Object.assign(new Error('DRIVE_LIST_PAGINATION_ERROR'), { code: 'DRIVE_LIST_PAGINATION_ERROR' });
         }
         seenVerifyTokens.add(data.nextPageToken);
         checkpoint.verifyPageToken = data.nextPageToken;
+        checkpoint.verifySeenTokens = Array.from(seenVerifyTokens);
         checkpoint.verifiedPaths = Array.from(verifiedSet);
       } else {
         checkpoint.verifyPageToken = null;
+        checkpoint.verifySeenTokens = [];
         break;
       }
     }
@@ -1263,6 +1312,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       checkpoint.status = 'IN_PROGRESS';
       checkpoint.phase = 'COPYING';
       checkpoint.verifyPageToken = null;
+      checkpoint.verifySeenTokens = [];
       checkpoint.verifyMode = null;
       syncCheckpointFields();
       await saveCheckpoint(checkpoint);
@@ -1289,6 +1339,7 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       completedKeys: Array.from(doneSet),
       verifiedPaths: Array.from(verifiedSet),
       verifyPageToken: null,
+      verifySeenTokens: [],
       verifyStartedAtMs: null,
       verifyMode: null,
       repairPaths: [],
@@ -1329,13 +1380,17 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
     const isIntegrity = ['DRIVE_IMMUTABLE_CONFLICT', 'DRIVE_METADATA_CONFLICT', 'DRIVE_CHECKSUM_UNAVAILABLE', 'DRIVE_CHECKSUM_MISMATCH', 'OCI_SOURCE_CORRUPT'].includes(code);
     if (isIntegrity) {
       if (checkpoint) {
+        checkpoint.consecutiveFailures = Number(checkpoint.consecutiveFailures ?? 0) + 1;
+        checkpoint.totalFailures = Number(checkpoint.totalFailures ?? 0) + 1;
+        const integCooldownMs = Math.min(cooldownMaxMs, cooldownBaseMs * (2 ** Math.min(4, Math.max(0, checkpoint.consecutiveFailures - 1))));
         checkpoint.status = 'DEGRADED';
         checkpoint.health = 'INTEGRITY_BLOCKED';
         checkpoint.lastErrorCode = code;
+        checkpoint.cooldownUntilMs = nowFn() + integCooldownMs;
         checkpoint.completedKeys = Array.from(doneSet);
         checkpoint.verifiedPaths = Array.from(verifiedSet);
         checkpoint.repairPaths = Array.from(repairSet);
-        await emitSanitizedAlert('REPLICA_INTEGRITY_BLOCKED', code, checkpoint.generationId);
+        await emitSanitizedAlert('REPLICA_INTEGRITY_BLOCKED', code, checkpoint.generationId, integCooldownMs);
         await saveCheckpoint(checkpoint).catch(() => {});
       }
       return makeResult('DEGRADED', { errorCode: code, health: 'INTEGRITY_BLOCKED', driveVerified: false });
@@ -1353,7 +1408,11 @@ export async function runOciToDriveSync(env = {}, deps = {}) {
       if (checkpoint) {
         checkpoint.consecutiveFailures = Number(checkpoint.consecutiveFailures ?? 0) + 1;
         checkpoint.totalFailures = Number(checkpoint.totalFailures ?? 0) + 1;
-        await emitSanitizedAlert('DRIVE_AUTH_REVOKED', 'AUTH_REVOKED', checkpoint.generationId);
+        checkpoint.health = 'FAILED';
+        checkpoint.lastErrorCode = 'AUTH_REVOKED';
+        checkpoint.status = 'COOLDOWN';
+        checkpoint.cooldownUntilMs = nowFn() + cooldownBaseMs;
+        await emitSanitizedAlert('DRIVE_AUTH_REVOKED', 'AUTH_REVOKED', checkpoint.generationId, cooldownBaseMs);
         await saveCheckpoint(checkpoint).catch(() => {});
       }
       return makeResult('AUTH_REVOKED', { errorCode: 'AUTH_REVOKED', health: 'FAILED' });
