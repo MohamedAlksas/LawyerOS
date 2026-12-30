@@ -1,0 +1,186 @@
+# LawOffice OS — T20 Pilot Protection Submission: Encrypted Backup Replication (OCI Object Storage Always Free)
+
+- **Assignment:** DIWAN | T20 pilot protection | Encrypted backups with limited home bandwidth (owner-approved architecture update replacing Cloudflare R2 with **OCI Object Storage Always Free** in `me-jeddah-1`).
+- **Repository / Origin:** `https://github.com/MohamedAlksas/LawyerOS.git`
+- **Isolated Worktree:** `D:\Diwan-T20-Backup` (`D:\Lawyer` left untouched on `feature/t19-backup-restore` at `fd819d027ea4f4515f1d0059e1df9d4b2816f778`).
+- **Branch:** `feature/t20-encrypted-backup-replication`
+- **Base SHA (`origin/main`):** `1c800777756ea661f8519f27475da68b385ca47b` (PR #49 merged)
+- **Implementation Checkpoint Head (pre-submission doc):** `7f4809a4ca335e7d22713e330c56e0d66be5df2b`
+- **Upstream / Pushed SHA / PR URL / CI Conclusions:** _Updated in final publication commit after push and CI completion._
+- **Authorization Boundary:** Pilot design and isolated implementation/testing only. **Zero** paid usage, **no** PAYG upgrade, **no** Cloudflare R2 provisioning/activation, **no** live deployment/scheduling, **no** real client data, **no** merge authorization, and **no** T21 work.
+
+> **Important status distinction:** Owner acceptance of this pilot design is **not** production readiness, **not** approval to migrate real client data, and **not** a claim that a disconnected/offline backup copy exists.
+
+---
+
+## 1. Architecture Summary & Pilot Departure from Disconnected USB
+
+Recorded canonically in [ADR 0007](../adr/0007-home-pilot-encrypted-backup-replication.md) (with surgical cross-references in `PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/DATA_LIFECYCLE.md`, `docs/PLAN_REVIEW.md`, `docs/ROADMAP.md`, `docs/SECURITY_OPERATIONS.md`, `docs/adr/0006-oracle-cloud-cloudflare-hosting.md`, and `ops/runbooks/backup-and-recovery.md` §10):
+
+1. **Home Linux server** — original application and data (every 6h local verified `restic` backup; unchanged local verification guarantees).
+2. **Father's Windows PC** — encrypted LAN pull every 6 hours via restricted read-only OpenSSH `internal-sftp -R` (pinned host key, disabled-by-default reversible Task Scheduler task, non-synced destination with least-privilege NTFS ACLs).
+3. **Oracle Cloud Infrastructure (OCI) Object Storage Always Free** — encrypted incremental daily offsite backup (`me-jeddah-1`, Saudi Arabia West Jeddah, Standard private bucket, S3-compatible API with AWS4-HMAC-SHA256 SigV4, **no PAYG upgrade**, **no compute VM**).
+4. **Cloudflare Workers Free** — scheduled cloud-side copier (`scheduled()` only; `fetch()` returns `404`; `workers_dev = false`; zero decryption secrets; read-only OCI Customer Secret Key) transferring completed encrypted objects directly from OCI to Google Drive with zero home/n8n relay.
+5. **Private Google Drive** — independent daily encrypted cloud-to-cloud replica (dedicated MFA-protected personal Google account, minimal `drive.file` scope, private app-owned folder, independent recovery verified after wiping the OCI test bucket).
+6. **Telegram-only operational alerts** — disabled by default (`TELEGRAM_ALERTS_ENABLED=false`), blocked in `RESTORE_MODE=true`, sanitized technical status and opaque IDs only.
+
+### Explicit Pilot Departure & Residual Risk
+- **No disconnected USB drive in this pilot:** Two connected cloud services plus a LAN-connected PC do **not** constitute an offline/air-gapped backup copy. Offline ransomware isolation is lost for this pilot.
+- **Compensating controls:** Client-side `restic` encryption, zero decryption keys on replicas or in the Cloudflare Worker, append-only bucket-scoped OCI IAM omitting `OBJECT_DELETE` and `OBJECT_OVERWRITE`, evaluated unlocked time-bound bucket-level OCI Retention Rules (irreversible lock kept **off** without explicit approval), dedicated MFA-protected Google account with `drive.file` scope, read-only LAN SFTP pull, and zero automatic delete propagation.
+- **Residual risks:** Simultaneous compromise of live host + cloud credentials or irreversible retention mistakes (mitigated by keeping locks off and maintaining non-DPAPI-only key escrow offline).
+- **Historical evidence preserved:** `docs/reviews/T19-submission.md` and `docs/reviews/T20-submission.md` were **not** modified.
+
+---
+
+## 2. Provider Allowances, Zero-Cost Posture & Feasibility Analysis
+
+All external/cloud operations ship **disabled by default** (`CLOUD_REPLICATION_ENABLED=false`, `TELEGRAM_ALERTS_ENABLED=false`, Worker cron commented out, Windows Task Scheduler `-Enabled:$false`, Linux systemd timers `.example`). The budget guard fails closed when tenancy tier is unverified (`OCI_TENANCY_STATUS_UNVERIFIED`), PAYG is detected (`OCI_PAYG_NOT_AUTHORIZED`), or account-wide OCI/Drive usage telemetry is missing/stale/exceeded (`BUDGET_USAGE_UNKNOWN`, `BUDGET_USAGE_STALE`, `BUDGET_DRIVE_QUOTA_EXCEEDED`).
+
+| Provider / Component | Verified Allowance (Official Docs, 2026-12-30) | Conservative Default Guard Ceiling | Key Platform Constraint / Note |
+|---|---|---|---|
+| **OCI Object Storage Always Free (`me-jeddah-1`)** | 20 GB combined (Standard + IA + Archive), 50,000 API req/month, 10 TB/month outbound transfer (Always Free-only tenancy, no PAYG) | 80% minus other tenancy workloads: 16 decimal GB, 40,000 req/month, 8 TB/month egress | Retention Rules are **bucket-level only** (no prefix support); locking a rule is **permanent and irreversible** after a mandatory **14-day delay**. Dedicated IAM users (`diwan-backup-writers` / `diwan-backup-readers`) strictly separate from admin & existing Oracle instance reservation automation. |
+| **Google Drive (personal My Drive)** | 15 GB shared across Gmail, Photos, and Drive | 80% of total + min 2 GB free reserve | **Tighter storage bottleneck than OCI (15 GB < 20 GB).** External OAuth apps in `Testing` publishing status expire refresh tokens after **7 days**; switch manually to `In Production` and reauthorize for durable unattended sync. |
+| **Cloudflare Workers Free** | 100,000 req/day, 10 ms CPU/invocation, 128 MB RAM, 50 subrequests/invocation, 5 Cron Triggers/account, 1,000 KV writes/day | `MAX_SUBREQUESTS_PER_RUN=36` (hard cap 48), `CHUNK_SIZE_BYTES=4 MiB`, 1 KV checkpoint write/run | **Must benchmark real Workers runtime** before live activation to verify `10 ms` CPU budget per invocation. Native `r2_buckets` bindings are **not** used. |
+| **Cloudflare R2** | _Not used / superseded by owner decision_ | Disabled / not provisioned | Zero R2 provisioning, credentials, or metered billing risk in this pilot. |
+
+### Modeled Initial Seed, 30-Day Growth & Costed Periodic Full Restore Drill
+From `node ops/scripts/backup-replication/usage-estimator.mjs --json` (defaults: 25 MB DB dump, 150 initial scanned PDFs × 8 pages × 350 KB, 5 new PDFs/day, 25% DB dedup ratio, 15% retry overhead, 5 Mbps upload / 20 Mbps download home WAN, retention 14d/8w/12m):
+
+| Metric | Initial Seed | Daily Incremental | 30-Day Cumulative | Share of Allowance |
+|---|---:|---:|---:|---:|
+| Encrypted `restic` repo size | 0.4583 GB (29 packs) | 20.86 MB/day (2 packs) | 1.0841 GB (68 packs) | OCI: **5.42%** (20 GB) / Drive: **7.23%** (15 GB) |
+| OCI API requests (cached inventory) | — | — | **647 req/mo** | **1.29%** (50,000/mo) — vs naive HEAD-all: 5,339 (10.68%) |
+| OCI outbound transfer (incl. 1 drill) | — | — | 2.3308 GB/mo | **0.02%** (10 TB/mo) |
+| Workers Free invocations / KV writes | 19 inv / 136 KV | 3 inv/day / 10 KV/day | 2/5 cron triggers | Within limits (CPU `10 ms` real-runtime check still required) |
+| Home WAN upload (with 15% retry) | 527.1 MB (**14.1m** @ 5 Mbps) | 24.0 MB (**38.4s** @ 5 Mbps) | — | Saves **1,542.4 MB/day** vs daily full `check --read-data` + restore |
+| **Monthly Full Restore Drill (1/mo)** | — | — | **1.0841 GB** download, 78 OCI API reqs, **\$0 egress** | **7.2m** @ 20 Mbps on disposable local host (\$0 cloud VM cost) |
+
+---
+
+## 3. Delivered Files
+
+- **Phase 1 (Core, Recovery, Estimator & Canonical Docs):**
+  - `ops/scripts/backup-replication/common.mjs`, `generation-publisher.mjs`, `reconstruct-and-restore.mjs`, `usage-estimator.mjs`
+  - `docs/adr/0007-home-pilot-encrypted-backup-replication.md`
+  - Surgical updates: `docs/adr/0006-oracle-cloud-cloudflare-hosting.md`, `docs/SECURITY_OPERATIONS.md`, `docs/DATA_LIFECYCLE.md`, `PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/PLAN_REVIEW.md`, `docs/ROADMAP.md`, `ops/runbooks/backup-and-recovery.md` (§10), `scripts/Build-PlanningKit.ps1`
+- **Phase 2 (Transport, OCI, Windows/Linux Templates, Worker, OAuth & Alerts):**
+  - `ops/scripts/backup-replication/s3-compat-client.mjs`, `oci-object-storage.mjs`, `budget-guard.mjs`, `oci-exporter.mjs`, `lan-pull.mjs`, `google-oauth-bootstrap.mjs`, `schedule-and-alerts.mjs`
+  - `ops/cloudflare/oci-to-drive-worker/src/index.mjs`, `ops/cloudflare/oci-to-drive-worker/wrangler.toml.example`
+  - `ops/windows/pull-encrypted-backup.ps1`, `ops/windows/register-backup-pull-task.ps1`, `ops/windows/README.md`
+  - `ops/linux/backup-replication/lawoffice-backup-sftp.conf.example`, `lawoffice-local-backup.{service,timer}.example`, `lawoffice-oci-export.{service,timer}.example`
+  - `ops/oci/iam-policies.example.txt`, `ops/oci/retention-strategy.example.json`
+  - `package.json` (added 5 `ops:backup:*` / `ops:drill:t20-replication` scripts only; `dependencies`, `devDependencies`, and `package-lock.json` untouched)
+- **Phase 3 (Test Doubles, Unit/Fault Suite, Integration Test & Stage 2 E2E Drill):**
+  - `tests/helpers/backup-replication-doubles.ts`
+  - `tests/unit/t20-backup-replication.test.ts` (17 tests incl. binary `restic` `config` regression, `CAIRO_SLOT_RE` cross-module test, SigV4 parity, PowerShell `-DryRun` Task XML, and real Windows NTFS `icacls` ACL check)
+  - `ops/scripts/drill-t20-backup-replication.mjs`
+  - `tests/integration/t20-backup-replication.test.ts`
+- **Maintained Deliverables:** Regenerated `outputs/LawOffice-OS-Master-Plan.md`, `outputs/LawOffice-OS-Planning-Kit.zip`, and `outputs/Planning-Validation.json` via PowerShell 7.4 container (`Build-PlanningKit.ps1`).
+
+---
+
+## 4. Measured Verification Results & Real Bugs Caught
+
+### Real Bugs Caught & Fixed During Execution
+1. **Phase 1 real `restic` binary `config` bug** (caught by `drill-t20-backup-replication.mjs` on real `restic 0.17.3`): `generation-publisher.mjs` called `JSON.parse()` on the encrypted binary `restic` `config` file. Fixed by validating regular non-symlink non-empty file `<= 1 MiB` and recording SHA-256; regression test added in `tests/unit/t20-backup-replication.test.ts` and committed in `694506d`.
+2. **Cross-module `CAIRO_SLOT_RE` mismatch** (caught by DevOps Checkpoint 3 review): widened `CAIRO_SLOT_RE` in `common.mjs` to accept `getCairoScheduleSlot().slotId` values (`local_6h`, `windows_lan_6h`, `oci_daily`, `drive_worker_daily`); unit regression added and committed in `78e77e9`.
+3. **Drill hardening & runbook precision** (caught by DevOps Checkpoint 3 review): expanded `forbiddenSecrets` in `drill-t20-backup-replication.mjs` (incl. `ownerBackupCodes`), added explicit PII/secret scan on captured Telegram alerts, aligned `backupSetId` to `bkp.backupSetId`, updated runbook §10.1 (`Every 6 hours`) and §10.4 (bucket-level only + 14-day mandatory lock delay); committed in `78e77e9`.
+4. **Stage 2 `verifyRestoredAppHttp` argument mismatch** (caught when running full Stage 2 drill after `npm run build`): wired full `sourceApp` pre-backup cookie capture, `runWorkerAndCleanupRestoreModeChecks`, `verifyRestoredAppHttp`, and `certifyRestoredEnvironment` arguments; committed in `7f4809a`.
+
+### Full Stage 2 E2E Drill (`node ops/scripts/drill-t20-backup-replication.mjs` on `7f4809a`, exit `0`, 184.28s)
+Real PostgreSQL 16.8 + real `restic 0.17.3` + local HTTP doubles (OCI S3v4, Google Drive v3/OAuth, read-only LAN HTTP, synthetic Telegram sink) + built Next.js app (`.next/release-identity.json` pinned to `78e77e9ba79a3c5a369c60344ebd2d5ace6a2618`):
+
+| Generation | LAN Bytes / Skipped | OCI Upload Bytes / Skipped / API Reqs | Worker Drive Ticks / Bytes / Skipped | Home Relay Writes During Worker |
+|---|---:|---:|---:|---:|
+| Gen 1 (`gen-20261230T020533Z-dfb91a29`) | 77,403 B / 0 | 77,403 B / 0 / 9 reqs | 1 tick / 77,403 B / 0 | **0** |
+| Gen 2 (`gen-20261230T020546Z-5161befb`, identical DB/files) | — / 6 skipped | 78,047 B / **6 skipped** / 6 reqs | 1 tick / 78,047 B / **6 skipped** | **0** |
+| Gen 3 (`gen-20261230T020559Z-9798784a`, +1 PDF & DB change) | 80,217 B / — | 80,217 B / **10 skipped** / 6 reqs | 1 tick / 80,217 B / **10 skipped** (max 36 subreqs) | **0** |
+
+*(Note: Gen 2 still uploads ~78 KB because every `runCoordinatedBackup` creates a new `pg_dump -Fc` with fresh header/timestamp and `backup_run`/manifest row; all 6 unchanged immutable PDF/config/key objects from Gen 1 are skipped.)*
+
+- **Faults verified:** `competingLeaseBlocked: true`, `offlineCatchupRecovered: true`, `budgetBlockedOci: true`, `quotaFaultStatus: "QUOTA_EXCEEDED"`, `authFaultStatus: "AUTH_REVOKED"`, `driveFilesPreservedAfterFaults: true`.
+- **5 Independent restores (`sourceRepoDeletedBeforeRestore: true`, `ociBucketWipedBeforeDriveRestore: true`):**
+  - `windowsLanGen1` & `googleDriveGen1`: 1 hearing (`2026-10-30`), 1 PDF SHA-256 verified, 2 identities decrypted (`k2026_01` + `k2026_02`), 0 old sessions, piastres `{ feeCharge: "1500000", feePayment: "500000", reimbursableExpense: "120000", advanceReceipt: "300000" }`.
+  - `windowsLanGen3`, `ociGen3`, & `googleDriveGen3` (post-OCI wipe): 2 hearings (`2026-10-30`, `2026-11-15`), 2 multipage PDFs SHA-256 verified, 2 identities decrypted, 0 old sessions, piastres `{ feeCharge: "1500000", feePayment: "750000", reimbursableExpense: "120000", advanceReceipt: "300000" }`.
+- **Stage 2 app certification:** `certifiedStatus: "VERIFIED"`, `preBackupSessionRejected: { status: 401 }`, `workerBlockedVerified` (reminder/export/cleanup/backup/retention all blocked under `RESTORE_MODE=true`), `rpoGapSeconds: 13` (target `<= 86400s`), `rtoDurationSeconds: 65` (total drill `116s`, target `<= 14400s`).
+- **Security & cleanup:** `driveSecretLeakViolations: 0`, `telegramAlertsCaptured: 2`, `telegramLeaksChecked: true`, `inboundPortsOpened: 0`, 0 leftover `t20-drill` Docker containers or temp dirs.
+
+### Commands Executed & Exit Statuses
+| Command | SHA | Result |
+|---|---|---|
+| `npm.cmd ci` | `1c80077` | Exit `0` (Prisma Client v7.10.1 generated) |
+| `npm.cmd run lint` | `7f4809a` | Exit `0` (0 errors, 4 pre-existing unrelated warnings) |
+| `npm.cmd run typecheck` | `7f4809a` | Exit `0` (0 errors) |
+| `npm.cmd run test` (with CI synthetic env) | `78e77e9` | Exit `0` — **68/68 files, 977 passed / 3 skipped (980)** |
+| `npx.cmd vitest run tests/unit/t20-backup-replication.test.ts` | `78e77e9` | Exit `0` — **17/17 passed** |
+| `npm.cmd run build` (`NODE_ENV=production`) | `78e77e9` | Exit `0` (`.next/release-identity.json` pinned) |
+| `npx.cmd vitest run tests/integration/t20-backup-replication.test.ts` | `694506d` | Exit `0` — **1/1 passed** (108.32s) |
+| `node ops/scripts/drill-t20-backup-replication.mjs --out %TEMP%\t20-drill-stage2.json` | `7f4809a` | Exit `0` — **`VERIFIED`** (184.28s) |
+| `node ops/scripts/backup-replication/usage-estimator.mjs --json` | `7f4809a` | Exit `0` |
+| `Validate-AntigravityKit.ps1` / `Validate-AgencyAgentRouting.ps1 -VerifyInstalled` / `Update-AgencyAgentPrompts.ps1` / `Build-TaskPromptIndex.ps1` / `Build-PlanningKit.ps1` (pwsh 7.4 container) | `7f4809a` | Exit `0` (23 task cards, 7 skills, 305 links checked, 0 broken) |
+
+---
+
+## 5. Evidence Matrix: Emulated vs Provider-Tested vs Live
+
+| Scope | Status | Notes |
+|---|---|---|
+| Local generation protocol, real `restic 0.17.3`, real PostgreSQL 16.8, Stage 2 restored app, Windows NTFS `icacls` ACL & Task XML dry-run | **TESTED (local synthetic)** | Passed with exit `0` as recorded above |
+| OCI S3v4 SigV4 parity, IAM writer/reader separation, retention `409`, Drive resumable `308`/`410`/`401`/`403`, Telegram sink, LAN HTTP range resume | **EMULATED (loopback HTTP doubles)** | Does not prove live provider behavior |
+| Real OCI Object Storage Always Free bucket (`me-jeddah-1`), real IAM policies, real unlocked retention rule | **`NOT RUN`** | Requires owner provisioning & usage verification |
+| Real Cloudflare Workers Free runtime (`10 ms` CPU benchmark, KV checkpoint, Cron Triggers) | **`NOT RUN`** | Must benchmark on real Workers Free before activation |
+| Real Google Drive personal account OAuth (`drive.file`, 7-day Testing vs Production consent) & upload | **`NOT RUN`** | Requires owner Google account & local bootstrap |
+| Real Father's Windows PC OpenSSH SFTP pull & live Task Scheduler registration | **`NOT RUN`** | Dev PC must not be assumed to be the father's PC |
+| Real Telegram bot alert delivery | **`NOT RUN`** | Owner deferred Telegram setup; adapter disabled by default |
+| Disconnected/offline USB backup rotation | **DEPARTED (not present in pilot)** | Recorded in ADR 0007; no offline copy claimed |
+| Real client data migration / T21 / production deployment | **`NOT RUN` / NOT AUTHORIZED** | Stopped pending owner review |
+
+---
+
+## 6. Skills Loaded
+
+- `D:\Lawyer\.agents\skills\lawoffice-delivery\SKILL.md` — delivery boundaries, worktree isolation, submission format, and stop-for-owner-review gate.
+- `D:\Lawyer\.agents\skills\lawoffice-security-operations\SKILL.md` — private files, `RESTORE_MODE`, backup/key-escrow invariants, and fail-closed verification.
+- `D:\Lawyer\.agents\skills\lawoffice-testing\SKILL.md` — real PostgreSQL + real `restic` behavioral verification, fault cases, and honest `NOT RUN` reporting.
+
+---
+
+## 7. Agency Agent Evidence
+
+All three required specialists ran in distinct native Antigravity sessions with canonical definitions under `.agents/agents/` (`model: inherit`, no nested agents, no persona fallback).
+
+| Role / Profile | Native Conversation ID | Canonical Definition Path | Loaded Profile Path / Name / SHA-256 / Drift | Owned / Examined Paths | Inspected SHA | Result & Evidence |
+|---|---|---|---|---|---|---|
+| Lead: `agency-database-reliability-engineer` | `7f1eb0af-3ad2-4d10-be49-188400bb5c45` | `.agents/agents/agency-database-reliability-engineer.md` | `.agents/skills/engineering-database-reliability-engineer/SKILL.md` / `agency-database-reliability-engineer` / `c17d3c559d25049697f19a76852661d531430a900208b4a5aefcdd2d9944547e` / `NO_DRIFT` | Phase 1: `common.mjs`, `generation-publisher.mjs`, `reconstruct-and-restore.mjs`, `usage-estimator.mjs`, ADR 0007, canonical docs, runbook §10, `Build-PlanningKit.ps1`; fixes (`config` binary check, `CAIRO_SLOT_RE`, runbook §10); final Lead sign-off | `1c80077` → `53c9a39` → `78e77e9` → `7f4809a` | Preflight `PREFLIGHT_OK`; Phase 1 + 2 fixes verified (`node --check`, `eslint` exit `0`, smoke tests); final read-only sign-off confirming invariants, untouched T19/T20 submissions, and `NOT RUN` disclosures |
+| Support / Phase 2: `agency-devops-automator` | `b90fbc07-6dc4-43fe-a43a-10cfd798ed15` | `.agents/agents/agency-devops-automator.md` | `.agents/skills/engineering-devops-automator/SKILL.md` / `agency-devops-automator` / `90538c1e472410eeb408b3ab99accfa3aa6ff723f4af2cb2bcb0bb59f98e209e` / `NO_DRIFT` | Phase 2: `s3-compat-client.mjs`, `oci-object-storage.mjs`, `budget-guard.mjs`, `oci-exporter.mjs`, `lan-pull.mjs`, `google-oauth-bootstrap.mjs`, `schedule-and-alerts.mjs`, `ops/windows/*`, `ops/linux/*`, `ops/oci/*`, `ops/cloudflare/oci-to-drive-worker/*`, `package.json` scripts; read-only review of Phase 1 & Phase 3 | `53c9a39` → `72029d2` → `694506d` → `78e77e9` | Preflight `PREFLIGHT_OK`; Phase 2 verified (`eslint`, SigV4 Node/WebCrypto parity, Task XML `-DryRun` exit `0`); Checkpoint 3 review found 1 Medium + 3 Low items; Checkpoint 4 re-verification **PASS (0 open findings)** |
+| Support / Phase 3: `agency-test-automation-engineer` | `aaaafd9b-8b17-4309-8ada-651c44fea873` | `.agents/agents/agency-test-automation-engineer.md` | `.agents/skills/testing-test-automation-engineer/SKILL.md` / `agency-test-automation-engineer` / `af5a9b7ef8ecedf45988ae39ee169050b036037466a4d7fc4bf476fad847cab4` / `NO_DRIFT` | Phase 3: `tests/helpers/backup-replication-doubles.ts`, `tests/unit/t20-backup-replication.test.ts`, `ops/scripts/drill-t20-backup-replication.mjs`, `tests/integration/t20-backup-replication.test.ts` | `72029d2` → `694506d` → `78e77e9` → `7f4809a` | Preflight `PREFLIGHT_OK`; caught real `restic` binary `config` bug; unit 17/17 exit `0`; integration 1/1 exit `0`; Stage 2 drill `VERIFIED` exit `0` (184.28s, 0 leaks, 0 leftover containers/temp dirs) |
+
+---
+
+## 8. Grouped Owner Manual Setup Checklist (Do NOT Send Secrets in Chat)
+
+1. **Oracle Cloud Always Free (`me-jeddah-1`, no PAYG upgrade):**
+   - Confirm tenancy status is **Always Free-only** (not PAYG) and check current combined Object Storage (`20 GB`) and monthly API request (`50,000/mo`) consumption from other workloads.
+   - Create one private Standard bucket dedicated to DIWAN encrypted backups.
+   - Create two **new** dedicated least-privilege IAM users/groups + Customer Secret Keys (`diwan-backup-writers` and `diwan-backup-readers`) using `ops/oci/iam-policies.example.txt`. **Never** reuse admin credentials or the existing Oracle instance reservation automation.
+   - Optionally evaluate an **unlocked** time-bound bucket-level Retention Rule (`ops/oci/retention-strategy.example.json`, `locked: false`). Do **not** enable irreversible locking without explicit review of the 14-day delay and 20 GB Always Free ceiling.
+2. **Dedicated Private Google Account & OAuth:**
+   - Create/use a dedicated Google account with MFA; check actual remaining storage on the shared `15 GB` quota (tighter bottleneck than OCI's 20 GB).
+   - Configure OAuth consent (`drive.file` scope only; review `Testing` 7-day refresh-token expiry vs `In Production` publishing status manually).
+   - Run `npm run ops:backup:oauth-bootstrap` locally on an owner-controlled machine and store the encrypted token bundle safely (do not rely on DPAPI alone).
+3. **Cloudflare Workers Free (`oci-to-drive-worker`):**
+   - Confirm free Workers & KV capacity (cron trigger count `<= 5/account`, KV writes `<= 1,000/day`).
+   - Provision KV namespace, configure `wrangler.toml` (keeping `workers_dev = false` and zero routes), upload read-only OCI Customer Secret Key + Google OAuth secrets via `wrangler secret put`, and benchmark real `10 ms` CPU usage on synthetic data **before** uncommenting the cron trigger.
+4. **Father's Windows PC (restricted LAN pull):**
+   - Configure restricted read-only OpenSSH `internal-sftp -R` on the Linux server (`ops/linux/backup-replication/lawoffice-backup-sftp.conf.example`) and pin its SSH host key in `known_hosts`.
+   - Choose a non-synced local destination folder (never OneDrive/Google Drive/Dropbox), apply `Set-BackupDestinationAcl`, and register the task disabled first via `ops/windows/register-backup-pull-task.ps1`; enable only after one successful manual synthetic pull.
+5. **Independent Key Escrow & Optional Telegram Alerts:**
+   - Keep the encrypted key-escrow bundle and passphrase in two separate locations independent of both the Linux server and the Windows profile (no DPAPI-only dependency).
+   - Telegram alerts remain deferred/disabled; when ready, configure a dedicated bot token/chat ID outside existing n8n webhooks and verify with synthetic test status only.
+
+### Rollback Steps
+- **Windows task:** Run `ops/windows/register-backup-pull-task.ps1 -Uninstall` (leaves already-pulled encrypted snapshots intact).
+- **Linux timers:** `systemctl disable --now lawoffice-oci-export.timer` (or `lawoffice-local-backup.timer`).
+- **Cloudflare Worker:** Comment out/remove cron trigger or delete the `lawoffice-oci-to-drive` Worker (leaves Drive & OCI encrypted backups untouched).
+- **OCI bucket / credentials:** Revoke the dedicated `diwan-backup-writers` / `diwan-backup-readers` Customer Secret Keys in IAM (never affects admin or reservation automation).
+- **Code rollback:** Revert this PR's merge commit — zero database schema migrations were added by this assignment.
