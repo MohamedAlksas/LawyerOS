@@ -1,11 +1,14 @@
 'use client';
 
 import React, { useState, useRef } from 'react';
+import { usePathname } from 'next/navigation';
 import { scheduleHearingAction } from '@/modules/scheduling/hearing-actions';
 import type { ScheduleHearingInput } from '@/modules/scheduling/hearing-types';
 import { useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import {
+  hearingScheduleDraftScope,
   isUncertainHearingOutcome,
+  type HearingFormContext,
 } from './hearing-recovery';
 import {
   AccessibleDialog,
@@ -21,6 +24,10 @@ interface ScheduleHearingModalProps {
   onClose: () => void;
   proceedingId: string;
   matterId: string;
+  formContext?: HearingFormContext;
+  instanceToken?: string | number;
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
+  shouldRestoreFocusRef?: React.RefObject<boolean>;
   defaultCourtName?: string | null;
   defaultCircuit?: string | null;
   onSuccess: (hearing: HearingDTO) => void;
@@ -32,14 +39,26 @@ export function ScheduleHearingModal({
   onClose,
   proceedingId,
   matterId,
+  formContext = 'proceeding',
+  instanceToken,
+  returnFocusRef,
+  shouldRestoreFocusRef,
   defaultCourtName,
   defaultCircuit,
   onSuccess,
 }: ScheduleHearingModalProps) {
+  const pathname = usePathname();
   const formRef = useRef<HTMLFormElement>(null);
   const firstInputRef = useRef<HTMLInputElement>(null);
+  const errorSummaryRef = useRef<HTMLDivElement>(null);
+  const closedOnceRef = useRef(false);
 
-  const draft = useFormDraft<ScheduleHearingInput>(`${actorId}:schedule-hearing`, `/matters/${matterId}/proceedings/${proceedingId}`);
+  const draftScope = hearingScheduleDraftScope(matterId, proceedingId, formContext);
+  const activePathname = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : draftScope);
+  const draft = useFormDraft<ScheduleHearingInput>(actorId, draftScope, {
+    activePathname,
+    instanceToken,
+  });
   const pending = useRef(draft.restored);
   const submittingRef = useRef(false);
   const [initialDate] = useState(() => getCairoTodayDate());
@@ -60,20 +79,57 @@ export function ScheduleHearingModal({
   );
   useLeaveGuard(dirty || isFrozenRetry, isSubmitting);
 
+  const closeOnce = () => {
+    if (closedOnceRef.current) return;
+    closedOnceRef.current = true;
+    onClose();
+  };
+
   if (!isOpen) return null;
 
   const handleStartNewRequest = () => {
     if (isSubmitting) return;
+    const previousKey = pending.current?.idempotencyKey;
     pending.current = undefined;
-    draft.clear();
+    if (previousKey) {
+      draft.clearIfMatch((saved) => saved?.idempotencyKey === previousKey, draft.key);
+    }
     setIsFrozenRetry(false);
     setSessionExpired(false);
     setError(null);
+    setFieldErrors({});
+  };
+
+  const focusFieldOrSummary = (errors?: Record<string, string>) => {
+    const fieldIdMap: Record<string, string> = {
+      hearingDate: 'schedule-hearing-date',
+      hearingTime: 'schedule-hearing-time',
+      locationRoom: 'schedule-hearing-room',
+      rollNumber: 'schedule-hearing-roll',
+      purpose: 'schedule-hearing-purpose',
+    };
+    requestAnimationFrame(() => {
+      const firstKey = errors ? Object.keys(errors)[0] : undefined;
+      const targetId = firstKey ? fieldIdMap[firstKey] : undefined;
+      const target =
+        (targetId ? document.getElementById(targetId) : null) ??
+        (firstKey ? formRef.current?.querySelector<HTMLElement>(`[name="${CSS.escape(firstKey)}"]`) ?? null : null) ??
+        errorSummaryRef.current;
+      target?.focus();
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submittingRef.current || isSubmitting) return;
+
+    if (!pending.current && !hearingDate.trim()) {
+      const nextFieldErrors = { hearingDate: 'تاريخ الجلسة مطلوب.' };
+      setFieldErrors(nextFieldErrors);
+      setError('يرجى مراجعة الحقول الموضحة أدناه قبل حفظ موعد الجلسة.');
+      focusFieldOrSummary(nextFieldErrors);
+      return;
+    }
 
     setError(null);
     setSessionExpired(false);
@@ -81,6 +137,7 @@ export function ScheduleHearingModal({
     submittingRef.current = true;
     setIsSubmitting(true);
 
+    const guard = draft.captureGuard();
     try {
       const input = pending.current ?? {
         proceedingId,
@@ -95,10 +152,9 @@ export function ScheduleHearingModal({
       draft.keep(input);
       const res = await scheduleHearingAction(input);
       if (res.success || (!isAuthRecoveryCode(res.code) && !isUncertainHearingOutcome(res.code))) {
-        pending.current = undefined;
-        draft.clear();
+        draft.clearIfMatch((saved) => saved?.idempotencyKey === input.idempotencyKey, guard.key);
       }
-      if (!draft.isCurrent()) return;
+      if (!draft.isGuardCurrent(guard)) return;
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
@@ -110,71 +166,64 @@ export function ScheduleHearingModal({
         }
         const uncertain = isUncertainHearingOutcome(res.code);
         setIsFrozenRetry(uncertain);
-        if (!uncertain) { pending.current = undefined; draft.clear(); }
+        if (!uncertain) {
+          pending.current = undefined;
+        }
         setError(res.error || 'تعذر جدولة الجلسة.');
         if (res.fieldErrors) {
           setFieldErrors(res.fieldErrors);
-          const fieldIdMap: Record<string, string> = {
-            hearingDate: 'schedule-hearing-date',
-            hearingTime: 'schedule-hearing-time',
-            locationRoom: 'schedule-hearing-room',
-            rollNumber: 'schedule-hearing-roll',
-            purpose: 'schedule-hearing-purpose',
-          };
-          const firstKey = Object.keys(res.fieldErrors)[0];
-          const targetId = firstKey ? fieldIdMap[firstKey] : undefined;
-          requestAnimationFrame(() => {
-            const target =
-              (targetId ? document.getElementById(targetId) : null) ??
-              (firstKey ? formRef.current?.querySelector<HTMLElement>(`[name="${CSS.escape(firstKey)}"]`) ?? null : null);
-            target?.focus();
-          });
+          focusFieldOrSummary(res.fieldErrors);
+        } else if (!uncertain) {
+          focusFieldOrSummary();
         }
         return;
       }
 
       pending.current = undefined;
-      draft.clear();
       onSuccess(res.data);
-      onClose();
+      closeOnce();
     } catch {
-      if (!draft.isCurrent()) return;
+      if (!draft.isGuardCurrent(guard)) return;
       // Network timeout / unexpected crash: retain input in memory, keep key, enable frozen retry
       setIsFrozenRetry(true);
       setError('تعذر تأكيد الحفظ. يمكنك إعادة محاولة نفس الطلب.');
     } finally {
-      submittingRef.current = false;
-      setIsSubmitting(false);
+      if (draft.isGuardCurrent(guard)) {
+        submittingRef.current = false;
+        setIsSubmitting(false);
+      }
     }
   };
 
   return (
     <AccessibleDialog
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={closeOnce}
       isSubmitting={isSubmitting}
       hasPending={isFrozenRetry}
       allowBackdropDismiss={false}
+      returnFocusRef={returnFocusRef}
+      shouldRestoreFocusRef={shouldRestoreFocusRef}
       ariaLabelledBy="schedule-hearing-modal-title"
       initialFocusRef={firstInputRef}
-      contentClassName="bg-white rounded-[8px] border border-[#E1E5DF] shadow-lg max-w-lg p-6 space-y-5 text-right"
+      contentClassName="bg-white rounded-[8px] border border-[#E1E5DF] shadow-lg max-w-lg p-4 sm:p-6 space-y-5 text-right"
     >
       {/* Header */}
-      <div className="flex items-center justify-between pb-3 border-b border-[#E8F2ED]">
-        <div className="space-y-0.5">
-          <AccessibleDialogTitle id="schedule-hearing-modal-title" className="text-base sm:text-lg font-bold text-[#182E2A]">
+      <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#E8F2ED]">
+        <div className="space-y-0.5 min-w-0 flex-1">
+          <AccessibleDialogTitle id="schedule-hearing-modal-title" className="text-base sm:text-lg font-bold text-[#182E2A] [overflow-wrap:anywhere]">
             إضافة وتحديد موعد جلسة جديدة
           </AccessibleDialogTitle>
-          <AccessibleDialogDescription className="text-xs text-[#586B65]">
+          <AccessibleDialogDescription className="text-xs text-[#586B65] [overflow-wrap:anywhere]">
             تحديد موعد جلسة مرافعة أو إدارية في هذا القيد القضائي
           </AccessibleDialogDescription>
         </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={closeOnce}
             disabled={isSubmitting}
             aria-label="إغلاق النافذة"
-            className="p-1.5 text-[#586B65] hover:text-[#182E2A] hover:bg-gray-100 rounded-[9px] transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+            className="p-1.5 text-[#586B65] hover:text-[#182E2A] hover:bg-gray-100 rounded-[9px] transition-colors min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
             <span aria-hidden="true">✕</span>
           </button>
@@ -240,11 +289,20 @@ export function ScheduleHearingModal({
         {/* General Error Message */}
         {error && !isFrozenRetry && (
           <div
+            ref={errorSummaryRef}
+            tabIndex={-1}
             role="alert"
             data-testid="schedule-hearing-error-banner"
-            className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-xs text-red-900"
+            className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-xs text-red-900 space-y-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
           >
-            {error}
+            <p className="font-bold [overflow-wrap:anywhere]">{error}</p>
+            {Object.keys(fieldErrors).length > 1 && (
+              <ul className="list-disc list-inside space-y-0.5">
+                {Object.entries(fieldErrors).map(([k, msg]) => (
+                  <li key={k}>{msg}</li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
 
@@ -252,10 +310,19 @@ export function ScheduleHearingModal({
         <form ref={formRef} onSubmit={handleSubmit} noValidate className="space-y-4 text-xs">
           {/* Proceeding details (read-only reference) */}
           {(defaultCourtName || defaultCircuit) && (
-            <div className="p-2.5 bg-[#F7F8F5] rounded-[9px] border border-[#E1E5DF] text-[#586B65] space-y-0.5">
+            <div className="p-2.5 bg-[#F7F8F5] rounded-[9px] border border-[#E1E5DF] text-[#586B65] space-y-0.5 [overflow-wrap:anywhere]">
               <span className="font-semibold text-[#182E2A]">المحكمة المحددة للقيد: </span>
               <span>{defaultCourtName || '—'}</span>
-              {defaultCircuit && <span> • دائرة {defaultCircuit}</span>}
+              {defaultCircuit && (
+                <span>
+                  {' '}•{' '}
+                  <bdi dir="ltr">
+                    {defaultCircuit.trim().startsWith('دائرة')
+                      ? defaultCircuit.trim()
+                      : `دائرة ${defaultCircuit.trim()}`}
+                  </bdi>
+                </span>
+              )}
             </div>
           )}
 
@@ -282,7 +349,7 @@ export function ScheduleHearingModal({
               }`}
             />
             {fieldErrors.hearingDate && (
-              <p id="schedule-hearing-date-error" role="alert" className="text-red-600 text-[11px] font-semibold">
+              <p id="schedule-hearing-date-error" className="text-red-700 text-xs font-semibold [overflow-wrap:anywhere]">
                 {fieldErrors.hearingDate}
               </p>
             )}
@@ -290,17 +357,17 @@ export function ScheduleHearingModal({
 
           {/* Hearing Time (Optional with explicit Unknown Time toggle) */}
           <div className="space-y-2 p-3 bg-slate-50 border border-slate-200 rounded-[9px]">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               {hasSpecificTime ? (
-                <label htmlFor="schedule-hearing-time" className="font-bold text-[#182E2A]">
+                <label htmlFor="schedule-hearing-time" className="font-bold text-[#182E2A] min-w-0">
                   وقت الجلسة (اختياري)
                 </label>
               ) : (
-                <span className="font-bold text-[#182E2A]">
+                <span className="font-bold text-[#182E2A] min-w-0">
                   وقت الجلسة (اختياري)
                 </span>
               )}
-              <label className="inline-flex items-center gap-1.5 cursor-pointer text-xs text-[#15594B] font-semibold min-h-[44px]">
+              <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-[#15594B] font-semibold min-h-[44px]">
                 <input
                   type="checkbox"
                   checked={hasSpecificTime}
@@ -310,7 +377,7 @@ export function ScheduleHearingModal({
                   }}
                   disabled={isSubmitting || isFrozenRetry}
                   data-testid="schedule-hearing-time-toggle"
-                  className="rounded text-[#15594B] focus:ring-[#15594B]"
+                  className="w-4 h-4 shrink-0 rounded text-[#15594B] focus:ring-[#15594B]"
                 />
                 <span>تحديد ساعة معينة</span>
               </label>
@@ -332,13 +399,13 @@ export function ScheduleHearingModal({
                   className="w-full p-2 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
                 />
                 {fieldErrors.hearingTime && (
-                  <p id="schedule-hearing-time-error" role="alert" className="text-red-600 text-[11px] font-semibold">
+                  <p id="schedule-hearing-time-error" className="text-red-700 text-xs font-semibold [overflow-wrap:anywhere]">
                     {fieldErrors.hearingTime}
                   </p>
                 )}
               </div>
             ) : (
-              <div className="text-xs text-[#586B65] italic flex items-center gap-1 pt-1" data-testid="schedule-hearing-unknown-time-indicator">
+              <div className="text-xs text-[#586B65] italic flex items-center gap-1 pt-1 [overflow-wrap:anywhere]" data-testid="schedule-hearing-unknown-time-indicator">
                 <span>الساعة غير محددة (سيتم عرضها &laquo;الساعة غير محددة&raquo; دون افتراض وقت عشوائي)</span>
               </div>
             )}
@@ -346,7 +413,7 @@ export function ScheduleHearingModal({
 
           {/* Location / Court Hall & Roll Number */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0">
               <label htmlFor="schedule-hearing-room" className="block font-semibold text-[#182E2A]">
                 القاعة / الدور (اختياري)
               </label>
@@ -358,12 +425,19 @@ export function ScheduleHearingModal({
                 value={locationRoom}
                 onChange={(e) => setLocationRoom(e.target.value)}
                 disabled={isSubmitting || isFrozenRetry}
+                aria-invalid={Boolean(fieldErrors.locationRoom)}
+                aria-describedby={fieldErrors.locationRoom ? 'schedule-hearing-room-error' : undefined}
                 data-testid="schedule-hearing-room-input"
                 className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
+              {fieldErrors.locationRoom && (
+                <p id="schedule-hearing-room-error" className="text-red-700 text-xs font-semibold [overflow-wrap:anywhere]">
+                  {fieldErrors.locationRoom}
+                </p>
+              )}
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0">
               <label htmlFor="schedule-hearing-roll" className="block font-semibold text-[#182E2A]">
                 رقم الرول (اختياري)
               </label>
@@ -375,9 +449,16 @@ export function ScheduleHearingModal({
                 value={rollNumber}
                 onChange={(e) => setRollNumber(e.target.value)}
                 disabled={isSubmitting || isFrozenRetry}
+                aria-invalid={Boolean(fieldErrors.rollNumber)}
+                aria-describedby={fieldErrors.rollNumber ? 'schedule-hearing-roll-error' : undefined}
                 data-testid="schedule-hearing-roll-input"
                 className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
+              {fieldErrors.rollNumber && (
+                <p id="schedule-hearing-roll-error" className="text-red-700 text-xs font-semibold [overflow-wrap:anywhere]">
+                  {fieldErrors.rollNumber}
+                </p>
+              )}
             </div>
           </div>
 
@@ -394,16 +475,23 @@ export function ScheduleHearingModal({
               value={purpose}
               onChange={(e) => setPurpose(e.target.value)}
               disabled={isSubmitting || isFrozenRetry}
+              aria-invalid={Boolean(fieldErrors.purpose)}
+              aria-describedby={fieldErrors.purpose ? 'schedule-hearing-purpose-error' : undefined}
               data-testid="schedule-hearing-purpose-input"
               className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
             />
+            {fieldErrors.purpose && (
+              <p id="schedule-hearing-purpose-error" className="text-red-700 text-xs font-semibold [overflow-wrap:anywhere]">
+                {fieldErrors.purpose}
+              </p>
+            )}
           </div>
 
           {/* Action Buttons */}
           <div className="flex flex-wrap items-center justify-end gap-2 pt-4 border-t border-[#E8F2ED]">
             <button
               type="button"
-              onClick={onClose}
+              onClick={closeOnce}
               disabled={isSubmitting}
               data-testid="schedule-hearing-cancel-button"
               className="px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] font-semibold rounded-[9px] border border-[#E1E5DF] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
@@ -413,6 +501,7 @@ export function ScheduleHearingModal({
             <button
               type="submit"
               disabled={isSubmitting}
+              aria-busy={isSubmitting}
               data-testid="schedule-hearing-submit-button"
               className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] disabled:bg-gray-400 text-white font-bold rounded-[9px] transition-colors shadow-xs min-h-[44px] flex items-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-1"
             >
@@ -422,7 +511,7 @@ export function ScheduleHearingModal({
                 </>
               ) : isFrozenRetry ? (
                 <>
-                  <span>إعادة المحاولة (بنفس المفتاح)</span>
+                  <span>إعادة المحاولة</span>
                 </>
               ) : (
                 <>

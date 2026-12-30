@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { GuardedLink as Link, useHasFormDraft } from '@/components/navigation-guard';
-import { hearingDraftOwner } from './hearing-recovery';
+import { useDiwanPreferences } from '@/components/diwan-preferences';
+import { hearingActionDraftScope, hearingScheduleDraftScope } from './hearing-recovery';
 import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
 import {
   HearingDTO,
@@ -26,6 +27,13 @@ interface HearingListProps {
   isReadOnly?: boolean;
 }
 
+function mergeHearingIntoList(list: HearingDTO[], incoming: HearingDTO): HearingDTO[] {
+  const withoutExisting = list.filter((h) => h.id !== incoming.id);
+  const next = [...withoutExisting, incoming];
+  next.sort((a, b) => a.hearingDate.localeCompare(b.hearingDate) || a.id.localeCompare(b.id));
+  return next;
+}
+
 export function HearingList({
   actorId,
   proceedingId,
@@ -36,36 +44,133 @@ export function HearingList({
   isReadOnly = false,
 }: HearingListProps) {
   const router = useRouter();
-  const hearings = initialHearings;
-  const hasDraft = useHasFormDraft();
-  const path = `/matters/${matterId}/proceedings/${proceedingId}`;
-  const pendingSchedule = hasDraft(`${actorId}:schedule-hearing`, path);
+  const { showToast } = useDiwanPreferences();
+  const [hearings, setHearings] = useState<HearingDTO[]>(initialHearings);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const refreshGenRef = useRef(0);
+  const prevProceedingIdRef = useRef(proceedingId);
+  const prevInitialHearingsRef = useRef(initialHearings);
 
-  // Modal active states
+  useEffect(() => {
+    if (prevProceedingIdRef.current !== proceedingId) {
+      prevProceedingIdRef.current = proceedingId;
+      prevInitialHearingsRef.current = initialHearings;
+      refreshGenRef.current += 1;
+      setHearings(initialHearings);
+      setRefreshError(null);
+      setIsRefreshing(false);
+      return;
+    }
+    if (prevInitialHearingsRef.current !== initialHearings) {
+      prevInitialHearingsRef.current = initialHearings;
+      setHearings(initialHearings);
+    }
+  }, [initialHearings, proceedingId]);
+
+  const hasDraft = useHasFormDraft();
+  const pendingSchedule = hasDraft(
+    actorId,
+    hearingScheduleDraftScope(matterId, proceedingId, 'proceeding')
+  );
+
+  // Modal active states & epochs (fresh mount per open)
   const [showScheduleModal, setShowScheduleModal] = useState(false);
+  const [scheduleDialogEpoch, setScheduleDialogEpoch] = useState(0);
   const [selectedHearingForReschedule, setSelectedHearingForReschedule] = useState<HearingDTO | null>(null);
+  const [rescheduleDialogEpoch, setRescheduleDialogEpoch] = useState(0);
   const [selectedHearingForCancel, setSelectedHearingForCancel] = useState<HearingDTO | null>(null);
+  const [cancelDialogEpoch, setCancelDialogEpoch] = useState(0);
 
   // Trigger element reference to restore focus on close
   const lastTriggerRef = useRef<HTMLElement | null>(null);
+  const scheduleButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const openWithFocus = (triggerEl?: HTMLElement | null) => {
     lastTriggerRef.current = triggerEl || (document.activeElement as HTMLElement | null);
   };
 
-  const closeAndRestoreFocus = (callback: () => void) => {
+  const closeAndRestoreFocus = useCallback((callback: () => void) => {
     const trigger = lastTriggerRef.current;
     callback();
     requestAnimationFrame(() => {
       if (trigger?.isConnected) {
         trigger.focus();
+      } else if (scheduleButtonRef.current?.isConnected) {
+        scheduleButtonRef.current.focus();
       } else {
         document.getElementById('main-content')?.focus();
       }
     });
-  };
+  }, []);
 
-  const refreshHearings = () => router.refresh();
+  const refreshHearingsList = useCallback(async () => {
+    const gen = ++refreshGenRef.current;
+    setIsRefreshing(true);
+    try {
+      const res = await fetch(
+        `/api/scheduling/hearings?proceedingId=${encodeURIComponent(proceedingId)}`,
+        {
+          method: 'GET',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+        }
+      );
+      if (!res.ok) {
+        throw new Error('HEARINGS_REFRESH_FAILED');
+      }
+      const json = (await res.json()) as { success?: boolean; hearings?: HearingDTO[] };
+      if (!json.success || !Array.isArray(json.hearings)) {
+        throw new Error('HEARINGS_REFRESH_FAILED');
+      }
+      if (gen !== refreshGenRef.current) return;
+      setHearings(json.hearings);
+      setRefreshError(null);
+      router.refresh();
+    } catch {
+      if (gen !== refreshGenRef.current) return;
+      setRefreshError(
+        'تم حفظ التغيير ولكن تعذر تحديث قائمة الجلسات. اضغط على «تحديث القائمة» دون إعادة الإرسال.'
+      );
+    } finally {
+      if (gen === refreshGenRef.current) {
+        setIsRefreshing(false);
+      }
+    }
+  }, [proceedingId, router]);
+
+  const handleScheduleSuccess = useCallback(
+    (created: HearingDTO) => {
+      setHearings((prev) => mergeHearingIntoList(prev, created));
+      requestAnimationFrame(() => {
+        showToast('تمت جدولة الجلسة بنجاح');
+      });
+      void refreshHearingsList();
+    },
+    [refreshHearingsList, showToast]
+  );
+
+  const handleRescheduleSuccess = useCallback(
+    (replacement: HearingDTO) => {
+      setHearings((prev) => mergeHearingIntoList(prev, replacement));
+      requestAnimationFrame(() => {
+        showToast('تم تعديل موعد الجلسة بنجاح');
+      });
+      void refreshHearingsList();
+    },
+    [refreshHearingsList, showToast]
+  );
+
+  const handleCancelSuccess = useCallback(
+    (cancelled: HearingDTO) => {
+      setHearings((prev) => mergeHearingIntoList(prev, cancelled));
+      requestAnimationFrame(() => {
+        showToast('تم إلغاء الجلسة بنجاح');
+      });
+      void refreshHearingsList();
+    },
+    [refreshHearingsList, showToast]
+  );
 
   return (
     <div className="space-y-4" data-testid="hearings-list-section">
@@ -90,9 +195,11 @@ export function HearingList({
 
         {!isReadOnly && (
           <button
+            ref={scheduleButtonRef}
             type="button"
             onClick={(e) => {
               openWithFocus(e.currentTarget);
+              setScheduleDialogEpoch((epoch) => epoch + 1);
               setShowScheduleModal(true);
             }}
             data-testid="schedule-hearing-button"
@@ -102,6 +209,25 @@ export function HearingList({
           </button>
         )}
       </div>
+
+      {refreshError && (
+        <div
+          role="alert"
+          data-testid="hearings-refresh-error"
+          className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2"
+        >
+          <span className="font-semibold [overflow-wrap:anywhere]">{refreshError}</span>
+          <button
+            type="button"
+            data-testid="retry-refresh-hearings-button"
+            disabled={isRefreshing}
+            onClick={() => void refreshHearingsList()}
+            className="px-3 py-1.5 bg-white hover:bg-amber-100 border border-amber-400 text-amber-950 font-bold rounded-[9px] min-h-[44px] shrink-0 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+          >
+            {isRefreshing ? 'جارٍ التحديث...' : 'تحديث القائمة'}
+          </button>
+        </div>
+      )}
 
       {/* Empty State */}
       {hearings.length === 0 ? (
@@ -122,6 +248,7 @@ export function HearingList({
               type="button"
               onClick={(e) => {
                 openWithFocus(e.currentTarget);
+                setScheduleDialogEpoch((epoch) => epoch + 1);
                 setShowScheduleModal(true);
               }}
               data-testid="empty-schedule-hearing-button"
@@ -139,8 +266,14 @@ export function HearingList({
             const isCompleted = hearing.status === 'COMPLETED';
             const isCancelled = hearing.status === 'CANCELLED';
             const isRescheduled = hearing.status === 'RESCHEDULED';
-            const pendingReschedule = hasDraft(hearingDraftOwner(actorId, 'reschedule', hearing.id), path);
-            const pendingCancel = hasDraft(hearingDraftOwner(actorId, 'cancel', hearing.id), path);
+            const pendingReschedule = hasDraft(
+              actorId,
+              hearingActionDraftScope('reschedule', matterId, proceedingId, hearing.id, 'proceeding')
+            );
+            const pendingCancel = hasDraft(
+              actorId,
+              hearingActionDraftScope('cancel', matterId, proceedingId, hearing.id, 'proceeding')
+            );
 
             const latestResult = hearing.latestResult;
             const timeDisplay = formatHearingTimeDisplay(hearing.hearingTime);
@@ -285,6 +418,7 @@ export function HearingList({
                           type="button"
                           onClick={(e) => {
                             openWithFocus(e.currentTarget);
+                            setRescheduleDialogEpoch((epoch) => epoch + 1);
                             setSelectedHearingForReschedule(hearing);
                           }}
                           data-testid={`reschedule-hearing-button-${hearing.id}`}
@@ -298,6 +432,7 @@ export function HearingList({
                           type="button"
                           onClick={(e) => {
                             openWithFocus(e.currentTarget);
+                            setCancelDialogEpoch((epoch) => epoch + 1);
                             setSelectedHearingForCancel(hearing);
                           }}
                           data-testid={`cancel-hearing-button-${hearing.id}`}
@@ -328,36 +463,45 @@ export function HearingList({
       {/* Modals */}
       {showScheduleModal && (
         <ScheduleHearingModal
+          key={`${actorId}:${matterId}:${proceedingId}:schedule:${scheduleDialogEpoch}`}
           actorId={actorId}
           matterId={matterId}
           proceedingId={proceedingId}
+          formContext="proceeding"
+          instanceToken={scheduleDialogEpoch}
           isOpen={showScheduleModal}
           onClose={() => closeAndRestoreFocus(() => setShowScheduleModal(false))}
           defaultCourtName={courtName}
           defaultCircuit={circuit}
-          onSuccess={refreshHearings}
+          onSuccess={handleScheduleSuccess}
         />
       )}
 
       {selectedHearingForReschedule && (
         <RescheduleHearingModal
+          key={`${actorId}:${matterId}:${proceedingId}:reschedule:${selectedHearingForReschedule.id}:${rescheduleDialogEpoch}`}
           actorId={actorId}
           proceedingId={proceedingId}
+          formContext="proceeding"
+          instanceToken={rescheduleDialogEpoch}
           isOpen={Boolean(selectedHearingForReschedule)}
           onClose={() => closeAndRestoreFocus(() => setSelectedHearingForReschedule(null))}
           hearing={selectedHearingForReschedule}
-          onSuccess={refreshHearings}
+          onSuccess={handleRescheduleSuccess}
         />
       )}
 
       {selectedHearingForCancel && (
         <CancelHearingModal
+          key={`${actorId}:${matterId}:${proceedingId}:cancel:${selectedHearingForCancel.id}:${cancelDialogEpoch}`}
           actorId={actorId}
           proceedingId={proceedingId}
+          formContext="proceeding"
+          instanceToken={cancelDialogEpoch}
           isOpen={Boolean(selectedHearingForCancel)}
           onClose={() => closeAndRestoreFocus(() => setSelectedHearingForCancel(null))}
           hearing={selectedHearingForCancel}
-          onSuccess={refreshHearings}
+          onSuccess={handleCancelSuccess}
         />
       )}
     </div>

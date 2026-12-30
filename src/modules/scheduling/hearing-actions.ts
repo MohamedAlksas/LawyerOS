@@ -40,6 +40,8 @@ export async function scheduleHearingAction(
     safeRevalidatePath('/today');
     safeRevalidatePath('/agenda');
     safeRevalidatePath('/matters');
+    safeRevalidatePath(`/matters/${data.matterId}`);
+    safeRevalidatePath(`/matters/${data.matterId}/proceedings/${data.proceedingId}`);
     safeRevalidatePath('/inbox');
     return { success: true, data };
   } catch (error) {
@@ -71,10 +73,16 @@ export async function rescheduleHearingAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await rescheduleHearing(actor, input);
+    const matterId = data.newHearing?.matterId ?? data.replacementHearing?.matterId ?? data.originalHearing?.matterId;
+    const proceedingId = data.newHearing?.proceedingId ?? data.replacementHearing?.proceedingId ?? data.originalHearing?.proceedingId;
     safeRevalidatePath('/today');
     safeRevalidatePath('/agenda');
     safeRevalidatePath('/tasks');
     safeRevalidatePath('/matters');
+    if (matterId) safeRevalidatePath(`/matters/${matterId}`);
+    if (matterId && proceedingId) {
+      safeRevalidatePath(`/matters/${matterId}/proceedings/${proceedingId}`);
+    }
     safeRevalidatePath(`/hearings/${input.hearingId}`);
     return { success: true, data };
   } catch (error) {
@@ -92,6 +100,8 @@ export async function cancelHearingAction(
     safeRevalidatePath('/agenda');
     safeRevalidatePath('/tasks');
     safeRevalidatePath('/matters');
+    safeRevalidatePath(`/matters/${data.matterId}`);
+    safeRevalidatePath(`/matters/${data.matterId}/proceedings/${data.proceedingId}`);
     safeRevalidatePath(`/hearings/${input.hearingId}`);
     return { success: true, data };
   } catch (error) {

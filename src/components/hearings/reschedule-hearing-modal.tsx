@@ -1,12 +1,14 @@
 'use client';
 
 import React, { useState, useRef } from 'react';
+import { usePathname } from 'next/navigation';
 import { rescheduleHearingAction } from '@/modules/scheduling/hearing-actions';
 import type { RescheduleHearingInput } from '@/modules/scheduling/hearing-types';
 import { useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import {
-  hearingDraftOwner,
+  hearingActionDraftScope,
   isUncertainHearingOutcome,
+  type HearingFormContext,
 } from './hearing-recovery';
 import {
   AccessibleDialog,
@@ -22,6 +24,10 @@ interface RescheduleHearingModalProps {
   isOpen: boolean;
   onClose: () => void;
   hearing: HearingDTO;
+  formContext?: HearingFormContext;
+  instanceToken?: string | number;
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
+  shouldRestoreFocusRef?: React.RefObject<boolean>;
   onSuccess: (newHearing: HearingDTO) => void;
 }
 
@@ -31,11 +37,23 @@ export function RescheduleHearingModal({
   isOpen,
   onClose,
   hearing,
+  formContext = 'proceeding',
+  instanceToken,
+  returnFocusRef,
+  shouldRestoreFocusRef,
   onSuccess,
 }: RescheduleHearingModalProps) {
+  const pathname = usePathname();
   const firstInputRef = useRef<HTMLInputElement>(null);
+  const errorSummaryRef = useRef<HTMLDivElement>(null);
+  const closedOnceRef = useRef(false);
 
-  const draft = useFormDraft<RescheduleHearingInput>(hearingDraftOwner(actorId, 'reschedule', hearing.id), `/matters/${hearing.matterId}/proceedings/${proceedingId}`);
+  const draftScope = hearingActionDraftScope('reschedule', hearing.matterId, proceedingId, hearing.id, formContext);
+  const activePathname = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : draftScope);
+  const draft = useFormDraft<RescheduleHearingInput>(actorId, draftScope, {
+    activePathname,
+    instanceToken,
+  });
   const pending = useRef(draft.restored);
   const submittingRef = useRef(false);
   const restored = draft.restored;
@@ -68,16 +86,41 @@ export function RescheduleHearingModal({
   );
   useLeaveGuard(dirty || isFrozenRetry, isSubmitting);
 
+  const closeOnce = () => {
+    if (closedOnceRef.current) return;
+    closedOnceRef.current = true;
+    onClose();
+  };
+
   if (!isOpen) return null;
+
+  const focusFieldOrSummary = (errors?: Record<string, string>) => {
+    const fieldIdMap: Record<string, string> = {
+      newHearingDate: 'reschedule-new-date',
+      newHearingTime: 'reschedule-new-time',
+      reason: 'reschedule-reason',
+      locationRoom: 'reschedule-location-room',
+    };
+    requestAnimationFrame(() => {
+      const firstKey = errors ? Object.keys(errors)[0] : undefined;
+      const targetId = firstKey ? fieldIdMap[firstKey] : undefined;
+      const target = (targetId ? document.getElementById(targetId) : null) ?? errorSummaryRef.current;
+      target?.focus();
+    });
+  };
 
   const handleStartNewRequest = () => {
     if (isSubmitting) return;
+    const previousKey = pending.current?.idempotencyKey;
     pending.current = undefined;
-    draft.clear();
+    if (previousKey) {
+      draft.clearIfMatch((saved) => saved?.idempotencyKey === previousKey, draft.key);
+    }
     setTaskChanges([]);
     setIsFrozenRetry(false);
     setSessionExpired(false);
     setError(null);
+    setFieldErrors({});
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -85,8 +128,10 @@ export function RescheduleHearingModal({
     if (submittingRef.current || isSubmitting) return;
 
     if (!pending.current && !reason.trim()) {
-      setFieldErrors({ reason: 'سبب تعديل الموعد مطلوب لتسجيل سجل التغيير' });
-      requestAnimationFrame(() => document.getElementById('reschedule-reason')?.focus());
+      const nextErrors = { reason: 'سبب تعديل الموعد مطلوب لتسجيل سجل التغيير' };
+      setFieldErrors(nextErrors);
+      setError('يرجى إدخال سبب تعديل الموعد قبل التأكيد.');
+      focusFieldOrSummary(nextErrors);
       return;
     }
 
@@ -96,6 +141,7 @@ export function RescheduleHearingModal({
     submittingRef.current = true;
     setIsSubmitting(true);
 
+    const guard = draft.captureGuard();
     try {
       const input = pending.current ?? {
         hearingId: hearing.id,
@@ -111,10 +157,9 @@ export function RescheduleHearingModal({
       draft.keep(input);
       const res = await rescheduleHearingAction(input);
       if (res.success || (!isAuthRecoveryCode(res.code) && !isUncertainHearingOutcome(res.code))) {
-        pending.current = undefined;
-        draft.clear();
+        draft.clearIfMatch((saved) => saved?.idempotencyKey === input.idempotencyKey, guard.key);
       }
-      if (!draft.isCurrent()) return;
+      if (!draft.isGuardCurrent(guard)) return;
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
@@ -126,66 +171,63 @@ export function RescheduleHearingModal({
         }
         const uncertain = isUncertainHearingOutcome(res.code);
         setIsFrozenRetry(uncertain);
-        if (!uncertain) { pending.current = undefined; draft.clear(); }
+        if (!uncertain) {
+          pending.current = undefined;
+        }
         setError(res.error || 'تعذر تعديل موعد الجلسة.');
         if (res.fieldErrors) {
           setFieldErrors(res.fieldErrors);
-          const fieldIdMap: Record<string, string> = {
-            newHearingDate: 'reschedule-new-date',
-            newHearingTime: 'reschedule-new-time',
-            reason: 'reschedule-reason',
-            locationRoom: 'reschedule-location-room',
-          };
-          const firstKey = Object.keys(res.fieldErrors)[0];
-          const targetId = firstKey ? fieldIdMap[firstKey] : undefined;
-          if (targetId) {
-            requestAnimationFrame(() => document.getElementById(targetId)?.focus());
-          }
+          focusFieldOrSummary(res.fieldErrors);
+        } else if (!uncertain) {
+          focusFieldOrSummary();
         }
         return;
       }
 
       pending.current = undefined;
-      draft.clear();
       onSuccess(res.data.newHearing || res.data.replacementHearing);
-      onClose();
+      closeOnce();
     } catch {
-      if (!draft.isCurrent()) return;
+      if (!draft.isGuardCurrent(guard)) return;
       setIsFrozenRetry(true);
       setError('تعذر تأكيد الحفظ. يمكنك إعادة محاولة نفس الطلب.');
     } finally {
-      submittingRef.current = false;
-      setIsSubmitting(false);
+      if (draft.isGuardCurrent(guard)) {
+        submittingRef.current = false;
+        setIsSubmitting(false);
+      }
     }
   };
 
   return (
     <AccessibleDialog
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={closeOnce}
       isSubmitting={isSubmitting}
       hasPending={isFrozenRetry}
       allowBackdropDismiss={false}
+      returnFocusRef={returnFocusRef}
+      shouldRestoreFocusRef={shouldRestoreFocusRef}
       ariaLabelledBy="reschedule-modal-title"
       initialFocusRef={firstInputRef}
       contentClassName="bg-white rounded-[8px] border border-[#E1E5DF] shadow-lg max-w-lg p-6 space-y-5 text-right"
     >
       {/* Header */}
-      <div className="flex items-center justify-between pb-3 border-b border-[#E8F2ED]">
-        <div className="space-y-0.5">
-          <AccessibleDialogTitle id="reschedule-modal-title" className="text-base sm:text-lg font-bold text-[#182E2A]">
+      <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#E8F2ED]">
+        <div className="space-y-0.5 min-w-0 flex-1">
+          <AccessibleDialogTitle id="reschedule-modal-title" className="text-base sm:text-lg font-bold text-[#182E2A] [overflow-wrap:anywhere]">
             تعديل موعد جلسة لم تنعقد
           </AccessibleDialogTitle>
-          <AccessibleDialogDescription className="text-xs text-[#586B65]">
+          <AccessibleDialogDescription className="text-xs text-[#586B65] [overflow-wrap:anywhere]">
             تعديل الموعد المحدد مع الاحتفاظ بسجل الجلسة السابقة كـ &laquo;تم تعديل الموعد&raquo;
           </AccessibleDialogDescription>
         </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={closeOnce}
             disabled={isSubmitting}
             aria-label="إغلاق النافذة"
-            className="p-1.5 text-[#586B65] hover:text-[#182E2A] hover:bg-gray-100 rounded-[9px] transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+            className="p-1.5 text-[#586B65] hover:text-[#182E2A] hover:bg-gray-100 rounded-[9px] transition-colors min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
             <span aria-hidden="true">✕</span>
           </button>
@@ -265,11 +307,20 @@ export function RescheduleHearingModal({
         {/* Error Banner */}
         {error && !isFrozenRetry && (
           <div
+            ref={errorSummaryRef}
+            tabIndex={-1}
             role="alert"
             data-testid="reschedule-hearing-error-banner"
-            className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-xs text-red-900"
+            className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-xs text-red-900 space-y-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
           >
-            {error}
+            <p className="font-bold [overflow-wrap:anywhere]">{error}</p>
+            {Object.keys(fieldErrors).length > 1 && (
+              <ul className="list-disc list-inside space-y-0.5">
+                {Object.entries(fieldErrors).map(([k, msg]) => (
+                  <li key={k}>{msg}</li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
 
@@ -298,7 +349,7 @@ export function RescheduleHearingModal({
               }`}
             />
             {fieldErrors.newHearingDate && (
-              <p id="reschedule-new-date-error" role="alert" className="text-red-600 text-[11px] font-semibold">
+              <p id="reschedule-new-date-error" className="text-red-700 text-xs font-semibold [overflow-wrap:anywhere]">
                 {fieldErrors.newHearingDate}
               </p>
             )}
@@ -306,17 +357,17 @@ export function RescheduleHearingModal({
 
           {/* Time (Optional with Unknown Time indication) */}
           <div className="space-y-2 p-3 bg-slate-50 border border-slate-200 rounded-[9px]">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               {hasSpecificTime ? (
-                <label htmlFor="reschedule-new-time" className="font-bold text-[#182E2A]">
+                <label htmlFor="reschedule-new-time" className="font-bold text-[#182E2A] min-w-0">
                   تحديد وقت الجلسة الجديدة (اختياري)
                 </label>
               ) : (
-                <span className="font-bold text-[#182E2A]">
+                <span className="font-bold text-[#182E2A] min-w-0">
                   تحديد وقت الجلسة الجديدة (اختياري)
                 </span>
               )}
-              <label className="inline-flex items-center gap-1.5 cursor-pointer text-xs text-[#15594B] font-semibold min-h-[44px]">
+              <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-[#15594B] font-semibold min-h-[44px]">
                 <input
                   type="checkbox"
                   checked={hasSpecificTime}
@@ -326,7 +377,7 @@ export function RescheduleHearingModal({
                   }}
                   disabled={isSubmitting || isFrozenRetry}
                   data-testid="reschedule-time-toggle"
-                  className="rounded text-[#15594B] focus:ring-[#15594B]"
+                  className="w-4 h-4 shrink-0 rounded text-[#15594B] focus:ring-[#15594B]"
                 />
                 <span>تحديد ساعة</span>
               </label>
@@ -347,13 +398,13 @@ export function RescheduleHearingModal({
                   className="w-full p-2 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
                 />
                 {fieldErrors.newHearingTime && (
-                  <p id="reschedule-new-time-error" role="alert" className="text-red-600 text-[11px] font-semibold">
+                  <p id="reschedule-new-time-error" className="text-red-700 text-xs font-semibold [overflow-wrap:anywhere]">
                     {fieldErrors.newHearingTime}
                   </p>
                 )}
               </div>
             ) : (
-              <p className="text-xs text-[#586B65] italic">
+              <p className="text-xs text-[#586B65] italic [overflow-wrap:anywhere]">
                 الساعة غير محددة (سيتم عرضها &laquo;الساعة غير محددة&raquo; دون افتراض وقت عشوائي).
               </p>
             )}
@@ -372,9 +423,16 @@ export function RescheduleHearingModal({
               value={locationRoom}
               onChange={(e) => setLocationRoom(e.target.value)}
               disabled={isSubmitting || isFrozenRetry}
+              aria-invalid={Boolean(fieldErrors.locationRoom)}
+              aria-describedby={fieldErrors.locationRoom ? 'reschedule-location-room-error' : undefined}
               data-testid="reschedule-location-room-input"
               className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
             />
+            {fieldErrors.locationRoom && (
+              <p id="reschedule-location-room-error" className="text-red-700 text-xs font-semibold [overflow-wrap:anywhere]">
+                {fieldErrors.locationRoom}
+              </p>
+            )}
           </div>
 
           {/* Reason (Required for Audit Trail) */}
@@ -399,7 +457,7 @@ export function RescheduleHearingModal({
               }`}
             />
             {fieldErrors.reason && (
-              <p id="reschedule-reason-error" role="alert" className="text-red-600 text-[11px] font-semibold">
+              <p id="reschedule-reason-error" className="text-red-700 text-xs font-semibold [overflow-wrap:anywhere]">
                 {fieldErrors.reason}
               </p>
             )}
@@ -407,19 +465,19 @@ export function RescheduleHearingModal({
 
           {/* Actions */}
           {Boolean(hearing.followUpTasks?.length) && (
-            <fieldset disabled={isSubmitting || isFrozenRetry} className="space-y-2 rounded border p-2 text-sm">
+            <fieldset disabled={isSubmitting || isFrozenRetry} className="space-y-2 rounded border p-2 text-sm min-w-0">
               <legend>مهام الجلسة المرتبطة</legend>
               {hearing.followUpTasks?.map((task) => {
                 const selected = taskChanges.find(({ taskId }) => taskId === task.id);
                 return (
-                  <div key={task.id}>
-                    <label className="flex items-center gap-2 min-h-[44px] cursor-pointer">
-                      <input type="checkbox" checked={Boolean(selected)} onChange={(event) => {
+                  <div key={task.id} className="min-w-0">
+                    <label className="flex items-start gap-2 min-h-[44px] cursor-pointer py-1 [overflow-wrap:anywhere]">
+                      <input type="checkbox" className="w-4 h-4 shrink-0 mt-1 rounded text-[#15594B] focus:ring-[#15594B]" checked={Boolean(selected)} onChange={(event) => {
                         setTaskChanges(event.target.checked
                           ? [...taskChanges, { taskId: task.id, expectedVersion: task.version, dueDate: newHearingDate || null }]
                           : taskChanges.filter(({ taskId }) => taskId !== task.id));
                       }} />
-                      نقل {task.title} (الموعد الحالي: {task.dueDate ? formatHearingDateDisplay(task.dueDate) : 'غير محدد'})
+                      <span className="min-w-0">نقل {task.title} (الموعد الحالي: {task.dueDate ? formatHearingDateDisplay(task.dueDate) : 'غير محدد'})</span>
                     </label>
                     {selected && (
                       <input
@@ -443,7 +501,7 @@ export function RescheduleHearingModal({
           <div className="flex flex-wrap items-center justify-end gap-2 pt-4 border-t border-[#E8F2ED]">
             <button
               type="button"
-              onClick={onClose}
+              onClick={closeOnce}
               disabled={isSubmitting}
               data-testid="reschedule-cancel-button"
               className="px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] font-semibold rounded-[9px] border border-[#E1E5DF] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
@@ -453,6 +511,7 @@ export function RescheduleHearingModal({
             <button
               type="submit"
               disabled={isSubmitting}
+              aria-busy={isSubmitting}
               data-testid="reschedule-submit-button"
               className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] disabled:bg-gray-400 text-white font-bold rounded-[9px] transition-colors shadow-xs min-h-[44px] flex items-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-1"
             >
@@ -462,7 +521,7 @@ export function RescheduleHearingModal({
                 </>
               ) : isFrozenRetry ? (
                 <>
-                  <span>إعادة المحاولة بنفس المفتاح</span>
+                  <span>إعادة المحاولة</span>
                 </>
               ) : (
                 <>
