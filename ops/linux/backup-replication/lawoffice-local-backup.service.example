@@ -1,0 +1,15 @@
+[Unit]
+Description=LawOffice OS T20 local encrypted backup generation publisher (disabled by default)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/lawoffice/prod.env
+ExecStart=/usr/bin/node /opt/lawoffice/ops/scripts/backup-replication/generation-publisher.mjs --repo-dir /var/backups/lawoffice/restic-repo --export-dir /srv/lawoffice-backup-export --status-ledger /var/lib/lawoffice/replication-status.json
+# Respect RESTORE_MODE: generation-publisher.mjs exits non-zero when RESTORE_MODE=true.
+User=lawoffice-backup
+Group=lawoffice-backup
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict

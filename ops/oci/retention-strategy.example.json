@@ -1,0 +1,16 @@
+{
+  "scope": "bucket",
+  "mode": "time-bound",
+  "durationDays": 14,
+  "locked": false,
+  "ownerExplicitIrreversibleLockApproval": false,
+  "shortestPruneWindowDays": 14,
+  "lockDelayDays": 14,
+  "appendOnlyCompatible": true,
+  "warnings": [
+    "OCI Object Storage Retention Rules are bucket-level ONLY; prefix-scoped rules are NOT supported.",
+    "Locked rules enforce a mandatory 14-day delay before becoming irreversible; once locked, duration cannot be shortened and objects cannot be deleted early.",
+    "Keep locked=false during pilot testing so synthetic data and storage-ceiling recovery remain adjustable.",
+    "If durationDays exceeds the shortest restic prune window, pruned pack files remain retained until rule expiry and count against the 20 GB Always Free storage ceiling."
+  ]
+}

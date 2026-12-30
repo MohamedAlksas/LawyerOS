@@ -37,6 +37,11 @@
     "ops:restore": "node ops/scripts/run-restore.mjs",
     "ops:backup:retention": "node ops/scripts/run-retention.mjs",
     "ops:drill:t19": "node ops/scripts/drill-t19-backup-restore.mjs",
+    "ops:backup:replicate:oci": "node ops/scripts/backup-replication/oci-exporter.mjs",
+    "ops:backup:pull:lan": "node ops/scripts/backup-replication/lan-pull.mjs",
+    "ops:backup:estimate": "node ops/scripts/backup-replication/usage-estimator.mjs",
+    "ops:backup:oauth-bootstrap": "node ops/scripts/backup-replication/google-oauth-bootstrap.mjs",
+    "ops:drill:t20-replication": "node ops/scripts/drill-t20-backup-replication.mjs",
     "postinstall": "prisma generate",
     "auth:provision-owner": "tsx src/cli/provision-owner.ts",
     "worker": "tsx src/worker/index.ts"

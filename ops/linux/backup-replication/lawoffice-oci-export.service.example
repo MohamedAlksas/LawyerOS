@@ -1,0 +1,14 @@
+[Unit]
+Description=LawOffice OS T20 daily OCI Object Storage encrypted replication (disabled by default)
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/lawoffice/oci-backup-writer.env
+ExecStart=/usr/bin/node /opt/lawoffice/ops/scripts/backup-replication/oci-exporter.mjs --export-dir /srv/lawoffice-backup-export --inventory-cache /var/lib/lawoffice/oci-inventory-cache.json --budget-ledger /var/lib/lawoffice/oci-budget-ledger.json --status-ledger /var/lib/lawoffice/replication-status.json --usage-snapshot /var/lib/lawoffice/usage-snapshot.json
+# Respect RESTORE_MODE and CLOUD_REPLICATION_ENABLED=false fail-closed defaults.
+User=lawoffice-backup
+Group=lawoffice-backup
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
