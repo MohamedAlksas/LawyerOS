@@ -21,6 +21,7 @@ import {
 } from './key-escrow.mjs';
 import { runCoordinatedBackup } from './run-backup.mjs';
 import { certifyRestoredEnvironment } from './run-restore.mjs';
+import { runRetentionPolicy } from './run-retention.mjs';
 import {
   buildGenuineMultipagePdf,
   obtainSessionCookieViaHttp,
@@ -222,6 +223,83 @@ function decryptSyntheticIdentity(row, keyHex) {
   decipher.setAAD(Buffer.from(`partyId:${row.partyId}:type:${row.identificationType}`, 'utf8'));
   decipher.setAuthTag(Buffer.from(row.authTag, 'base64'));
   return Buffer.concat([decipher.update(Buffer.from(row.ciphertext, 'base64')), decipher.final()]).toString('utf8');
+}
+
+function runWorkerAndCleanupRestoreModeChecks({ dstDbUrl, dstStorageRoot, betterAuthSecret, keyV2, keyV1 }) {
+  const tsxCli = path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  const script = `
+import { getPrismaClient } from './src/lib/auth';
+import { runReminderWorkerTick } from './src/worker/reminder-worker';
+import { runExportWorkerTick, cleanupExpiredExports } from './src/modules/operations/export-service';
+import { cleanupExpiredImportStaging } from './src/modules/operations/import-service';
+import { cleanupExpiredUploadAttempts, reconcileAndCleanupDocumentStorage } from './src/modules/documents/document-service';
+import { createLocalDocumentStorage } from './src/modules/documents/document-storage';
+
+async function main() {
+  const prisma = getPrismaClient();
+  const storage = createLocalDocumentStorage(process.env.DOCUMENTS_STORAGE_ROOT);
+  try {
+    const reminder = await runReminderWorkerTick({ prismaClient: prisma, restoreMode: true });
+    const exporter = await runExportWorkerTick({ prisma, storageRoot: process.env.DOCUMENTS_STORAGE_ROOT });
+    const exportCleanup = await cleanupExpiredExports({ prisma, storageRoot: process.env.DOCUMENTS_STORAGE_ROOT });
+    const importCleanup = await cleanupExpiredImportStaging({ prismaOverride: prisma });
+    const uploadCleanup = await cleanupExpiredUploadAttempts(storage, { prismaOverride: prisma });
+    const docCleanup = await reconcileAndCleanupDocumentStorage(storage, { prismaOverride: prisma });
+    process.stdout.write(JSON.stringify({ reminder, exporter, exportCleanup, importCleanup, uploadCleanup, docCleanup }));
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
+main().catch((err) => {
+  process.stderr.write(String(err instanceof Error ? err.message : err) + '\\n');
+  process.exitCode = 1;
+});
+`;
+  const res = spawnSync(process.execPath, [tsxCli, '-e', script], {
+    cwd: REPO_ROOT,
+    env: buildOsChildEnv({
+      NODE_ENV: 'production',
+      DATABASE_URL: dstDbUrl,
+      DOCUMENTS_STORAGE_ROOT: path.resolve(dstStorageRoot),
+      BETTER_AUTH_URL: 'http://127.0.0.1:3000',
+      BETTER_AUTH_SECRET: betterAuthSecret,
+      PARTY_IDENTITY_KEY_ID: 'k2026_02',
+      PARTY_IDENTITY_ENCRYPTION_KEY: keyV2,
+      PARTY_IDENTITY_PREVIOUS_KEYS: JSON.stringify({ k2026_01: keyV1 }),
+      PARTY_IDEMPOTENCY_SECRET: betterAuthSecret,
+      RESTORE_MODE: 'true',
+      REMINDER_DISPATCH_DISABLED: 'true',
+    }),
+    encoding: 'utf8',
+    timeout: 60_000,
+    maxBuffer: 10 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (res.status !== 0) {
+    throw new Error(`WORKER_RESTORE_MODE_CHECK_FAILED: ${res.stderr || res.stdout}`);
+  }
+  const lines = String(res.stdout || '').trim().split(/\r?\n/).filter(Boolean);
+  const observed = JSON.parse(lines[lines.length - 1] ?? '{}');
+  if (observed.reminder?.restoreMode !== true || observed.reminder?.claimedCount !== 0 || observed.reminder?.deliveredCount !== 0) {
+    throw new Error('WORKER_RESTORE_MODE_NOT_ENFORCED: reminder worker did not block dispatch');
+  }
+  if (observed.exporter?.restoreMode !== true || observed.exporter?.claimedCount !== 0) {
+    throw new Error('WORKER_RESTORE_MODE_NOT_ENFORCED: export worker did not block dispatch');
+  }
+  if (observed.exportCleanup?.restoreMode !== true || observed.exportCleanup?.deletedFilesCount !== 0) {
+    throw new Error('WORKER_RESTORE_MODE_NOT_ENFORCED: export cleanup did not skip');
+  }
+  if (observed.importCleanup?.restoreMode !== true || observed.importCleanup?.deletedFilesCount !== 0) {
+    throw new Error('WORKER_RESTORE_MODE_NOT_ENFORCED: import cleanup did not skip');
+  }
+  if (observed.uploadCleanup?.skipped !== true || observed.uploadCleanup?.deletedQuarantineCount !== 0) {
+    throw new Error('WORKER_RESTORE_MODE_NOT_ENFORCED: upload cleanup did not skip');
+  }
+  if (observed.docCleanup?.skipped !== true || (observed.docCleanup?.deletedKeys?.length ?? 0) !== 0) {
+    throw new Error('WORKER_RESTORE_MODE_NOT_ENFORCED: document storage cleanup did not skip');
+  }
+  return observed;
 }
 
 async function startOciDouble({ bucket, region, writerKey, readerKey, retentionEnabled = true }) {
@@ -790,7 +868,9 @@ export async function runT20ReplicationDrill(opts = {}) {
   let lanHttp = null;
   let telegram = null;
   let adminClient = null;
+  let sourceApp = null;
   let restoredApp = null;
+  let preBackupSessionCookie = null;
   const startedAtMs = Date.now();
 
   const provisionEmptyDb = async (label) => {
@@ -990,6 +1070,33 @@ export async function runT20ReplicationDrill(opts = {}) {
     // Ensure status ledger initialized
     createEmptyStatusLedger({ now: new Date().toISOString() });
 
+    // Capture a REAL pre-backup signed session cookie when Stage 2 app verification is enabled
+    if (withAppVerify && hasBuildId) {
+      sourceApp = await startIsolatedAppServer({
+        appDir,
+        databaseUrl: srcDbUrl,
+        storageRoot: srcStorageRoot,
+        betterAuthSecret,
+        partyIdentityKeys: { k2026_01: keyV1, k2026_02: keyV2 },
+        currentKeyId: 'k2026_02',
+        partyIdempotencySecret: betterAuthSecret,
+        restoreMode: false,
+        opsDir: path.dirname(markerPath),
+      });
+      const preBackupLogin = await obtainSessionCookieViaHttp({
+        baseUrl: sourceApp.baseUrl,
+        email: ownerEmail,
+        password: ownerPassword,
+        totpSecret: ownerTotpSecret,
+      });
+      if (!preBackupLogin.ok || !preBackupLogin.cookieHeader) {
+        throw new Error(`PRE_BACKUP_LOGIN_FAILED: status=${preBackupLogin.status}`);
+      }
+      preBackupSessionCookie = preBackupLogin.cookieHeader;
+      await sourceApp.stop();
+      sourceApp = null;
+    }
+
     // --- GEN 1 (Initial Seed) ---
     const g1 = await runBackupAndPublish(null, 'gen1');
     const lan1 = await pullEncryptedBackupLan({ destinationDir: lanReplicaDir, allowTestPathOutsideSyncCheck: true, httpSourceUrl: lanHttp.url, hmacKey, requireHmac: true, statusLedgerPath });
@@ -1117,22 +1224,125 @@ export async function runT20ReplicationDrill(opts = {}) {
 
     const drvDst3 = await provisionEmptyDb('drv_g3');
     const drvStg3 = path.join(tmpRoot, 'rst-drv-g3');
-    const drvRestore3 = await restoreFromReplicatedTarget({ target: 'google_drive', adapter: drive.createAdapter(), generationId: g3.pub.generationId, hmacKey, requireHmac: true, resticPassword, targetDbUrl: drvDst3, sourceDbUrl: srcDbUrl, targetStorageRoot: drvStg3, sourceStorageRoot: srcStorageRoot, escrowBundlePath: escrowPath, escrowPassphrase, drillId: `t20-drv-g3-${Date.now()}`, incidentAt, hostReadyAt: new Date(), allowLegacyMissingReleaseMetadata: !hasBuildId, statusLedgerPath });
+    const drvHostReadyAt = new Date();
+    const drvRestore3 = await restoreFromReplicatedTarget({ target: 'google_drive', adapter: drive.createAdapter(), generationId: g3.pub.generationId, hmacKey, requireHmac: true, resticPassword, targetDbUrl: drvDst3, sourceDbUrl: srcDbUrl, targetStorageRoot: drvStg3, sourceStorageRoot: srcStorageRoot, escrowBundlePath: escrowPath, escrowPassphrase, drillId: `t20-drv-g3-${Date.now()}`, incidentAt, hostReadyAt: drvHostReadyAt, allowLegacyMissingReleaseMetadata: !hasBuildId, statusLedgerPath });
     const drvG3Verify = await verifyRestoredDatabaseAndFiles({ dbUrl: drvDst3, storageRoot: drvStg3, expectedDocs: [{ sha256: pdf1Sha }, { sha256: pdf2Sha }], expectedHearings: ['2026-10-30', '2026-11-15'], expectedPaymentsTotal: 750000n, keyV1, keyV2, expectedIdentity1: identity1Plain, expectedIdentity2: identity2Plain });
 
     let stage2AppVerify = { executed: false, reason: withAppVerify ? 'SKIPPED' : 'NEXT_BUILD_MISSING' };
     if (withAppVerify && hasBuildId) {
-      restoredApp = await startIsolatedAppServer({
-        appDir, databaseUrl: drvDst3, storageRoot: drvStg3, betterAuthSecret,
-        partyIdentityKeys: { k2026_01: keyV1, k2026_02: keyV2 }, currentKeyId: 'k2026_02',
-        partyIdempotencySecret: betterAuthSecret, restoreMode: true, opsDir: path.dirname(markerPath),
+      const workerTicks = runWorkerAndCleanupRestoreModeChecks({
+        dstDbUrl: drvDst3,
+        dstStorageRoot: drvStg3,
+        betterAuthSecret,
+        keyV2,
+        keyV1,
       });
-      const login = await obtainSessionCookieViaHttp({ baseUrl: restoredApp.baseUrl, email: ownerEmail, password: ownerPassword, totpSecret: ownerTotpSecret });
-      const httpCheck = await verifyRestoredAppHttp({ baseUrl: restoredApp.baseUrl, cookieHeader: login.cookieHeader, partyId: party2Id, expectedIdentityLastFour: identity2Plain.slice(-4), expectedIdentityPlaintext: identity2Plain, documentId: docId, expectedPdfSha256: pdf2Sha });
-      const cert = await certifyRestoredEnvironment({ targetDbUrl: drvDst3, drillId: drvRestore3.restoreResult.drillId, stage2Verified: Boolean(httpCheck.ok), backupSetId: g3.bkp.backupSetId, appReleaseVersion: rel.appReleaseVersion, gitRevision: rel.gitRevision });
-      stage2AppVerify = { executed: true, ok: Boolean(httpCheck.ok && cert.ok), certifiedStatus: cert.status };
+      let backupBlockedRestoreMode = false;
+      try {
+        await runCoordinatedBackup({ databaseUrl: drvDst3, storageRoot: drvStg3, resticRepo, resticPassword });
+      } catch (err) {
+        backupBlockedRestoreMode = /RESTORE_MODE_ACTIVE/.test(err instanceof Error ? err.message : String(err));
+      }
+      if (!backupBlockedRestoreMode) throw new Error('BACKUP_NOT_BLOCKED_IN_RESTORE_MODE');
+
+      let retentionBlockedRestoreMode = false;
+      try {
+        runRetentionPolicy({ resticRepo, resticPassword, dryRun: true });
+      } catch (err) {
+        retentionBlockedRestoreMode = /RESTORE_MODE_ACTIVE/.test(err instanceof Error ? err.message : String(err));
+      }
+      if (!retentionBlockedRestoreMode) throw new Error('RETENTION_NOT_BLOCKED_IN_RESTORE_MODE');
+
+      const workerBlockedVerified = {
+        reminderClaimed: workerTicks.reminder.claimedCount,
+        reminderDelivered: workerTicks.reminder.deliveredCount,
+        exportClaimed: workerTicks.exporter.claimedCount,
+        cleanupDeleted:
+          (workerTicks.exportCleanup.deletedFilesCount ?? 0) +
+          (workerTicks.importCleanup.deletedFilesCount ?? 0) +
+          (workerTicks.uploadCleanup.deletedQuarantineCount ?? 0) +
+          (workerTicks.docCleanup.deletedKeys?.length ?? 0),
+        backupBlockedRestoreMode,
+        retentionBlockedRestoreMode,
+      };
+
+      restoredApp = await startIsolatedAppServer({
+        appDir,
+        databaseUrl: drvDst3,
+        storageRoot: drvStg3,
+        betterAuthSecret,
+        partyIdentityKeys: { k2026_01: keyV1, k2026_02: keyV2 },
+        currentKeyId: 'k2026_02',
+        partyIdempotencySecret: betterAuthSecret,
+        restoreMode: true,
+        opsDir: path.dirname(markerPath),
+      });
+      const observedVerification = await verifyRestoredAppHttp({
+        baseUrl: restoredApp.baseUrl,
+        ownerEmail,
+        ownerPassword,
+        totpSecret: ownerTotpSecret,
+        recoveryCode: ownerBackupCodes[0],
+        preBackupSessionCookie,
+        expectedDocument: {
+          documentId: docId,
+          currentSha256: pdf2Sha,
+          historicalVersionId: ver1Id,
+          historicalSha256: pdf1Sha,
+          expectedTextTokens: [
+            'T20 Replication Drill PDF Two Page One',
+            'T20 Replication Drill PDF Two Page Two',
+          ],
+        },
+        expectedStatement: {
+          matterId,
+          partyId: party1Id,
+          clientMatterPartyId: mpId,
+          feesTotalPiastres: '1500000',
+          feesPaidPiastres: '750000',
+          feesDuePiastres: '750000',
+          expensesDuePiastres: '120000',
+          advanceAvailablePiastres: '300000',
+        },
+        expectedIdentities: [{ keyId: 'k2026_01' }, { keyId: 'k2026_02' }],
+        expectedHearing: {
+          hearingId: hearing1Id,
+          expectedDate: '2026-10-30',
+        },
+        expectedReleaseIdentity: {
+          appReleaseVersion: rel.appReleaseVersion,
+          gitRevision: rel.gitRevision,
+          nextBuildId: rel.nextBuildId,
+          buildArtifactSha256: rel.buildArtifactSha256,
+        },
+        workerBlockedVerified,
+      });
       await restoredApp.stop();
       restoredApp = null;
+
+      const recoveryCompletedAt = new Date();
+      const cert = await certifyRestoredEnvironment({
+        targetDbUrl: drvDst3,
+        drillId: drvRestore3.restoreResult.drillId,
+        observedVerification,
+        snapshotConsistentAt: drvRestore3.restoreResult.snapshotConsistentAt,
+        incidentAt: incidentAt.toISOString(),
+        hostReadyAt: drvHostReadyAt.toISOString(),
+        restoreStartedAt: drvRestore3.restoreResult.restoreStartedAt,
+        recoveryCompletedAt: recoveryCompletedAt.toISOString(),
+      });
+      if (cert.status !== 'VERIFIED') {
+        throw new Error(`RESTORE_STAGE2_UNEXPECTED_STATUS: expected VERIFIED, got ${cert.status}`);
+      }
+      stage2AppVerify = {
+        executed: true,
+        ok: true,
+        certifiedStatus: cert.status,
+        preBackupSessionRejected: observedVerification.preBackupSessionRejected,
+        workerBlockedVerified,
+        rpoGapSeconds: cert.rpoGapSeconds,
+        rtoDurationSeconds: cert.rtoDurationSeconds,
+      };
     }
 
     const telegramForbiddenValues = [
@@ -1198,6 +1408,7 @@ export async function runT20ReplicationDrill(opts = {}) {
   } finally {
     if (savedRestoreMode === undefined) delete process.env.RESTORE_MODE;
     else process.env.RESTORE_MODE = savedRestoreMode;
+    if (sourceApp) await sourceApp.stop().catch(() => {});
     if (restoredApp) await restoredApp.stop().catch(() => {});
     if (lanHttp) await lanHttp.close().catch(() => {});
     if (telegram) await telegram.close().catch(() => {});
