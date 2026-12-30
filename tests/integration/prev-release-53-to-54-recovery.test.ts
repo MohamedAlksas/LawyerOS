@@ -72,6 +72,7 @@ import {
 const REPO_ROOT = process.cwd();
 const PRISMA_CLI = path.resolve(REPO_ROOT, 'node_modules/prisma/build/index.js');
 const PASSKEY_MIGRATION = '20261227000000_add_passkey';
+const RECOVERY_MIGRATION = '20261230000000_t20_reversible_entries';
 const REMEMBERED_BROWSER_MIGRATION = '20261229000000_add_remembered_browser';
 const MISMATCHED_GIT_REVISION = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const MISMATCHED_NEXT_BUILD_ID = 'mismatched-next-build-id-r301';
@@ -1761,9 +1762,10 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       expect(pendingPlan.pendingMigrations).toEqual([
         PASSKEY_MIGRATION,
         REMEMBERED_BROWSER_MIGRATION,
+        RECOVERY_MIGRATION,
       ]);
-      expect(pendingPlan.expectedUpgradedCount).toBe(55);
-      expect(pendingPlan.expectedLatestMigrationName).toBe(REMEMBERED_BROWSER_MIGRATION);
+      expect(pendingPlan.expectedUpgradedCount).toBe(56);
+      expect(pendingPlan.expectedLatestMigrationName).toBe(RECOVERY_MIGRATION);
 
       const upgRes = await runControlledDestinationUpgrade({
         targetDbUrl: dst53DbUrl,
@@ -1774,11 +1776,12 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       expect(upgRes.ok).toBe(true);
       expect(upgRes.originalSchemaMigrationCount).toBe(53);
       expect(upgRes.originalLatestMigrationName).toBe(PREV_RELEASE_6C7730E_LATEST_MIGRATION);
-      expect(upgRes.destinationSchemaMigrationCount).toBe(55);
-      expect(upgRes.destinationLatestMigrationName).toBe(REMEMBERED_BROWSER_MIGRATION);
+      expect(upgRes.destinationSchemaMigrationCount).toBe(56);
+      expect(upgRes.destinationLatestMigrationName).toBe(RECOVERY_MIGRATION);
       expect(upgRes.appliedMigrations).toEqual([
         PASSKEY_MIGRATION,
         REMEMBERED_BROWSER_MIGRATION,
+        RECOVERY_MIGRATION,
       ]);
       expect(upgRes.destinationSchemaUpgraded).toBe(true);
       expect(upgRes.executionSourceBound).toBe(true);
@@ -1795,10 +1798,11 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       // -----------------------------------------------------------------------
       const dst54Check = await queryMigrationSummary(dst53DbUrl);
       const repoOrdered = readOrderedRepoMigrations(path.join(REPO_ROOT, 'prisma', 'migrations'));
-      expect(dst54Check.names).toHaveLength(55);
+      expect(dst54Check.names).toHaveLength(56);
       expect(dst54Check.incompleteCount).toBe(0);
       expect(dst54Check.names).toEqual(repoOrdered);
       expect(dst54Check.names[53]).toBe(PASSKEY_MIGRATION);
+      expect(dst54Check.names[55]).toBe(RECOVERY_MIGRATION);
       expect(dst54Check.names[54]).toBe(REMEMBERED_BROWSER_MIGRATION);
       expect(dst54Check.hasPasskeyTable).toBe(true);
 

@@ -302,10 +302,10 @@ async function lockHearingParents(
   const proceeding = await tx.proceeding.findUnique({ where: { id: proceedingId }, select: { matterId: true } });
   if (!proceeding) throw new NotFoundError('القيد القضائي المطلوب غير موجود.');
   const [matter] = await tx.$queryRaw<{ status: string; archivedAt: Date | null }[]>`
-    SELECT "status", "archivedAt" FROM "matter" WHERE "id" = ${proceeding.matterId} FOR UPDATE
+    SELECT "status", "archivedAt" FROM "matter" WHERE "trashed_at" IS NULL AND "id" = ${proceeding.matterId} FOR UPDATE
   `;
   const [parent] = await tx.$queryRaw<{ archivedAt: Date | null }[]>`
-    SELECT "archivedAt" FROM "proceeding" WHERE "id" = ${proceedingId} FOR UPDATE
+    SELECT "archivedAt" FROM "proceeding" WHERE "trashed_at" IS NULL AND "id" = ${proceedingId} FOR UPDATE
   `;
   if (!matter || !parent) throw new NotFoundError('القيد القضائي المطلوب غير موجود.');
   if (matter.archivedAt || matter.status === 'ARCHIVED') throw new MatterArchivedError('ملف القضية مؤرشف.');

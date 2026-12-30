@@ -1022,7 +1022,8 @@ export async function buildCourtRollData(
           JOIN "proceeding" p ON p."id" = h."proceeding_id"
           JOIN "matter" m ON m."id" = p."matterId"
           JOIN "court" c ON c."id" = p."courtId"
-          WHERE h."status"::text IN ('SCHEDULED', 'COMPLETED')
+          WHERE h.trashed_at IS NULL AND p.trashed_at IS NULL AND m.trashed_at IS NULL
+            AND h."status"::text IN ('SCHEDULED', 'COMPLETED')
             AND h."hearing_date" >= ${range.dateFrom}::date
             AND h."hearing_date" <= ${range.dateTo}::date
             AND p."archivedAt" IS NULL
@@ -1037,7 +1038,8 @@ export async function buildCourtRollData(
           FROM "hearing" h
           JOIN "proceeding" p ON p."id" = h."proceeding_id"
           JOIN "matter" m ON m."id" = p."matterId"
-          WHERE h."status"::text IN ('SCHEDULED', 'COMPLETED')
+          WHERE h.trashed_at IS NULL AND p.trashed_at IS NULL AND m.trashed_at IS NULL
+            AND h."status"::text IN ('SCHEDULED', 'COMPLETED')
             AND h."hearing_date" >= ${range.dateFrom}::date
             AND h."hearing_date" <= ${range.dateTo}::date
             AND p."archivedAt" IS NULL
@@ -1329,7 +1331,7 @@ export async function buildCourtRollData(
         ORDER BY hr."revision" DESC, hr."created_at" DESC
         LIMIT 1
       ) lr ON TRUE
-      WHERE h."proceeding_id" = ANY(${proceedingIds}::text[])
+      WHERE h.trashed_at IS NULL AND h."proceeding_id" = ANY(${proceedingIds}::text[])
         AND (h."hearing_date" <= ${maxTargetDate}::date ${extraIdClause})
     `;
 

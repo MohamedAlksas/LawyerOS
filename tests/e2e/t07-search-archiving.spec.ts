@@ -1138,6 +1138,40 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
     })).toBe(1);
   });
 
+  test('owner can recover an empty mistaken matter without losing its file code @t07 @recovery', async ({page})=>{
+    test.setTimeout(120_000);
+    const prisma=getPrismaClient();
+    const item=await prisma.matter.create({data:{
+      fileCode:'REC-'+runId,title:'سجل تجريبي '+runId,kind:'LITIGATION',status:'ACTIVE',
+      createdById:owner.id,updatedById:owner.id
+    }});
+    createdMatterIds.push(item.id);
+    await signInWithTotp(page,owner);
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto('/matters/'+item.id);
+    const key='Matter-'+item.id;
+    const menu=page.getByTestId('recovery-menu-'+key);
+    await menu.click();
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeFocused();
+    await menu.press('Enter');
+    await page.getByTestId('recovery-mark-'+key).click();
+    await expect(page.getByTestId('recovery-confirm')).toBeDisabled();
+    await page.getByTestId('recovery-reason').fill('أدخل بالخطأ');
+    await page.getByTestId('recovery-confirm').click();
+    await expect(page).toHaveURL(/\/matters(?:\?.*)?$/, {timeout:15_000});
+    await page.setViewportSize({width:320,height:760});
+    await page.goto('/settings/recovery?kind=Matter');
+    const row=page.getByTestId('recovery-row-'+key);
+    await expect(row).toContainText(item.fileCode);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    await page.getByTestId('recovery-restore-'+key).click();
+    await page.getByTestId('recovery-confirm').click();
+    await expect(row).toHaveCount(0);
+    await page.goto('/matters/'+item.id);
+    await expect(page.locator('h1')).toContainText(runId);
+  });
+
   test('command palette searches seeded matters live via Ctrl+K and navigates directly @t07 @search', async ({
     page,
   }) => {

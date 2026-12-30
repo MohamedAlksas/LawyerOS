@@ -1514,7 +1514,7 @@ async function lockActiveMatterIdsForShare(
     >`
       SELECT "id", "status", "archivedAt"
       FROM "matter"
-      WHERE "id" IN (${Prisma.join(chunk)})
+      WHERE "trashed_at" IS NULL AND "id" IN (${Prisma.join(chunk)})
       ORDER BY "id" ASC
       FOR SHARE
     `;
@@ -1543,7 +1543,7 @@ async function lockActiveProceedingIdsForShare(
     >`
       SELECT "id", "matterId", "archivedAt"
       FROM "proceeding"
-      WHERE "id" IN (${Prisma.join(chunk)})
+      WHERE "trashed_at" IS NULL AND "id" IN (${Prisma.join(chunk)})
       ORDER BY "id" ASC
       FOR SHARE
     `;
@@ -1775,7 +1775,7 @@ export async function updateReminderRule(
             const lockedTasks = await tx.$queryRaw<LockedTaskRow[]>`
               SELECT "id", "version", "matter_id", "proceeding_id", "hearing_id", "deadline_id", "due_date", "due_time", "status", "created_by_id"
               FROM "task"
-              WHERE "id" IN (${Prisma.join(chunkIds)})
+              WHERE "trashed_at" IS NULL AND "id" IN (${Prisma.join(chunkIds)})
               ORDER BY "id" ASC
               FOR SHARE
             `;
@@ -1855,7 +1855,7 @@ export async function updateReminderRule(
             const lockedHearings = await tx.$queryRaw<LockedHearingRow[]>`
               SELECT "id", "version", "proceeding_id", "hearing_date", "hearing_time", "status", "created_by_id"
               FROM "hearing"
-              WHERE "id" IN (${Prisma.join(chunkIds)})
+              WHERE "trashed_at" IS NULL AND "id" IN (${Prisma.join(chunkIds)})
               ORDER BY "id" ASC
               FOR SHARE
             `;
@@ -1914,7 +1914,7 @@ export async function updateReminderRule(
             const lockedDeadlines = await tx.$queryRaw<LockedDeadlineRow[]>`
               SELECT "id", "version", "matter_id", "proceeding_id", "due_date", "due_time", "status", "completed_at", "created_by_id", "updated_by_id", "confirmed_by_id"
               FROM "deadline"
-              WHERE "id" IN (${Prisma.join(chunkIds)})
+              WHERE "trashed_at" IS NULL AND "id" IN (${Prisma.join(chunkIds)})
               ORDER BY "id" ASC
               FOR SHARE
             `;

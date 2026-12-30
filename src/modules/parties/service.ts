@@ -699,7 +699,7 @@ export async function searchParties(
         const additionalMatches = await prisma.$queryRaw<Array<{ id: string }>>`
           SELECT p."id"
           FROM "party" p
-          WHERE EXISTS (
+          WHERE p.trashed_at IS NULL AND EXISTS (
             SELECT 1
             FROM unnest(p."additionalPhonesNormalized") AS ap
             WHERE ap LIKE ${escapedPhoneLike} ESCAPE '!'
@@ -942,7 +942,7 @@ export async function addCommunicationNote(
         const [party] = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
           SELECT "id", "archivedAt"
           FROM "party"
-          WHERE "id" = ${input.partyId}
+          WHERE "trashed_at" IS NULL AND "id" = ${input.partyId}
           FOR NO KEY UPDATE
         `;
 
@@ -1117,7 +1117,7 @@ export async function savePowerOfAttorney(
               await tx.$queryRaw`
                 SELECT "id"
                 FROM "matter"
-                WHERE "id" = ${doc.matterId}
+                WHERE "trashed_at" IS NULL AND "id" = ${doc.matterId}
                 FOR UPDATE
               `;
             } else if (doc.partyId === input.partyId) {
@@ -1128,7 +1128,7 @@ export async function savePowerOfAttorney(
               await tx.$queryRaw`
                 SELECT "id"
                 FROM "proceeding"
-                WHERE "id" = ${effectiveProceedingId}
+                WHERE "trashed_at" IS NULL AND "id" = ${effectiveProceedingId}
                 FOR UPDATE
               `;
             }
@@ -1139,13 +1139,13 @@ export async function savePowerOfAttorney(
           ? await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
               SELECT "id", "archivedAt"
               FROM "party"
-              WHERE "id" = ${input.partyId}
+              WHERE "trashed_at" IS NULL AND "id" = ${input.partyId}
               FOR UPDATE
             `
           : await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
               SELECT "id", "archivedAt"
               FROM "party"
-              WHERE "id" = ${input.partyId}
+              WHERE "trashed_at" IS NULL AND "id" = ${input.partyId}
               FOR NO KEY UPDATE
             `;
 

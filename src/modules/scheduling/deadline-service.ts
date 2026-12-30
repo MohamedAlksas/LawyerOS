@@ -346,7 +346,7 @@ async function lockMatterForUpdate(
   const [matter] = await tx.$queryRaw<Array<{ id: string; status: string; archivedAt: Date | null }>>`
     SELECT "id", "status", "archivedAt"
     FROM "matter"
-    WHERE "id" = ${matterId}
+    WHERE "trashed_at" IS NULL AND "id" = ${matterId}
     FOR UPDATE
   `;
   if (!matter) {
@@ -386,7 +386,7 @@ async function lockProceedingsAndAssertUnarchived(
     const rows = await tx.$queryRaw<Array<{ id: string; matterId: string; archivedAt: Date | null }>>`
       SELECT "id", "matterId", "archivedAt"
       FROM "proceeding"
-      WHERE "id" = ${proceedingId} AND "matterId" = ${matter.id}
+      WHERE "trashed_at" IS NULL AND "id" = ${proceedingId} AND "matterId" = ${matter.id}
       FOR UPDATE
     `;
     const proceeding = rows[0];
@@ -445,7 +445,7 @@ async function lockDeadlineForMutation(
   const [authoritative] = await tx.$queryRaw<Array<{ id: string; proceeding_id: string | null }>>`
     SELECT "id", "proceeding_id"
     FROM "deadline"
-    WHERE "id" = ${deadlineId}
+    WHERE "trashed_at" IS NULL AND "id" = ${deadlineId}
   `;
   if (!authoritative) {
     throw new NotFoundError('الموعد القانوني المطلوب غير موجود.');
@@ -470,7 +470,7 @@ async function lockDeadlineForMutation(
   >`
     SELECT "id", "matter_id", "proceeding_id", "source_document_id", "status", "version", "due_date", "due_time"
     FROM "deadline"
-    WHERE "id" = ${deadlineId}
+    WHERE "trashed_at" IS NULL AND "id" = ${deadlineId}
     FOR UPDATE
   `;
 

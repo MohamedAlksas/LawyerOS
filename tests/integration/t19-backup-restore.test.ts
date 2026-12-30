@@ -947,14 +947,14 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     }
   }, 60_000);
 
-  it('Migration upgrade: upgrades T18 (50->55) & T19 R1 (52->55) preserving rows & pins, and verifies fresh 55 schema', async () => {
+  it('Migration upgrade: upgrades T18 (50->56) & T19 R1 (52->56) preserving rows & pins, and verifies fresh 56 schema', async () => {
     const upgUrl = await createEmptySiblingDb(baseTestDbUrl, upgradeDbName);
     const migRoot = path.resolve(REPO_ROOT, 'prisma/migrations');
     const allMigDirs = fs.readdirSync(migRoot, { withFileTypes: true })
       .filter((d) => d.isDirectory())
       .map((d) => d.name)
       .sort();
-    expect(allMigDirs.length).toBe(55);
+    expect(allMigDirs.length).toBe(56);
     const preT19 = allMigDirs.filter(
       (n) =>
         n !== T19_MIG_1 &&
@@ -1019,7 +1019,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       runPrismaMigrateDeploy(upgUrl);
 
       const migCountRes = await client.query(`SELECT COUNT(*)::int AS cnt FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL`);
-      expect(migCountRes.rows[0].cnt).toBe(55);
+      expect(migCountRes.rows[0].cnt).toBe(56);
 
       const upgPasskeyTblRes = await client.query(`SELECT to_regclass('public.passkey') AS passkey_tbl`);
       expect(upgPasskeyTblRes.rows[0].passkey_tbl).toBeTruthy();
@@ -1088,7 +1088,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         runPrismaMigrateDeploy(r1Url);
         expect(
           (await r1Client.query(`SELECT COUNT(*)::int AS cnt FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL`)).rows[0].cnt
-        ).toBe(55);
+        ).toBe(56);
         expect(
           (await r1Client.query(`SELECT to_regclass('public.passkey') AS passkey_tbl`)).rows[0].passkey_tbl
         ).toBeTruthy();
@@ -1114,12 +1114,12 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         await r1Client.end().catch(() => {});
       }
 
-      // Verify fresh DB also has all 55 migrations, passkey & remembered_browser tables, and restore_drill_stage_timing constraints
+      // Verify fresh DB also has all 56 migrations, passkey & remembered_browser tables, and restore_drill_stage_timing constraints
       const freshClient = new Client({ connectionString: srcDbUrl });
       await freshClient.connect();
       try {
         const fMig = await freshClient.query(`SELECT COUNT(*)::int AS cnt FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL`);
-        expect(fMig.rows[0].cnt).toBe(55);
+        expect(fMig.rows[0].cnt).toBe(56);
         const fPasskey = await freshClient.query(`SELECT to_regclass('public.passkey') AS passkey_tbl`);
         expect(fPasskey.rows[0].passkey_tbl).toBeTruthy();
         const fIdx = await freshClient.query(
@@ -5936,13 +5936,14 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       expect(resA.resticSnapshotId).toBe(bkpOut.resticSnapshotId);
       expect(resA.originalSchemaMigrationCount).toBe(52);
       expect(resA.originalLatestMigrationName).toBe(LEGACY_C6A7495_LATEST_MIGRATION);
-      expect(resA.destinationSchemaMigrationCount).toBe(55);
-      expect(resA.destinationLatestMigrationName).toBe('20261229000000_add_remembered_browser');
+      expect(resA.destinationSchemaMigrationCount).toBe(56);
+      expect(resA.destinationLatestMigrationName).toBe('20261230000000_t20_reversible_entries');
       expect(resA.destinationSchemaUpgraded).toBe(true);
       expect(resA.destinationAppliedMigrations).toEqual([
         T19_MIG_3,
         '20261227000000_add_passkey',
         '20261229000000_add_remembered_browser',
+        '20261230000000_t20_reversible_entries',
       ]);
       expect(resA.appReleaseVersion).toBeNull();
       expect(resA.gitRevision).toBeNull();
@@ -6040,7 +6041,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       const cliOut = JSON.parse(cliOk.stdout) as Record<string, unknown>;
       expect(cliOut.recoveryMode).toBe('ARCHIVAL_LEGACY_INSPECTION');
       expect(cliOut.originalSchemaMigrationCount).toBe(52);
-      expect(cliOut.destinationSchemaMigrationCount).toBe(55);
+      expect(cliOut.destinationSchemaMigrationCount).toBe(56);
       expect(cliOut.legacyReleaseMetadataWaived).toBe(true);
 
       // NEGATIVE 2 (Target B): Ordinary Stage 2 certification MUST refuse waived snapshot (NOT ReferenceError!)

@@ -199,6 +199,9 @@ enum IdempotencyStatus {
 }
 
 model Party {
+  trashedAt    DateTime? @db.Timestamptz(3) @map("trashed_at")
+  trashedById  String?   @map("trashed_by_id")
+  trashReason  String?   @map("trash_reason")
   id                      String              @id @default(uuid())
   kind                    PartyKind
   name                    String
@@ -396,6 +399,9 @@ enum MigrationVerificationStatus {
 }
 
 model Matter {
+  trashedAt    DateTime? @db.Timestamptz(3) @map("trashed_at")
+  trashedById  String?   @map("trashed_by_id")
+  trashReason  String?   @map("trash_reason")
   id                 String                       @id @default(uuid())
   fileCode           String                       @unique
   title              String
@@ -490,6 +496,9 @@ model MatterParty {
 }
 
 model Proceeding {
+  trashedAt    DateTime? @db.Timestamptz(3) @map("trashed_at")
+  trashedById  String?   @map("trashed_by_id")
+  trashReason  String?   @map("trash_reason")
   id                 String             @id @default(uuid())
   matterId           String
   courtId            String
@@ -726,6 +735,9 @@ enum ReminderDeliveryStatus {
 }
 
 model Hearing {
+  trashedAt    DateTime? @db.Timestamptz(3) @map("trashed_at")
+  trashedById  String?   @map("trashed_by_id")
+  trashReason  String?   @map("trash_reason")
   id                   String         @id @default(uuid())
   proceedingId         String         @map("proceeding_id")
   hearingDate          DateTime       @db.Date @map("hearing_date")
@@ -805,6 +817,9 @@ model HearingLink {
 }
 
 model Task {
+  trashedAt    DateTime? @db.Timestamptz(3) @map("trashed_at")
+  trashedById  String?   @map("trashed_by_id")
+  trashReason  String?   @map("trash_reason")
   id            String       @id @default(uuid())
   matterId      String?      @map("matter_id")
   proceedingId  String?      @map("proceeding_id")
@@ -838,6 +853,9 @@ model Task {
 }
 
 model Deadline {
+  trashedAt    DateTime? @db.Timestamptz(3) @map("trashed_at")
+  trashedById  String?   @map("trashed_by_id")
+  trashReason  String?   @map("trash_reason")
   id                    String         @id @default(uuid())
   matterId              String         @map("matter_id")
   proceedingId          String?        @map("proceeding_id")

@@ -1795,7 +1795,7 @@ export async function saveFeeAgreementDraft(
     },
     async (tx) => {
       const matters = await tx.$queryRaw<Array<{ id: string; status: string; archivedAt: Date | null }>>`
-        SELECT "id", "status", "archivedAt" FROM "matter" WHERE "id" = ${input.matterId} FOR UPDATE
+        SELECT "id", "status", "archivedAt" FROM "matter" WHERE "trashed_at" IS NULL AND "id" = ${input.matterId} FOR UPDATE
       `;
       const matter = matters[0];
       if (!matter) {
@@ -1866,7 +1866,7 @@ export async function saveFeeAgreementDraft(
       const partyRows = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
         SELECT "id", "archivedAt"
         FROM "party"
-        WHERE "id" = ${clientLink.partyId}
+        WHERE "trashed_at" IS NULL AND "id" = ${clientLink.partyId}
         FOR SHARE
       `;
       const party = partyRows[0];
@@ -2329,7 +2329,7 @@ async function lockMatterAndClientAndParties(
   >`
     SELECT "id", "fileCode", "title", "status", "archivedAt"
     FROM "matter"
-    WHERE "id" = ${params.matterId}
+    WHERE "trashed_at" IS NULL AND "id" = ${params.matterId}
     FOR UPDATE
   `;
   const matter = matters[0];

@@ -431,7 +431,7 @@ async function assertValidParentLinks(
           >`
             SELECT "id", "status", "archivedAt"
             FROM "matter"
-            WHERE "id" = ${matterId}
+            WHERE "trashed_at" IS NULL AND "id" = ${matterId}
             FOR UPDATE
           `
         )[0] ?? null
@@ -455,7 +455,7 @@ async function assertValidParentLinks(
           >`
             SELECT "id", "archivedAt"
             FROM "party"
-            WHERE "id" = ${partyId}
+            WHERE "trashed_at" IS NULL AND "id" = ${partyId}
             FOR UPDATE
           `
         )[0] ?? null
@@ -479,7 +479,7 @@ async function assertValidParentLinks(
           >`
             SELECT "id", "matterId", "archivedAt"
             FROM "proceeding"
-            WHERE "id" = ${proceedingId}
+            WHERE "trashed_at" IS NULL AND "id" = ${proceedingId}
             FOR UPDATE
           `
         )[0] ?? null
@@ -518,7 +518,7 @@ async function assertValidParentLinks(
       >`
         SELECT "id", "matterId", "archivedAt"
         FROM "proceeding"
-        WHERE "id" = ${hearing.proceedingId}
+        WHERE "trashed_at" IS NULL AND "id" = ${hearing.proceedingId}
         FOR UPDATE
       `;
       if (!lockedProceeding) {
@@ -887,7 +887,7 @@ async function assertActiveDocumentParentForVersion(
     >`
       SELECT "id", "status", "archivedAt"
       FROM "matter"
-      WHERE "id" = ${doc.matterId}
+      WHERE "trashed_at" IS NULL AND "id" = ${doc.matterId}
       FOR UPDATE
     `;
     if (!matter) {
@@ -915,7 +915,7 @@ async function assertActiveDocumentParentForVersion(
       >`
         SELECT "id", "archivedAt"
         FROM "proceeding"
-        WHERE "id" = ${proceedingIdToCheck}
+        WHERE "trashed_at" IS NULL AND "id" = ${proceedingIdToCheck}
         FOR UPDATE
       `;
       if (!proceeding) {
@@ -929,7 +929,7 @@ async function assertActiveDocumentParentForVersion(
     const [party] = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
       SELECT "id", "archivedAt"
       FROM "party"
-      WHERE "id" = ${doc.partyId}
+      WHERE "trashed_at" IS NULL AND "id" = ${doc.partyId}
       FOR UPDATE
     `;
     if (!party) {
