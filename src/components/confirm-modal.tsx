@@ -51,6 +51,14 @@ export function ConfirmModal({
   const prevOpenForFocusRef = useRef(isOpen);
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
   const viewLocked = useAppShellViewLocked();
+  const onCancelRef = useRef(onCancel);
+  const viewLockedRef = useRef(viewLocked);
+  const isSubmittingRef = useRef(isSubmitting);
+  useIsomorphicLayoutEffect(() => {
+    onCancelRef.current = onCancel;
+    viewLockedRef.current = viewLocked;
+    isSubmittingRef.current = isSubmitting;
+  }, [onCancel, viewLocked, isSubmitting]);
   const { captureContentNode } = useDialogExitGhost({
     isOpen,
     mountedRoot,
@@ -97,6 +105,24 @@ export function ConfirmModal({
     return () => {
       layerIdRef.current = null;
       unregisterModalLayer(layerId);
+    };
+  }, [isOpen]);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!isOpen) return;
+    const handleWindowEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      if (!isTopModalLayer(layerIdRef.current)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (!viewLockedRef.current && !isSubmittingRef.current) {
+        onCancelRef.current();
+      }
+    };
+    window.addEventListener('keydown', handleWindowEscape, { capture: true });
+    return () => {
+      window.removeEventListener('keydown', handleWindowEscape, { capture: true });
     };
   }, [isOpen]);
 

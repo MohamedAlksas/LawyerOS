@@ -30,7 +30,10 @@ import {
   IconTask,
   IconWallet,
 } from '@/components/stitch-icons';
-import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
+import {
+  isFocusableElement,
+  renderArabicTimeLabel,
+} from '@/components/productivity/productivity-ui-types';
 import { HEARING_STATUS_CLASSES, HEARING_STATUS_LABELS, type HearingDTO } from '@/components/hearings/hearing-ui-types';
 import {
   reconcileHearingsWithMutations,
@@ -517,6 +520,7 @@ export function MatterDetailClient({
   const [showAddPartyModal, setShowAddPartyModal] = useState(false);
   const [showInlineCreateParty, setShowInlineCreateParty] = useState(false);
   const [inlineCreatePartyEpoch, setInlineCreatePartyEpoch] = useState(0);
+  const [inlinePartyFocusSeq, setInlinePartyFocusSeq] = useState(0);
   const [inlineCreatedPartyId, setInlineCreatedPartyId] = useState<string | null>(null);
   const [partySearchQuery, setPartySearchQuery] = useState('');
   const [searchedParties, setSearchedParties] = useState<{ id: string; name: string; primaryPhone?: string | null }[]>([]);
@@ -1115,6 +1119,29 @@ export function MatterDetailClient({
     setShowInlineCreateParty(true);
   };
 
+  useEffect(() => {
+    if (
+      inlinePartyFocusSeq === 0 ||
+      showInlineCreateParty ||
+      !showAddPartyModal ||
+      !selectedPartyId
+    ) {
+      return;
+    }
+    let rafId: number | null = null;
+    const timeoutId = setTimeout(() => {
+      rafId = requestAnimationFrame(() => {
+        if (isFocusableElement(partyLinkSubmitRef.current)) {
+          partyLinkSubmitRef.current.focus();
+        }
+      });
+    }, 0);
+    return () => {
+      clearTimeout(timeoutId);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [inlinePartyFocusSeq, selectedPartyId, showAddPartyModal, showInlineCreateParty]);
+
   const handleInlineMatterPartySelected = (
     party: InlinePartySelectedValue,
     source: 'created' | 'existing'
@@ -1129,13 +1156,13 @@ export function MatterDetailClient({
     setInlineCreatedPartyId(source === 'created' ? party.id : null);
     shouldRestoreInlinePartyFocusRef.current = false;
     setShowInlineCreateParty(false);
+    setInlinePartyFocusSeq((seq) => seq + 1);
     requestAnimationFrame(() => {
       showToast(
         source === 'created'
           ? 'تم حفظ الطرف في دليل الأطراف واختياره للربط'
           : 'تم اختيار الطرف المسجّل مسبقاً للربط'
       );
-      partyLinkSubmitRef.current?.focus();
     });
   };
 

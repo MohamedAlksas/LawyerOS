@@ -5,6 +5,7 @@ import { useIsomorphicLayoutEffect } from '@/lib/use-isomorphic-layout-effect';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { usePathname, useRouter } from 'next/navigation';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
+import { isFocusableElement } from '@/components/productivity/productivity-ui-types';
 import {
   InlinePartyCreateDialog,
   type InlinePartySelectedValue,
@@ -126,6 +127,7 @@ export function MatterForm({
   const [selectedClientSource, setSelectedClientSource] = useState<'created' | 'existing' | null>(null);
   const [showInlineCreateClient, setShowInlineCreateClient] = useState(false);
   const [inlineClientEpoch, setInlineClientEpoch] = useState(0);
+  const [inlineClientFocusSeq, setInlineClientFocusSeq] = useState(0);
   const [clientSearchQuery, setClientSearchQuery] = useState('');
   const [partiesList, setPartiesList] = useState<ClientOptionItem[]>(parties);
   const [isSearchingClient, setIsSearchingClient] = useState(false);
@@ -264,6 +266,25 @@ export function MatterForm({
     setShowInlineCreateClient(true);
   };
 
+  useEffect(() => {
+    if (inlineClientFocusSeq === 0 || showInlineCreateClient || !selectedClientId) return;
+    let rafId: number | null = null;
+    const timeoutId = setTimeout(() => {
+      rafId = requestAnimationFrame(() => {
+        const target = isFocusableElement(removeClientBtnRef.current)
+          ? removeClientBtnRef.current
+          : clientCardRef.current;
+        if (isFocusableElement(target)) {
+          target.focus();
+        }
+      });
+    }, 0);
+    return () => {
+      clearTimeout(timeoutId);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [inlineClientFocusSeq, selectedClientId, showInlineCreateClient]);
+
   const handleInlineClientSelected = (
     party: InlinePartySelectedValue,
     source: 'created' | 'existing'
@@ -279,13 +300,13 @@ export function MatterForm({
     setIsDirty(true);
     shouldRestoreInlineClientFocusRef.current = false;
     setShowInlineCreateClient(false);
+    setInlineClientFocusSeq((seq) => seq + 1);
     requestAnimationFrame(() => {
       showToast(
         source === 'created'
           ? 'تم حفظ الموكل في دليل الأطراف واختياره للملف'
           : 'تم اختيار الموكل المسجّل مسبقاً'
       );
-      (removeClientBtnRef.current ?? clientCardRef.current)?.focus();
     });
   };
 

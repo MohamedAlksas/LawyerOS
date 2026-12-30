@@ -421,7 +421,6 @@ test.describe('T20 UX-A Hearing Scheduling Suite @t08 @ux-a', () => {
   test('A2-GREEN-6: uncertain commit-then-abort on /matters/{matterId} retries byte-identically without duplicates', async ({
     page,
   }) => {
-    const prisma = getPrismaClient();
     const { matter, proceedings } = await seedMatterWithProceedings({
       label: 'A2G6',
       proceedingCount: 1,
