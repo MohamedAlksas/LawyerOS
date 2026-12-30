@@ -790,6 +790,7 @@ export function DeadlinesView({
       setDraftFormError(null);
       setDraftConflictError(null);
       setDraftFieldErrors({});
+      setDraftDateValidityError(null);
       const target = parseReturnMatterTarget(safeCreateReturnHref);
       if (target) {
         setPendingReturnFocus({
@@ -829,6 +830,7 @@ export function DeadlinesView({
     }
     setDraftConflictError(null);
     setDraftFieldErrors({});
+    setDraftDateValidityError(null);
     clearCreateQueryParam();
   }, [
     isSubmittingDraftModal,
@@ -1297,6 +1299,7 @@ export function DeadlinesView({
       setFrozenDraftKind(pending.kind);
       setDraftConflictError(null);
       setDraftFieldErrors({});
+      setDraftDateValidityError(null);
       setDraftFormError((prev) => prev ?? 'توجد عملية مجمّدة لم تُحسم بعد. يمكنك إعادة المحاولة بنفس المفتاح أو بدء طلب جديد.');
       setIsDraftModalOpen(true);
       return;
@@ -1315,6 +1318,7 @@ export function DeadlinesView({
     setDraftFormError(null);
     setDraftConflictError(null);
     setDraftFieldErrors({});
+    setDraftDateValidityError(null);
 
     if (options?.restoreEditable) {
       const restored = revalidateCreateDraft(editableCreateDraft.read(), {
@@ -1415,6 +1419,7 @@ export function DeadlinesView({
           setIsDraftModalOpen(false);
           setDraftConflictError(null);
           setDraftFieldErrors({});
+          setDraftDateValidityError(null);
         }
       }
     },
@@ -1503,6 +1508,7 @@ export function DeadlinesView({
       setFrozenDraftKind(pending.kind);
       setDraftConflictError(null);
       setDraftFieldErrors({});
+      setDraftDateValidityError(null);
       setDraftFormError((prev) => prev ?? 'توجد عملية مجمّدة لم تُحسم بعد. يمكنك إعادة المحاولة بنفس المفتاح أو بدء طلب جديد.');
       setIsDraftModalOpen(true);
       return;
@@ -1515,6 +1521,7 @@ export function DeadlinesView({
     setDraftSessionExpired(false);
     setDraftFormError(null);
     setDraftFieldErrors({});
+    setDraftDateValidityError(null);
 
     const saved = editableReviewDraft.read(deadline.id);
     const revalidated = revalidateReviewDraft(saved?.draft, {
@@ -1827,6 +1834,7 @@ export function DeadlinesView({
       setFrozenDraftKind(null);
       setDraftSessionExpired(false);
       setIsDraftModalOpen(false);
+      setDraftDateValidityError(null);
       setEditingDeadline(null);
       setDraftBaseVersion(null);
       setStaleConflictReason(null);

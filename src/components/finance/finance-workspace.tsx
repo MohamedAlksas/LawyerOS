@@ -686,6 +686,7 @@ export function FinanceWorkspace({
 
   const openEditDraftForm = (ag: FeeAgreementDTO) => {
     setApprovingAgreementId(null);
+    setDateValidityErrors({});
     setFrozenApprovePayload(null);
     setEditingAgreementId(ag.id);
     setEditingAgreementVersion(ag.version);
@@ -845,6 +846,7 @@ export function FinanceWorkspace({
   const openApprovePanel = (ag: FeeAgreementDTO) => {
     resetDraftFormState();
     setApprovingAgreementId(ag.id);
+    setDateValidityErrors({});
     setApproveDate(getCairoTodayDateString());
     setFrozenApprovePayload(null);
     setApproveIdempotencyKey(createClientIdempotencyKey());
@@ -956,6 +958,7 @@ export function FinanceWorkspace({
         `تم اعتماد اتفاق الأتعاب وترحيل ${payload.installments.length} استحقاق مالي متوازن.`
       );
       setApprovingAgreementId(null);
+      setDateValidityErrors({});
       if (matchedAg && !frozenPaymentPayload) {
         setPayMatterId(matchedAg.matterId);
         setPayClientId(matchedAg.clientMatterPartyId);
@@ -1481,6 +1484,7 @@ export function FinanceWorkspace({
     setLoadedStatement(null);
     setChargeAllocations({});
     setApprovingAgreementId(null);
+    setDateValidityErrors({});
     if (hasUnsavedInput) {
       resetDraftFormState();
       setPayAmountEgp('');
@@ -1565,6 +1569,7 @@ export function FinanceWorkspace({
     setLoadedStatement(null);
     setChargeAllocations({});
     setApprovingAgreementId(null);
+    setDateValidityErrors({});
     if (hasUnsavedInput) {
       resetDraftFormState();
       setPayAmountEgp('');
@@ -2440,11 +2445,14 @@ export function FinanceWorkspace({
                             Boolean(frozenDraftPayload) ||
                             Boolean(frozenApprovePayload)
                           }
-                          onClick={() =>
-                            approvingAgreementId === ag.id
-                              ? setApprovingAgreementId(null)
-                              : openApprovePanel(ag)
-                          }
+                          onClick={() => {
+                            if (approvingAgreementId === ag.id) {
+                              setApprovingAgreementId(null);
+                              setDateValidityErrors({});
+                            } else {
+                              openApprovePanel(ag);
+                            }
+                          }}
                           className="px-3 py-2 bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-bold rounded-[9px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                         >
                           {approvingAgreementId === ag.id ? 'إلغاء الاعتماد' : 'اعتماد وترحيل'}

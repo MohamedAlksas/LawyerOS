@@ -366,7 +366,7 @@ export const ArabicDateField = forwardRef<HTMLInputElement, ArabicDateFieldProps
             data-iso-value={isoTransportValue}
             className={`min-h-[44px] min-w-0 flex-1 rounded-[9px] border border-[#74877E] bg-white px-3 py-2 text-right text-base text-[#162E2A] placeholder:text-[#586E68] transition-colors focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:bg-[#F5F6F2] disabled:text-[#586E68] ${
               inputClassName ?? ''
-            } ${effectiveInvalid ? 'border-[#A83828] bg-[#FCECE8]/40' : ''}`}
+            } ${effectiveInvalid ? 'border-[#A83828]! bg-[#FCECE8]/40' : ''}`}
           />
           {!hideTrigger && (
             <button

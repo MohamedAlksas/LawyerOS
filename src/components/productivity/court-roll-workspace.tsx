@@ -438,6 +438,8 @@ export function CourtRollWorkspace({
     setPreset('CUSTOM');
     setDateFrom(splitFrom);
     setDateTo(splitTo);
+    setDateDraftErrors({});
+    setValidationError(null);
     void fetchRoll({
       preset: 'CUSTOM',
       dateFrom: splitFrom,
