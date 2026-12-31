@@ -153,6 +153,11 @@ export function isFocusableElement(el: HTMLElement | null): el is HTMLElement {
   return typeof el.focus === 'function';
 }
 
+export function isTopModalLayer(layerId: symbol | null): boolean {
+  if (layerId === null || activeModalStack.length === 0) return true;
+  return activeModalStack[activeModalStack.length - 1].id === layerId;
+}
+
 export function unregisterModalLayer(layerId: symbol) {
   const index = activeModalStack.findIndex((entry) => entry.id === layerId);
   if (index !== -1) {
