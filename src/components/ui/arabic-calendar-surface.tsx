@@ -444,6 +444,27 @@ export function ArabicCalendarSurface(props: ArabicCalendarSurfaceProps) {
     [onOpenChange, props]
   );
 
+  // The parent dialog can still own Radix's document-level Escape listener
+  // during the first paint of the portal. Protect the draft from that first key.
+  useIsomorphicLayoutEffect(() => {
+    if (!open) return;
+    const parent = anchorRef.current?.closest('[role="dialog"]');
+    if (!parent) return;
+    const onNestedEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (parent.closest('[inert]')) return;
+      const surface = document.getElementById(id);
+      const target = event.target;
+      if (!surface || !(target instanceof Node)) return;
+      if (target !== document.body && !parent.contains(target) && !surface.contains(target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeOverlay(true);
+    };
+    window.addEventListener('keydown', onNestedEscape, true);
+    return () => window.removeEventListener('keydown', onNestedEscape, true);
+  }, [open, anchorRef, id, closeOverlay]);
+
   const handleCloseAutoFocus = useCallback(
     (e: Event) => {
       if (!restoreOnCloseRef.current) return;

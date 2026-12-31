@@ -374,6 +374,37 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     expect(resultPosts, 'invalid/out-of-bounds nextHearingDate must block submission').toBe(0);
     page.off('request', onResultReq);
   });
+  test('Escape at first calendar mount preserves the scheduling dialog and its draft @a11y', async ({ page }) => {
+    await signInWithTotp(page, owner);
+    await page.goto(`/matters/${matterId}/proceedings/${proceedingId}`);
+    await page.getByTestId('schedule-hearing-button').click();
+    const field = page.getByTestId('schedule-hearing-date-input');
+    await field.fill('2026-12-15');
+    await field.blur();
+    const trigger = page.getByRole('button', { name: 'فتح التقويم' }).first();
+    // Exercise the first DOM turn, before the portalled layer necessarily owns Escape.
+    const handled = await trigger.evaluate((button) => new Promise<boolean>((resolve) => {
+      const observer = new MutationObserver(() => {
+        const id = button.getAttribute('aria-controls');
+        if (!id || !document.getElementById(id)) return;
+        observer.disconnect();
+        const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        (document.activeElement ?? button).dispatchEvent(event);
+        resolve(event.defaultPrevented);
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      button.focus();
+      button.click();
+    }));
+    expect(handled).toBe(true);
+    await expect(page.locator('.diwan-date-sheet, .diwan-date-popover')).toBeHidden();
+    await expect(page.getByTestId('schedule-hearing-submit-button')).toBeVisible();
+    await expect(field).toHaveAttribute('data-iso-value', '2026-12-15');
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('schedule-hearing-submit-button')).toBeHidden();
+  });
+
   test('keyboard, RTL arrows, dropdown stability, nested modal, Escape isolation, focus restore, quick buttons & retry preservation @a11y', async ({ page }, testInfo) => {
     const isMobile = (page.viewportSize()?.width ?? 1440) < 740;
     await signInWithTotp(page, owner);
