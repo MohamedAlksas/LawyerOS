@@ -453,7 +453,7 @@ export function ArabicCalendarSurface(props: ArabicCalendarSurfaceProps) {
     const onNestedEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (parent.closest('[inert]')) return;
-      const surface = document.getElementById(id);
+      const surface = calendarHostRef.current?.closest('[role="dialog"]');
       const target = event.target;
       if (!surface || !(target instanceof Node)) return;
       if (target !== document.body && !parent.contains(target) && !surface.contains(target)) return;
@@ -463,7 +463,7 @@ export function ArabicCalendarSurface(props: ArabicCalendarSurfaceProps) {
     };
     window.addEventListener('keydown', onNestedEscape, true);
     return () => window.removeEventListener('keydown', onNestedEscape, true);
-  }, [open, anchorRef, id, closeOverlay]);
+  }, [open, anchorRef, closeOverlay]);
 
   const handleCloseAutoFocus = useCallback(
     (e: Event) => {
