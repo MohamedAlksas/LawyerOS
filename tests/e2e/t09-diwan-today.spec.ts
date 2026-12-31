@@ -3354,7 +3354,7 @@ test('D2-R1-R05: Home / refreshes cairoToday after simulated Cairo midnight roll
   }
 });
 
-test('D2-R1-R06: Print view #printDay warns when truncated, retries failed page, prints all 54 unique tasks once, excludes tomorrow, and produces PDF @once', async ({
+test('D2-R1-R06: Home removes print-day button across breakpoints, makes zero print-tasks requests, and prints privacy-safe pointer notice @once', async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -3365,12 +3365,10 @@ test('D2-R1-R06: Print view #printDay warns when truncated, retries failed page,
   try {
     const cairoToday = getCairoTodayDateString();
     const todayDate = new Date(`${cairoToday}T00:00:00.000Z`);
-    const tomorrowDate = new Date(`${addCairoDays(cairoToday, 1)}T00:00:00.000Z`);
-
     const matter = await prisma.matter.create({
       data: {
         fileCode: `R06-${runId.toUpperCase()}`,
-        title: `قضية طباعة 54 مهمة ${runId}`,
+        title: `قضية فحص طباعة الرئيسية ${runId}`,
         kind: 'LITIGATION',
         status: 'ACTIVE',
         createdById: seed.owner.id,
@@ -3379,108 +3377,68 @@ test('D2-R1-R06: Print view #printDay warns when truncated, retries failed page,
     });
     seed.matterIds.push(matter.id);
 
-    const totalTasks = 54;
-    const tokens = Array.from({ length: totalTasks }, (_, i) => `D2R1R06-T${String(i + 1).padStart(2, '0')}`);
-    const excludedToken = 'D2R1R06-EXCLUDED';
-
+    const taskToken = `D2R1R06-SECRET-TASK-${runId}`;
     await prisma.task.createMany({
-      data: [
-        ...tokens.map((tok, i) => ({
-          matterId: matter.id,
-          title: `${tok} — مراجعة حافظة المستندات والمذكرات الختامية للدعوى رقم ${i + 1}`,
-          dueDate: todayDate,
-          priority: 'NORMAL' as const,
-          status: i === 0 ? ('DONE' as const) : ('OPEN' as const),
-          completedAt: i === 0 ? new Date() : null,
-          completedById: i === 0 ? seed.owner.id : null,
-          createdById: seed.owner.id,
-          updatedById: seed.owner.id,
-        })),
-        {
-          matterId: matter.id,
-          title: `${excludedToken} — مهمة مستحقة غداً يجب استبعادها من طباعة اليوم`,
-          dueDate: tomorrowDate,
-          priority: 'NORMAL' as const,
-          status: 'OPEN' as const,
-          createdById: seed.owner.id,
-          updatedById: seed.owner.id,
-        },
-      ],
+      data: Array.from({ length: 54 }, (_, i) => ({
+        matterId: matter.id,
+        title: `${taskToken}-${String(i + 1).padStart(2, '0')} — مهمة سرية`,
+        dueDate: todayDate,
+        priority: 'NORMAL' as const,
+        status: i === 0 ? ('DONE' as const) : ('OPEN' as const),
+        completedAt: i === 0 ? new Date() : null,
+        completedById: i === 0 ? seed.owner.id : null,
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      })),
     });
 
-    await page.addInitScript(() => {
-      const w = window as unknown as { __printed?: number };
-      w.__printed = 0;
-      window.print = () => {
-        w.__printed = (w.__printed ?? 0) + 1;
-      };
+    const printTaskRequests: string[] = [];
+    page.on('request', (req) => {
+      if (req.url().includes('/api/home/print-tasks')) {
+        printTaskRequests.push(req.url());
+      }
     });
 
     await signInWithTotp(page, seed.owner);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/');
-    await expectShellReady(page);
-    await expect(page.getByTestId('dashboard-home')).toBeVisible();
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 768, height: 1024 },
+      { width: 1440, height: 900 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.goto('/');
+      await expectShellReady(page);
+      await expect(page.getByTestId('dashboard-home')).toBeVisible();
+      await expect(page.getByTestId('home-print-day-button')).toHaveCount(0);
+      await expect(page.getByTestId('home-print-error')).toHaveCount(0);
+      await expect(page.locator('#printDay')).toHaveCount(0);
+    }
 
-    // 1. Before clicking "طباعة اليوم", direct print media must show incomplete warning (never silently claim 50 is complete)
     await page.emulateMedia({ media: 'print' });
     try {
-      const printDay = page.locator('#printDay');
-      await expect(printDay).toHaveAttribute('data-print-ready', 'incomplete');
-      await expect(page.getByTestId('home-print-incomplete-warning')).toBeVisible();
+      const notice = page.getByTestId('home-browser-print-notice');
+      await expect(notice).toBeVisible();
+      await expect(notice).toContainText('طباعة رول الجلسات');
+      await expect(notice).toContainText('التقارير');
+      const noticeText = await notice.innerText();
+      expect(noticeText).not.toContain(taskToken);
+      expect(noticeText).not.toContain('ج.م');
+      expect(noticeText).not.toContain('••••');
+
+      const pdfBytes = await page.pdf({
+        path: testInfo.outputPath('r06-home-notice.pdf'),
+        format: 'A4',
+        printBackground: true,
+      });
+      const pdfText = normalizePdfText(extractPdfText(pdfBytes));
+      expect(pdfText).not.toContain(taskToken);
+      expect(pdfText).not.toContain('ج.م');
+      expect(pdfText).not.toContain('••••');
     } finally {
       await page.emulateMedia({ media: 'screen' });
     }
 
-    // 2. Intercept page=1 once with HTTP 500 -> error banner visible and window.print not called
-    let failedOnce = false;
-    await page.route('**/api/home/print-tasks**', async (route) => {
-      if (!failedOnce && route.request().url().includes('page=1')) {
-        failedOnce = true;
-        await route.fulfill({
-          status: 500,
-          contentType: 'application/json',
-          body: JSON.stringify({ success: false, error: 'تعذر تحميل مهام الطباعة مؤقتاً' }),
-        });
-        return;
-      }
-      await route.continue();
-    });
-
-    await page.getByTestId('home-print-day-button').click();
-    const printError = page.getByTestId('home-print-error');
-    await expect(printError).toBeVisible();
-    expect(await page.evaluate(() => (window as unknown as { __printed?: number }).__printed ?? 0)).toBe(0);
-
-    // 3. Unroute and retry -> fetches all 54 tasks, sets data-print-ready="complete", calls window.print() once
-    await page.unroute('**/api/home/print-tasks**');
-    await printError.getByRole('button', { name: 'إعادة المحاولة' }).click();
-
-    const printDay = page.locator('#printDay');
-    await expect(printDay).toHaveAttribute('data-print-ready', 'complete');
-    await expect
-      .poll(() => page.evaluate(() => (window as unknown as { __printed?: number }).__printed ?? 0))
-      .toBe(1);
-
-    await page.emulateMedia({ media: 'print' });
-    try {
-      await expect(printDay.locator('ul > li')).toHaveCount(totalTasks);
-      await expect(printDay).toContainText(`1 / ${totalTasks}`);
-      await expect(page.getByTestId('home-print-incomplete-warning')).toHaveCount(0);
-
-      const printText = await printDay.innerText();
-      for (const tok of tokens) {
-        const matches = printText.split(tok).length - 1;
-        expect(matches, `Expected token ${tok} to appear exactly once in #printDay`).toBe(1);
-      }
-      expect(printText).not.toContain(excludedToken);
-
-      const pdfPath = testInfo.outputPath('r06-print.pdf');
-      const pdfBytes = await page.pdf({ path: pdfPath, format: 'A4', printBackground: true });
-      expect(pdfBytes.byteLength).toBeGreaterThan(1000);
-    } finally {
-      await page.emulateMedia({ media: 'screen' });
-    }
+    expect(printTaskRequests).toEqual([]);
   } finally {
     await cleanupSeed(seed);
   }
@@ -3699,10 +3657,10 @@ test('D2-R1-R10: Mobile Home places urgent panel above remaining hearings and de
 // Diwan 2.0 Correction Round 2 — Durable Red/Green Regressions
 // =========================================================================
 
-test('D2-R2-R06a: Direct browser print invalidates stale snapshots across completion, additions, edits, >50 rows, and delayed pages @once', async ({
+test('D2-R2-R06a: Direct browser print on Home omits task list and financial amounts after refresh and task completion @once', async ({
   page,
 }, testInfo) => {
-  test.setTimeout(180_000);
+  test.setTimeout(120_000);
   const runId = `d2r2-r06a-${randomUUID().slice(0, 6)}`;
   const seed = await createSeedOwner(runId);
   const prisma = getPrismaClient();
@@ -3723,19 +3681,6 @@ test('D2-R2-R06a: Direct browser print invalidates stale snapshots across comple
     });
     seed.matterIds.push(matter.id);
 
-    await prisma.task.create({
-      data: {
-        matterId: matter.id,
-        title: `D2R2R06-T01 — مهمة منجزة مبدئياً ${runId}`,
-        dueDate: todayDate,
-        priority: 'NORMAL',
-        status: 'DONE',
-        completedAt: new Date(),
-        completedById: seed.owner.id,
-        createdById: seed.owner.id,
-        updatedById: seed.owner.id,
-      },
-    });
     const t2 = await prisma.task.create({
       data: {
         matterId: matter.id,
@@ -3748,214 +3693,49 @@ test('D2-R2-R06a: Direct browser print invalidates stale snapshots across comple
       },
     });
 
-    await page.addInitScript(() => {
-      const w = window as unknown as { __printed?: number };
-      w.__printed = 0;
-      window.print = () => {
-        w.__printed = (w.__printed ?? 0) + 1;
-      };
+    const printTaskRequests: string[] = [];
+    page.on('request', (req) => {
+      if (req.url().includes('/api/home/print-tasks')) {
+        printTaskRequests.push(req.url());
+      }
     });
 
     await signInWithTotp(page, seed.owner);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/');
     await expectShellReady(page);
+    await expect(page.getByTestId('home-print-day-button')).toHaveCount(0);
 
-    const progress = page.getByTestId('home-tasks-panel').getByRole('progressbar');
-    const printDay = page.locator('#printDay');
-    const captureNormalizedPdf = async (fileName: string) => {
-      await page.emulateMedia({ media: 'print' });
-      try {
-        const bytes = await page.pdf({ path: testInfo.outputPath(fileName), format: 'A4', printBackground: true });
-        return normalizePdfText(extractPdfText(bytes));
-      } finally {
-        await page.emulateMedia({ media: 'screen' });
-      }
-    };
-    const refreshHome = async () => {
-      const resPromise = page.waitForResponse(
-        (res) => res.url().includes('/api/home') && !res.url().includes('print-tasks') && res.request().method() === 'GET' && res.status() === 200,
-      );
-      await page.getByTestId('home-refresh-button').click();
-      await resPromise;
-    };
-
-    // 1. Click "طباعة اليوم" once => snapshot captures 1 / 2 with both tokens
-    await page.getByTestId('home-print-day-button').click();
-    await expect.poll(() => page.evaluate(() => (window as unknown as { __printed?: number }).__printed ?? 0)).toBe(1);
-    const pdf1 = await captureNormalizedPdf('r06a-1.pdf');
-    expect(pdf1).toContain('1 / 2');
-    expect(pdf1).toContain('D2R2R06-T01');
-    expect(pdf1).toContain('D2R2R06-T02');
-
-    // 2. Complete T02 via Home UI => WITHOUT clicking print button again, PDF shows 2 / 2 and NOT 1 / 2
     const afterCompleteRefresh = page.waitForResponse(
-      (res) => res.url().includes('/api/home') && !res.url().includes('print-tasks') && res.request().method() === 'GET' && res.status() === 200,
+      (res) =>
+        res.url().includes('/api/home') &&
+        !res.url().includes('print-tasks') &&
+        res.request().method() === 'GET' &&
+        res.status() === 200,
     );
     await page.getByTestId(`home-task-row-${t2.id}`).getByRole('button').click();
     await afterCompleteRefresh;
-    await expect(progress).toHaveAttribute('aria-valuenow', '2');
-
-    const pdf2 = await captureNormalizedPdf('r06a-2.pdf');
-    expect(pdf2).toContain('2 / 2');
-    expect(pdf2).not.toContain('1 / 2');
-    await page.emulateMedia({ media: 'print' });
-    try {
-      const t2PrintItem = printDay.locator('ul > li', { hasText: 'D2R2R06-T02' });
-      await expect(t2PrintItem).toContainText('منجزة');
-      await expect(t2PrintItem).not.toContainText('مفتوحة');
-    } finally {
-      await page.emulateMedia({ media: 'screen' });
-    }
-
-    // 3. Create 3rd task NEW-TASK-03 => refresh (no reload, no print click) => PDF shows 2 / 3 and NEW-TASK-03 once
-    const t3 = await prisma.task.create({
-      data: {
-        matterId: matter.id,
-        title: `NEW-TASK-03 — مهمة جديدة ${runId}`,
-        dueDate: todayDate,
-        priority: 'NORMAL',
-        status: 'OPEN',
-        createdById: seed.owner.id,
-        updatedById: seed.owner.id,
-      },
-    });
-    await refreshHome();
-    await expect(progress).toHaveAttribute('aria-valuemax', '3');
-
-    const pdf3 = await captureNormalizedPdf('r06a-3.pdf');
-    expect(pdf3).toContain('2 / 3');
-    expect(pdf3).not.toContain('1 / 2');
-    expect(pdf3.split('NEW-TASK-03').length - 1).toBe(1);
-
-    // 4. Edit t3 title (totals remain 2 / 3) => refresh => PDF & #printDay show NEW-TASK-03-EDITED, not old unedited token
-    await prisma.task.update({
-      where: { id: t3.id },
-      data: { title: `NEW-TASK-03-EDITED — مهمة محدثة ${runId}`, version: { increment: 1 } },
-    });
-    await refreshHome();
-    await expect(page.getByTestId('home-tasks-panel')).toContainText('NEW-TASK-03-EDITED');
 
     await page.emulateMedia({ media: 'print' });
     try {
-      const printText = await printDay.innerText();
-      expect(printText).toContain('NEW-TASK-03-EDITED');
-      expect(printText).not.toMatch(/NEW-TASK-03(?!-EDITED)/);
-    } finally {
-      await page.emulateMedia({ media: 'screen' });
-    }
-    const pdf4 = await captureNormalizedPdf('r06a-4.pdf');
-    expect(pdf4).toContain('NEW-TASK-03-EDITED');
-    expect(pdf4).not.toMatch(/NEW-TASK-03(?!-EDITED)/);
-
-    // 5. Seed 52 extra open tasks (total 55) => incomplete warning (50 / 55) -> full print (55) -> add 56th => invalidates back to incomplete (50 / 56)
-    await prisma.task.createMany({
-      data: Array.from({ length: 52 }, (_, i) => ({
-        matterId: matter.id,
-        title: `D2R2R06-EXTRA-${String(i + 1).padStart(2, '0')} — مهمة إضافية`,
-        dueDate: todayDate,
-        priority: 'NORMAL' as const,
-        status: 'OPEN' as const,
-        createdById: seed.owner.id,
-        updatedById: seed.owner.id,
-      })),
-    });
-    await refreshHome();
-    await expect(progress).toHaveAttribute('aria-valuemax', '55');
-    await page.emulateMedia({ media: 'print' });
-    try {
-      await expect(printDay).toHaveAttribute('data-print-ready', 'incomplete');
-      const warn55 = page.getByTestId('home-print-incomplete-warning');
-      await expect(warn55).toBeVisible();
-      await expect(warn55).toContainText('50');
-      await expect(warn55).toContainText('55');
-    } finally {
-      await page.emulateMedia({ media: 'screen' });
-    }
-
-    await page.getByTestId('home-print-day-button').click();
-    await expect(printDay).toHaveAttribute('data-print-ready', 'complete');
-    await expect.poll(() => page.evaluate(() => (window as unknown as { __printed?: number }).__printed ?? 0)).toBe(2);
-    await page.emulateMedia({ media: 'print' });
-    try {
-      await expect(printDay.locator('ul > li')).toHaveCount(55);
-    } finally {
-      await page.emulateMedia({ media: 'screen' });
-    }
-
-    await prisma.task.create({
-      data: {
-        matterId: matter.id,
-        title: `D2R2R06-EXTRA-56 — مهمة سادسة وخمسون`,
-        dueDate: todayDate,
-        priority: 'NORMAL',
-        status: 'OPEN',
-        createdById: seed.owner.id,
-        updatedById: seed.owner.id,
-      },
-    });
-    await refreshHome();
-    await expect(progress).toHaveAttribute('aria-valuemax', '56');
-    await page.emulateMedia({ media: 'print' });
-    try {
-      await expect(printDay).toHaveAttribute('data-print-ready', 'incomplete');
-      const warn56 = page.getByTestId('home-print-incomplete-warning');
-      await expect(warn56).toBeVisible();
-      await expect(warn56).toContainText('50');
-      await expect(warn56).toContainText('56');
-    } finally {
-      await page.emulateMedia({ media: 'screen' });
-    }
-
-    // 6. Delayed-page race: hold /api/home/print-tasks while refreshing after task 57 => stale response must NOT mark complete or print
-    let resolveDelayedStarted!: () => void;
-    const delayedStarted = new Promise<void>((resolve) => {
-      resolveDelayedStarted = resolve;
-    });
-    let releaseDelayed!: () => void;
-    const delayedGate = new Promise<void>((resolve) => {
-      releaseDelayed = resolve;
-    });
-    await page.route('**/api/home/print-tasks**', async (route) => {
-      resolveDelayedStarted();
-      await delayedGate;
-      await route.continue().catch(() => undefined);
-    });
-    try {
-      await page.getByTestId('home-print-day-button').click();
-      await delayedStarted;
-
-      await prisma.task.create({
-        data: {
-          matterId: matter.id,
-          title: `D2R2R06-EXTRA-57 — مهمة سابعة وخمسون`,
-          dueDate: todayDate,
-          priority: 'NORMAL',
-          status: 'OPEN',
-          createdById: seed.owner.id,
-          updatedById: seed.owner.id,
-        },
+      const notice = page.getByTestId('home-browser-print-notice');
+      await expect(notice).toBeVisible();
+      await expect(page.locator('#printDay')).toHaveCount(0);
+      await expect(page.getByTestId('home-print-incomplete-warning')).toHaveCount(0);
+      const pdfBytes = await page.pdf({
+        path: testInfo.outputPath('r06a-home-notice.pdf'),
+        format: 'A4',
+        printBackground: true,
       });
-      const printedBeforeRelease = await page.evaluate(
-        () => (window as unknown as { __printed?: number }).__printed ?? 0,
-      );
-      await refreshHome();
-      await expect(progress).toHaveAttribute('aria-valuemax', '57');
-
-      releaseDelayed();
-      await page.evaluate(
-        () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
-      );
-
-      await expect(printDay).toHaveAttribute('data-print-ready', 'incomplete');
-      const printedAfterRelease = await page.evaluate(
-        () => (window as unknown as { __printed?: number }).__printed ?? 0,
-      );
-      expect(printedAfterRelease).toBe(printedBeforeRelease);
+      const pdfText = normalizePdfText(extractPdfText(pdfBytes));
+      expect(pdfText).not.toContain('D2R2R06-T02');
+      expect(pdfText).not.toContain('ج.م');
+      expect(pdfText).not.toContain('••••');
     } finally {
-      releaseDelayed();
-      await page.unroute('**/api/home/print-tasks**').catch(() => undefined);
+      await page.emulateMedia({ media: 'screen' });
     }
+
+    expect(printTaskRequests).toEqual([]);
   } finally {
     await cleanupSeed(seed);
   }
@@ -4267,19 +4047,13 @@ test('D2-R2-R03a: Contextual task and deadline creation restores originating mat
   }
 });
 
-test('D2-R3-R06b: Multi-page 105-task print rejects equal-count swap and title-edit races without printing and succeeds on retry @once', async ({
+test('D2-R3-R06b: Home with 105 tasks never calls /api/home/print-tasks and prints only pointer notice even with privacy masking active @once', async ({
   page,
 }, testInfo) => {
-  test.setTimeout(180_000);
+  test.setTimeout(120_000);
   const runId = `d2r3-r06b-${randomUUID().slice(0, 6)}`;
   const seed = await createSeedOwner(runId);
   const prisma = getPrismaClient();
-
-  interface PrintDomSnapshot {
-    ready: string | null;
-    headerText: string;
-    items: Array<{ text: string; isDone: boolean; isOpen: boolean }>;
-  }
 
   try {
     const cairoToday = getCairoTodayDateString();
@@ -4288,7 +4062,7 @@ test('D2-R3-R06b: Multi-page 105-task print rejects equal-count swap and title-e
     const matter = await prisma.matter.create({
       data: {
         fileCode: `R06B-${runId.toUpperCase()}`,
-        title: `قضية طباعة متعددة الصفحات ${runId}`,
+        title: `قضية 105 مهمة ${runId}`,
         kind: 'LITIGATION',
         status: 'ACTIVE',
         createdById: seed.owner.id,
@@ -4297,380 +4071,54 @@ test('D2-R3-R06b: Multi-page 105-task print rejects equal-count swap and title-e
     });
     seed.matterIds.push(matter.id);
 
-    // HOME_TODAY_TASKS_ORDER_BY: dueTime asc, createdAt desc, id asc.
-    // All dueTime=null; strictly staggered createdAt so D2R3R06-001..100 are page 1 and 101..105 are page 2.
-    const totalTasks = 105;
-    const baseMs = Date.now() - 10_000;
-    const allMarkers = Array.from({ length: totalTasks }, (_, i) => `D2R3R06-${String(i + 1).padStart(3, '0')}`);
-
     await prisma.task.createMany({
-      data: allMarkers.map((marker, idx) => ({
+      data: Array.from({ length: 105 }, (_, idx) => ({
         matterId: matter.id,
-        title: `${marker} — مهمة يومية متعددة الصفحات ${runId}`,
+        title: `D2R3R06-${String(idx + 1).padStart(3, '0')} — مهمة يومية ${runId}`,
         dueDate: todayDate,
         dueTime: null,
         priority: 'NORMAL' as const,
-        status: idx === totalTasks - 1 ? ('DONE' as const) : ('OPEN' as const),
-        completedAt: idx === totalTasks - 1 ? new Date() : null,
-        completedById: idx === totalTasks - 1 ? seed.owner.id : null,
-        createdAt: new Date(baseMs - idx * 1000),
+        status: idx === 104 ? ('DONE' as const) : ('OPEN' as const),
+        completedAt: idx === 104 ? new Date() : null,
+        completedById: idx === 104 ? seed.owner.id : null,
         createdById: seed.owner.id,
         updatedById: seed.owner.id,
       })),
     });
 
-    const task001 = await prisma.task.findFirstOrThrow({
-      where: { matterId: matter.id, title: { startsWith: 'D2R3R06-001 ' } },
-      select: { id: true, title: true },
-    });
-    const task002 = await prisma.task.findFirstOrThrow({
-      where: { matterId: matter.id, title: { startsWith: 'D2R3R06-002 ' } },
-      select: { id: true, title: true },
-    });
-    const task105 = await prisma.task.findFirstOrThrow({
-      where: { matterId: matter.id, title: { startsWith: 'D2R3R06-105 ' } },
-      select: { id: true, title: true },
-    });
-
-    await page.addInitScript(() => {
-      const w = window as unknown as {
-        __printSnapshots?: Array<{
-          ready: string | null;
-          headerText: string;
-          items: Array<{ text: string; isDone: boolean; isOpen: boolean }>;
-        }>;
-      };
-      w.__printSnapshots = [];
-      window.print = () => {
-        const root = document.getElementById('printDay');
-        const items = root
-          ? Array.from(root.querySelectorAll('ul > li')).map((li) => {
-              const text = (li.textContent ?? '').trim();
-              return {
-                text,
-                isDone: text.includes('منجزة'),
-                isOpen: text.includes('مفتوحة'),
-              };
-            })
-          : [];
-        w.__printSnapshots!.push({
-          ready: root?.getAttribute('data-print-ready') ?? null,
-          headerText: (root?.firstElementChild?.textContent ?? '').replace(/\s+/g, ' ').trim(),
-          items,
-        });
-      };
-    });
-
-    const getPrintSnapshots = () =>
-      page.evaluate(
-        () =>
-          ((window as unknown as { __printSnapshots?: PrintDomSnapshot[] }).__printSnapshots ?? []),
-      );
-
-    const printRequestUrls: string[] = [];
+    const printTaskRequests: string[] = [];
     page.on('request', (req) => {
-      if (req.method() === 'GET' && req.url().includes('/api/home/print-tasks')) {
-        printRequestUrls.push(req.url());
+      if (req.url().includes('/api/home/print-tasks')) {
+        printTaskRequests.push(req.url());
       }
     });
-
-    const captureNormalizedPdf = async (fileName: string) => {
-      await page.emulateMedia({ media: 'print' });
-      try {
-        const bytes = await page.pdf({ path: testInfo.outputPath(fileName), format: 'A4', printBackground: true });
-        return normalizePdfText(extractPdfText(bytes));
-      } finally {
-        await page.emulateMedia({ media: 'screen' });
-      }
-    };
-
-    const waitTwoFrames = () =>
-      page.evaluate(
-        () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
-      );
-
-    const assertAllMarkersOnce = (text: string, markers: string[]) => {
-      for (const marker of markers) {
-        const occurrences = text.split(marker).length - 1;
-        expect(occurrences, `Expected marker ${marker} exactly once`).toBe(1);
-      }
-    };
-
-    const refreshHome = async () => {
-      const resPromise = page.waitForResponse(
-        (res) =>
-          res.url().includes('/api/home') &&
-          !res.url().includes('print-tasks') &&
-          res.request().method() === 'GET' &&
-          res.status() === 200,
-      );
-      await page.getByTestId('home-refresh-button').click();
-      await resPromise;
-    };
-
-    const printDay = page.locator('#printDay');
-    const printError = page.getByTestId('home-print-error');
-    const retryPrintButton = printError.getByRole('button', { name: /إعادة المحاولة/ });
-    const progress = page.getByTestId('home-tasks-panel').getByRole('progressbar');
 
     await signInWithTotp(page, seed.owner);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/');
     await expectShellReady(page);
-    await expect(progress).toHaveAttribute('aria-valuemax', '105');
-    await expect(progress).toHaveAttribute('aria-valuenow', '1');
-    await expect(page.locator('[data-testid^="home-task-row-"]')).toHaveCount(50);
+    await expect(page.getByTestId('home-print-day-button')).toHaveCount(0);
 
-    // 1. Control print: 2 real GET requests (page=1&limit=100, page=2&limit=100), 105 items, sole DONE=D2R3R06-105
-    await page.getByTestId('home-print-day-button').click();
-    await expect.poll(async () => (await getPrintSnapshots()).length).toBe(1);
-    expect(printRequestUrls.some((u) => u.includes('page=1') && u.includes('limit=100'))).toBe(true);
-    expect(printRequestUrls.some((u) => u.includes('page=2') && u.includes('limit=100'))).toBe(true);
-    await expect(page.locator('[data-testid^="home-task-row-"]')).toHaveCount(50);
-
-    const snapsAfterControl = await getPrintSnapshots();
-    const controlSnap = snapsAfterControl[0];
-    expect(controlSnap.ready).toBe('complete');
-    expect(controlSnap.headerText).toContain('1 / 105');
-    expect(controlSnap.items).toHaveLength(105);
-    expect(controlSnap.items.filter((i) => i.isDone)).toHaveLength(1);
-    expect(controlSnap.items.filter((i) => i.isOpen)).toHaveLength(104);
-    const controlJoined = controlSnap.items.map((i) => i.text).join('\n');
-    assertAllMarkersOnce(controlJoined, allMarkers);
-    expect(controlSnap.items.find((i) => i.text.includes('D2R3R06-105'))?.isDone).toBe(true);
-    expect(controlSnap.items.find((i) => i.text.includes('D2R3R06-001'))?.isOpen).toBe(true);
-
-    const controlPdf = await captureNormalizedPdf('r06b-control-105.pdf');
-    expect(controlPdf).toContain('1 / 105');
-    assertAllMarkersOnce(controlPdf, allMarkers);
-
-    // 2. Race 1: Equal-count status swap (page-1 open -> DONE, page-2 DONE -> OPEN) while page=2 is held
-    let page1Finished = false;
-    let resolvePage2Held!: () => void;
-    let page2Held = new Promise<void>((resolve) => {
-      resolvePage2Held = resolve;
-    });
-    let releasePage2!: () => void;
-    let page2Gate = new Promise<void>((resolve) => {
-      releasePage2 = resolve;
-    });
-    let holdNextPage2 = true;
-
-    const onPrintResponse = (res: { url: () => string; request: () => { method: () => string }; status: () => number }) => {
-      if (
-        res.request().method() === 'GET' &&
-        res.url().includes('/api/home/print-tasks') &&
-        res.url().includes('page=1') &&
-        res.status() === 200
-      ) {
-        page1Finished = true;
-      }
-    };
-    page.on('response', onPrintResponse);
-
-    await page.route('**/api/home/print-tasks**', async (route) => {
-      const url = route.request().url();
-      if (holdNextPage2 && url.includes('page=2')) {
-        holdNextPage2 = false;
-        resolvePage2Held();
-        await page2Gate;
-      }
-      await route.continue().catch(() => undefined);
-    });
-
+    await page.emulateMedia({ media: 'print' });
     try {
-      const page2ResPromise = page.waitForResponse(
-        (res) => res.url().includes('/api/home/print-tasks') && res.url().includes('page=2'),
-      );
-      await page.getByTestId('home-print-day-button').click();
-      await page2Held;
-      expect(page1Finished).toBe(true);
-
-      await prisma.$transaction([
-        prisma.task.update({
-          where: { id: task001.id },
-          data: {
-            status: 'DONE',
-            completedAt: new Date(),
-            completedById: seed.owner.id,
-            version: { increment: 1 },
-          },
-        }),
-        prisma.task.update({
-          where: { id: task105.id },
-          data: {
-            status: 'OPEN',
-            completedAt: null,
-            completedById: null,
-            version: { increment: 1 },
-          },
-        }),
-      ]);
-
-      releasePage2();
-      await page2ResPromise;
-      await waitTwoFrames();
-
-      await expect(printError).toBeVisible();
-      await expect(printDay).toHaveAttribute('data-print-ready', 'incomplete');
-      expect((await getPrintSnapshots()).length).toBe(1);
-
-      // Retry after Race 1: succeeds once with D2R3R06-001 DONE and D2R3R06-105 OPEN
-      await retryPrintButton.click();
-      await expect.poll(async () => (await getPrintSnapshots()).length).toBe(2);
-
-      const retrySnap = (await getPrintSnapshots())[1];
-      expect(retrySnap.ready).toBe('complete');
-      expect(retrySnap.headerText).toContain('1 / 105');
-      expect(retrySnap.items).toHaveLength(105);
-      expect(retrySnap.items.filter((i) => i.isDone)).toHaveLength(1);
-      expect(retrySnap.items.filter((i) => i.isOpen)).toHaveLength(104);
-      assertAllMarkersOnce(retrySnap.items.map((i) => i.text).join('\n'), allMarkers);
-      expect(retrySnap.items.find((i) => i.text.includes('D2R3R06-001'))?.isDone).toBe(true);
-      expect(retrySnap.items.find((i) => i.text.includes('D2R3R06-105'))?.isOpen).toBe(true);
-
-      const retryPdf = await captureNormalizedPdf('r06b-retry-105.pdf');
-      expect(retryPdf).toContain('1 / 105');
-      assertAllMarkersOnce(retryPdf, allMarkers);
-
-      // 3. Race 2: Equal-count title edit on page-1 task while page=2 is held
-      page2Held = new Promise<void>((resolve) => {
-        resolvePage2Held = resolve;
+      const notice = page.getByTestId('home-browser-print-notice');
+      await expect(notice).toBeVisible();
+      await expect(page.locator('#printDay')).toHaveCount(0);
+      const pdfBytes = await page.pdf({
+        path: testInfo.outputPath('r06b-home-notice.pdf'),
+        format: 'A4',
+        printBackground: true,
       });
-      page2Gate = new Promise<void>((resolve) => {
-        releasePage2 = resolve;
-      });
-      holdNextPage2 = true;
-      page1Finished = false;
-
-      const race2Page2Res = page.waitForResponse(
-        (res) => res.url().includes('/api/home/print-tasks') && res.url().includes('page=2'),
-      );
-      await page.getByTestId('home-print-day-button').click();
-      await page2Held;
-      expect(page1Finished).toBe(true);
-
-      await prisma.task.update({
-        where: { id: task002.id },
-        data: {
-          title: `D2R3R06-002-EDITED — مهمة محدثة ${runId}`,
-          version: { increment: 1 },
-        },
-      });
-
-      releasePage2();
-      await race2Page2Res;
-      await waitTwoFrames();
-
-      await expect(printError).toBeVisible();
-      await expect(printDay).toHaveAttribute('data-print-ready', 'incomplete');
-      expect((await getPrintSnapshots()).length).toBe(2);
-
-      await retryPrintButton.click();
-      await expect.poll(async () => (await getPrintSnapshots()).length).toBe(3);
-
-      const race2Snap = (await getPrintSnapshots())[2];
-      expect(race2Snap.ready).toBe('complete');
-      const race2Joined = race2Snap.items.map((i) => i.text).join('\n');
-      expect(race2Joined).toContain('D2R3R06-002-EDITED');
-      expect(race2Joined).not.toMatch(/D2R3R06-002(?!-EDITED)/);
+      const pdfText = normalizePdfText(extractPdfText(pdfBytes));
+      expect(pdfText).not.toContain('D2R3R06-001');
+      expect(pdfText).not.toContain('D2R3R06-105');
+      expect(pdfText).not.toContain('ج.م');
+      expect(pdfText).not.toContain('••••');
     } finally {
-      page.off('response', onPrintResponse);
-      releasePage2();
-      await page.unroute('**/api/home/print-tasks**').catch(() => undefined);
+      await page.emulateMedia({ media: 'screen' });
     }
 
-    // 4. Edge case (a): Network failure on page=2 (abort, no synthetic fulfillment) -> error, no print, retry succeeds
-    let abortOnce = true;
-    await page.route('**/api/home/print-tasks**', async (route) => {
-      if (abortOnce && route.request().url().includes('page=2')) {
-        abortOnce = false;
-        await route.abort('failed');
-        return;
-      }
-      await route.continue().catch(() => undefined);
-    });
-    try {
-      await page.getByTestId('home-print-day-button').click();
-      await expect(printError).toBeVisible();
-      expect((await getPrintSnapshots()).length).toBe(3);
-      await page.unroute('**/api/home/print-tasks**');
-      await retryPrintButton.click();
-      await expect.poll(async () => (await getPrintSnapshots()).length).toBe(4);
-    } finally {
-      await page.unroute('**/api/home/print-tasks**').catch(() => undefined);
-    }
-
-    // 5. Edge case (b): Hold page=2 while adding task 106 and refreshing Home -> stale callback must NOT print
-    let resolveStaleHeld!: () => void;
-    const staleHeld = new Promise<void>((resolve) => {
-      resolveStaleHeld = resolve;
-    });
-    let releaseStale!: () => void;
-    const staleGate = new Promise<void>((resolve) => {
-      releaseStale = resolve;
-    });
-    let holdStalePage2 = true;
-    await page.route('**/api/home/print-tasks**', async (route) => {
-      if (holdStalePage2 && route.request().url().includes('page=2')) {
-        holdStalePage2 = false;
-        resolveStaleHeld();
-        await staleGate;
-      }
-      await route.continue().catch(() => undefined);
-    });
-    try {
-      await page.getByTestId('home-print-day-button').click();
-      await staleHeld;
-
-      await prisma.task.create({
-        data: {
-          matterId: matter.id,
-          title: `D2R3R06-106 — مهمة مضافة أثناء الطباعة ${runId}`,
-          dueDate: todayDate,
-          dueTime: null,
-          priority: 'NORMAL',
-          status: 'OPEN',
-          createdAt: new Date(baseMs - 105_000),
-          createdById: seed.owner.id,
-          updatedById: seed.owner.id,
-        },
-      });
-      await refreshHome();
-      await expect(progress).toHaveAttribute('aria-valuemax', '106');
-
-      releaseStale();
-      await waitTwoFrames();
-
-      expect((await getPrintSnapshots()).length).toBe(4);
-      await expect(printDay).toHaveAttribute('data-print-ready', 'incomplete');
-      await page.emulateMedia({ media: 'print' });
-      try {
-        const warn = page.getByTestId('home-print-incomplete-warning');
-        await expect(warn).toBeVisible();
-        await expect(warn).toContainText('50');
-        await expect(warn).toContainText('106');
-      } finally {
-        await page.emulateMedia({ media: 'screen' });
-      }
-    } finally {
-      releaseStale();
-      await page.unroute('**/api/home/print-tasks**').catch(() => undefined);
-    }
-
-    // 6. Edge case (c): Reduced-motion print succeeds cleanly with all 106 tasks
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    try {
-      await page.getByTestId('home-print-day-button').click();
-      await expect.poll(async () => (await getPrintSnapshots()).length).toBe(5);
-      const reducedSnap = (await getPrintSnapshots())[4];
-      expect(reducedSnap.ready).toBe('complete');
-      expect(reducedSnap.headerText).toContain('1 / 106');
-      expect(reducedSnap.items).toHaveLength(106);
-      expect(reducedSnap.items.some((i) => i.text.includes('D2R3R06-106'))).toBe(true);
-    } finally {
-      await page.emulateMedia({ reducedMotion: 'no-preference' });
-    }
+    expect(printTaskRequests).toEqual([]);
   } finally {
     await cleanupSeed(seed);
   }

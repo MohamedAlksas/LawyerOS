@@ -8,20 +8,30 @@ import { isUncertainHearingOutcome } from '@/components/hearings/hearing-recover
 import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
 import type { ActionResult, CorrectHearingResultInput, HearingResultDTO, LinkableDocumentSummary, RecordHearingResultInput, RecordHearingResultResult } from '@/modules/scheduling/hearing-types';
 import { DOCUMENT_TYPE_LABELS_AR, type DocumentDTO } from '@/modules/documents/document-types';
-import { getLinkableDocumentScanBadgeClass } from '@/components/documents/document-ui-helpers';
+import {
+  getLinkableDocumentScanBadgeClass,
+  shouldShowEverydayScanAlert,
+} from '@/components/documents/document-ui-helpers';
 import {
   HearingStatus,
   NextDateDisposition,
   TaskPriority,
   HEARING_STATUS_LABELS,
+  buildHearingOutcomeSummaryModel,
   formatHearingDateDisplay,
   formatHearingTimeDisplay,
-  formatRecordResultSummary,
 } from '@/components/hearings/hearing-ui-types';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
 import { DiwanCheckmark, DiwanDetailsDisclosure } from '@/components/diwan-motion';
-import { IconRefresh } from '@/components/stitch-icons';
+import {
+  IconCalendar,
+  IconCheck,
+  IconGavel,
+  IconRefresh,
+  IconTask,
+} from '@/components/stitch-icons';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 interface FollowUpTaskItem {
   id: string;
@@ -200,11 +210,15 @@ export function HearingResultClient({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isFrozenRetry, setIsFrozenRetry] = useState(Boolean(resultDraft.restored));
   const [sessionExpiredFor, setSessionExpiredFor] = useState<'result' | 'correction' | null>(null);
-  const unknownOutcome = 'تعذر استلام تأكيد الحفظ. يمكنك إعادة محاولة نفس الطلب.';
+  const unknownOutcome =
+    'تعذّر تأكيد الحفظ. أعد المحاولة بنفس الطلب، وتحقق من سجل الجلسة قبل بدء طلب جديد.';
   const [uncertaintyError, setUncertaintyError] = useState<string | null>(resultDraft.restored ? unknownOutcome : null);
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [validationField, setValidationField] = useState<'decision' | 'nextHearingDate' | 'tasks' | null>(null);
+  const [nextDateValidityError, setNextDateValidityError] = useState<string | null>(null);
+  const [taskDateValidityErrors, setTaskDateValidityErrors] = useState<Record<string, string>>({});
+  const [dateErrorTrigger, setDateErrorTrigger] = useState(0);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [savedDecision, setSavedDecision] = useState('');
 
@@ -255,6 +269,12 @@ export function HearingResultClient({
 
   const handleRemoveTask = (taskId: string) => {
     setTasks((prev) => prev.filter((t) => t.id !== taskId));
+    setTaskDateValidityErrors((prev) => {
+      if (!(taskId in prev)) return prev;
+      const next = { ...prev };
+      delete next[taskId];
+      return next;
+    });
     if (validationField === 'tasks') {
       setValidationField(null);
       setValidationError(null);
@@ -308,10 +328,25 @@ export function HearingResultClient({
         document.getElementById('hearing-decision-input')?.focus();
         return;
       }
+      if (nextDateDisposition === 'KNOWN' && nextDateValidityError) {
+        setValidationField('nextHearingDate');
+        setValidationError(nextDateValidityError);
+        setDateErrorTrigger((c) => c + 1);
+        document.getElementById('next-hearing-date-input')?.focus();
+        return;
+      }
       if (nextDateDisposition === 'KNOWN' && (!nextHearingDate || nextHearingDate < hearingDate)) {
         setValidationField('nextHearingDate');
         setValidationError('حدد تاريخ الجلسة القادمة بحيث لا يسبق تاريخ الجلسة الحالية');
         document.getElementById('next-hearing-date-input')?.focus();
+        return;
+      }
+      const invalidTaskDue = tasks.find((task) => Boolean(taskDateValidityErrors[task.id]));
+      if (invalidTaskDue) {
+        setValidationField('tasks');
+        setValidationError(taskDateValidityErrors[invalidTaskDue.id]);
+        setDateErrorTrigger((c) => c + 1);
+        document.getElementById(`task-due-${invalidTaskDue.id}`)?.focus();
         return;
       }
       const invalidTask = tasks.find((task) => !task.title.trim());
@@ -556,9 +591,19 @@ export function HearingResultClient({
     }
   };
 
-  const summaryText = formatRecordResultSummary({
-    nextDate: nextDateDisposition === 'KNOWN' && nextHearingDate.trim() ? nextHearingDate.trim() : null,
-    taskCount: tasks.filter((t) => t.title.trim().length > 0).length,
+  const outcomeSummary = buildHearingOutcomeSummaryModel({
+    mode: 'outcome',
+    decision,
+    nextDateDisposition,
+    nextHearingDate,
+    nextHearingTime,
+    tasks,
+  });
+
+  const correctionSummary = buildHearingOutcomeSummaryModel({
+    mode: 'correction',
+    decision: correctedDecision,
+    reason: correctionReason,
   });
 
   const isPreservedDecisionDocExcluded =
@@ -678,7 +723,7 @@ export function HearingResultClient({
             <span>انتهت صلاحية الجلسة أو يلزم استكمال التحقق</span>
           </div>
           <p className="leading-relaxed">
-            تم الاحتفاظ بالبيانات ومفتاح الطلب الأصلي لمنع التكرار. سجّل الدخول في نافذة جديدة ثم أعد المحاولة.
+            البيانات ما زالت في هذه الصفحة فقط ولم يتأكد حفظها بعد — لا تغلق الصفحة. سجّل الدخول في نافذة جديدة ثم أعد المحاولة بنفس الطلب، وتحقق من سجل الجلسة قبل بدء طلب جديد.
           </p>
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <a
@@ -697,7 +742,7 @@ export function HearingResultClient({
               data-testid="hearing-session-retry-btn"
               className="px-3 py-2 border border-[#15594B] text-[#15594B] bg-white text-xs font-semibold rounded-[9px] hover:bg-[#F7F8F5] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
-              إعادة المحاولة بنفس المفتاح
+              إعادة المحاولة بنفس الطلب
             </button>
             <button
               type="button"
@@ -720,7 +765,7 @@ export function HearingResultClient({
           className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-amber-900 space-y-2"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
-            <span>تعذر استلام تأكيد الخادم (حالة عدم يقين في الشبكة)</span>
+            <span>تعذّر تأكيد الحفظ</span>
           </div>
           <p className="leading-relaxed">
             {uncertaintyError}
@@ -777,13 +822,14 @@ export function HearingResultClient({
                     ({DOCUMENT_TYPE_LABELS_AR[latestResult.decisionDocument.documentType]})
                   </span>
                 )}
-                {latestResult.decisionDocument?.scanStatusLabel && (
-                  <span
-                    className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(latestResult.decisionDocument)}`}
-                  >
-                    {latestResult.decisionDocument.scanStatusLabel}
-                  </span>
-                )}
+                {latestResult.decisionDocument?.scanStatusLabel &&
+                  shouldShowEverydayScanAlert(latestResult.decisionDocument.scanStatus) && (
+                    <span
+                      className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(latestResult.decisionDocument)}`}
+                    >
+                      {latestResult.decisionDocument.scanStatusLabel}
+                    </span>
+                  )}
               </Link>
             </div>
           )}
@@ -862,7 +908,9 @@ export function HearingResultClient({
                 <span>النتيجة المسجلة الحالية</span>
               </h2>
               <span className="text-xs text-[#586B65]">
-                المراجعة #{latestResult?.revision || 1}
+                {(latestResult?.revision ?? 1) > 1
+                  ? `تم تصحيحها — مراجعة ${latestResult?.revision}`
+                  : 'النتيجة المسجلة'}
               </span>
             </div>
             {!isCorrecting && !isFrozenRetry && latestResult && (
@@ -911,13 +959,14 @@ export function HearingResultClient({
                     ({DOCUMENT_TYPE_LABELS_AR[latestResult.decisionDocument.documentType]})
                   </span>
                 )}
-                {latestResult.decisionDocument?.scanStatusLabel && (
-                  <span
-                    className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(latestResult.decisionDocument)}`}
-                  >
-                    {latestResult.decisionDocument.scanStatusLabel}
-                  </span>
-                )}
+                {latestResult.decisionDocument?.scanStatusLabel &&
+                  shouldShowEverydayScanAlert(latestResult.decisionDocument.scanStatus) && (
+                    <span
+                      className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(latestResult.decisionDocument)}`}
+                    >
+                      {latestResult.decisionDocument.scanStatusLabel}
+                    </span>
+                  )}
               </Link>
             </div>
           )}
@@ -965,7 +1014,7 @@ export function HearingResultClient({
                   disabled={correctionFieldsDisabled}
                   aria-invalid={Boolean(correctionError) && !correctionReason.trim()}
                   aria-describedby={correctionError && !correctionReason.trim() ? 'hearing-correction-error' : undefined}
-                  className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                  className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 />
               </div>
 
@@ -984,7 +1033,7 @@ export function HearingResultClient({
                   disabled={correctionFieldsDisabled}
                   aria-invalid={Boolean(correctionError) && !correctedDecision.trim()}
                   aria-describedby={correctionError && !correctedDecision.trim() ? 'hearing-correction-error' : undefined}
-                  className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                  className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 />
               </div>
 
@@ -999,7 +1048,7 @@ export function HearingResultClient({
                     value={correctedDecisionDocumentId}
                     onChange={(e) => setCorrectedDecisionDocumentId(e.target.value)}
                     disabled={correctionFieldsDisabled}
-                    className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                    className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
                   >
                     <option value="">بدون مستند قرار مرتبط (اختياري)</option>
                     {correctionSelectableDocuments.map((doc) => {
@@ -1031,6 +1080,38 @@ export function HearingResultClient({
                       </button>
                     </div>
                   )}
+                </div>
+              )}
+
+              {correctionSummary && correctionSummary.mode === 'correction' && (
+                <div
+                  role="region"
+                  aria-label="ملخص تصحيح النتيجة قبل الحفظ"
+                  data-testid="correction-summary-banner"
+                  className="rounded-[12px] border border-[#D7E0D9] bg-[#E9F3ED]/65 text-[#162E2A] overflow-hidden"
+                >
+                  <div className="px-4 py-2.5 border-b border-[#D7E0D9] flex items-center gap-2 text-sm font-bold text-[#162E2A]">
+                    <IconGavel className="w-4 h-4 text-[#15594B] shrink-0" aria-hidden="true" />
+                    <span>ملخص تصحيح النتيجة</span>
+                  </div>
+                  <dl className="divide-y divide-[#D7E0D9] text-sm">
+                    {correctionSummary.reason && (
+                      <div className="px-4 py-2.5 space-y-0.5">
+                        <dt className="text-sm font-semibold text-[#586E68]">سبب التصحيح</dt>
+                        <dd className="text-[#162E2A] [overflow-wrap:anywhere] whitespace-pre-wrap">
+                          <bdi dir="auto">{correctionSummary.reason}</bdi>
+                        </dd>
+                      </div>
+                    )}
+                    {correctionSummary.decision && (
+                      <div className="px-4 py-2.5 space-y-0.5">
+                        <dt className="text-sm font-semibold text-[#586E68]">المنطوق المصحح</dt>
+                        <dd className="font-semibold text-[#162E2A] [overflow-wrap:anywhere] whitespace-pre-wrap">
+                          <bdi dir="auto">{correctionSummary.decision}</bdi>
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
                 </div>
               )}
 
@@ -1073,7 +1154,7 @@ export function HearingResultClient({
                     <IconRefresh className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
                   )}
                   <span>
-                    {correctionSubmitting ? 'جارٍ حفظ التصحيح...' : correctionFrozen ? 'إعادة محاولة حفظ التصحيح' : 'حفظ التصحيح'}
+                    {correctionSubmitting ? 'جارٍ الحفظ…' : correctionFrozen ? 'إعادة محاولة حفظ التصحيح' : 'حفظ التصحيح'}
                   </span>
                 </button>
               </div>
@@ -1153,18 +1234,18 @@ export function HearingResultClient({
               aria-invalid={validationField === 'decision'}
               aria-describedby={validationField === 'decision' ? 'hearing-result-validation-error' : undefined}
               data-testid="hearing-decision-textarea"
-              className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] leading-relaxed"
+              className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] leading-relaxed"
             />
           </div>
 
           <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
             <label className="space-y-1 font-semibold">
               <span>ملخص الجلسة (اختياري)</span>
-              <textarea value={summary} maxLength={1000} disabled={resultFieldsDisabled} onChange={(event) => setSummary(event.target.value)} className="w-full rounded-[9px] border border-[#E1E5DF] p-2 min-h-[44px] text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#15594B]" />
+              <textarea value={summary} maxLength={1000} disabled={resultFieldsDisabled} onChange={(event) => setSummary(event.target.value)} className="w-full rounded-[9px] border border-[#E1E5DF] p-2 min-h-[44px] text-base focus:outline-none focus:ring-2 focus:ring-[#15594B]" />
             </label>
             <label className="space-y-1 font-semibold">
               <span>الحضور (اختياري)</span>
-              <input value={attendance} maxLength={500} disabled={resultFieldsDisabled} onChange={(event) => setAttendance(event.target.value)} className="w-full rounded-[9px] border border-[#E1E5DF] p-2 min-h-[44px] text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#15594B]" />
+              <input value={attendance} maxLength={500} disabled={resultFieldsDisabled} onChange={(event) => setAttendance(event.target.value)} className="w-full rounded-[9px] border border-[#E1E5DF] p-2 min-h-[44px] text-base focus:outline-none focus:ring-2 focus:ring-[#15594B]" />
             </label>
           </div>
 
@@ -1179,7 +1260,7 @@ export function HearingResultClient({
                 value={decisionDocumentId}
                 onChange={(e) => setDecisionDocumentId(e.target.value)}
                 disabled={resultFieldsDisabled}
-                className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               >
                 <option value="">بدون مستند قرار مرتبط (اختياري)</option>
                 {docsList.map((doc) => (
@@ -1229,6 +1310,9 @@ export function HearingResultClient({
                   onChange={() => setNextDateDisposition('KNOWN')}
                   className="sr-only"
                 />
+                {nextDateDisposition === 'KNOWN' && (
+                  <IconCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                )}
                 <span>نعم، يوجد موعد قادم (تأجيل لتاريخ محدد)</span>
               </label>
 
@@ -1245,9 +1329,15 @@ export function HearingResultClient({
                   value="UNDETERMINED"
                   checked={nextDateDisposition === 'UNDETERMINED'}
                   disabled={resultFieldsDisabled}
-                  onChange={() => setNextDateDisposition('UNDETERMINED')}
+                  onChange={() => {
+                    setNextDateDisposition('UNDETERMINED');
+                    setNextDateValidityError(null);
+                  }}
                   className="sr-only"
                 />
+                {nextDateDisposition === 'UNDETERMINED' && (
+                  <IconCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                )}
                 <span>لم يحدد موعد بعد</span>
               </label>
 
@@ -1264,10 +1354,16 @@ export function HearingResultClient({
                   value="NONE"
                   checked={nextDateDisposition === 'NONE'}
                   disabled={resultFieldsDisabled}
-                  onChange={() => setNextDateDisposition('NONE')}
+                  onChange={() => {
+                    setNextDateDisposition('NONE');
+                    setNextDateValidityError(null);
+                  }}
                   className="sr-only"
                 />
-                <span>لا توجد جلسة أخرى (حكم منهي للخصومة)</span>
+                {nextDateDisposition === 'NONE' && (
+                  <IconCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                )}
+                <span>لا توجد جلسة أخرى (انتهت الدعوى / حجز للحكم)</span>
               </label>
             </div>
 
@@ -1277,27 +1373,34 @@ export function HearingResultClient({
                 <label htmlFor="next-hearing-date-input" className="block font-bold text-[#182E2A] mb-1">
                   تاريخ الجلسة القادمة <span className="text-red-600">*</span>
                 </label>
-                <input
+                <ArabicDateField
                   id="next-hearing-date-input"
                   name="nextHearingDate"
-                  type="date"
-                  dir="ltr"
                   required
                   value={nextHearingDate}
-                  onChange={(e) => {
-                    setNextHearingDate(e.target.value);
+                  onChange={(nextIso) => {
+                    setNextHearingDate(nextIso);
                     if (validationField === 'nextHearingDate') setValidationField(null);
                   }}
+                  onValidityChange={(isValid, err) => {
+                    setNextDateValidityError(isValid ? null : (err ?? 'تاريخ الجلسة القادمة غير صالح.'));
+                    if (isValid && validationField === 'nextHearingDate') {
+                      setValidationField(null);
+                      setValidationError(null);
+                    }
+                  }}
+                  showErrorTrigger={dateErrorTrigger}
                   disabled={resultFieldsDisabled}
                   min={hearingDate}
-                  aria-invalid={validationField === 'nextHearingDate'}
-                  aria-describedby={validationField === 'nextHearingDate' ? 'hearing-result-validation-error' : undefined}
-                  data-testid="next-hearing-date-input"
-                  className="w-full sm:w-64 p-2 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                  ariaInvalid={validationField === 'nextHearingDate'}
+                  ariaDescribedBy={validationField === 'nextHearingDate' ? 'hearing-result-validation-error' : undefined}
+                  dataTestId="next-hearing-date-input"
+                  className="w-full sm:w-72"
+                  inputClassName="p-2 border-[#74877E] text-base text-[#182E2A]"
                 />
                 <label className="mt-2 block font-bold text-[#182E2A]">
                   وقت الجلسة القادمة (اختياري)
-                  <input type="time" dir="ltr" value={nextHearingTime} disabled={resultFieldsDisabled} onChange={(event) => setNextHearingTime(event.target.value)} className="mt-1 block min-h-[44px] w-full rounded-[9px] border border-[#E1E5DF] p-2 sm:w-64 text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#15594B]" />
+                  <input type="time" dir="ltr" value={nextHearingTime} disabled={resultFieldsDisabled} onChange={(event) => setNextHearingTime(event.target.value)} className="mt-1 block min-h-[44px] w-full rounded-[9px] border border-[#E1E5DF] p-2 sm:w-64 text-base focus:outline-none focus:ring-2 focus:ring-[#15594B]" />
                 </label>
               </div>
             )}
@@ -1309,7 +1412,7 @@ export function HearingResultClient({
               <div className="space-y-0.5">
                 <h2 className="font-bold text-[#182E2A]">مهام المتابعة الناتجة عن الجلسة (اختياري)</h2>
                 <p className="text-xs text-[#586B65]">
-                  مهام عمل تنشأ ذرياً وتكلف للمكتب لمتابعة إجراءات الجلسة
+                  مهام عمل تُسجّل مع نتيجة الجلسة لمتابعة الإجراءات المطلوبة
                 </p>
               </div>
               <button
@@ -1360,7 +1463,7 @@ export function HearingResultClient({
                           aria-invalid={validationField === 'tasks' && !task.title.trim()}
                           aria-describedby={validationField === 'tasks' && !task.title.trim() ? 'hearing-result-validation-error' : undefined}
                           data-testid={`task-title-${idx}`}
-                          className="w-full p-2 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                          className="w-full p-2 bg-white border border-[#E1E5DF] rounded-[9px] text-base text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
                         />
                       </div>
 
@@ -1368,16 +1471,27 @@ export function HearingResultClient({
                         <label htmlFor={`task-due-${task.id}`} className="block text-[11px] font-semibold text-[#182E2A]">
                           تاريخ الاستحقاق (اختياري)
                         </label>
-                        <input
+                        <ArabicDateField
                           id={`task-due-${task.id}`}
-                          type="date"
-                          dir="ltr"
                           name={`task_due_${idx}`}
                           value={task.dueDate}
-                          onChange={(e) => handleUpdateTaskDue(task.id, e.target.value)}
+                          onChange={(nextIso) => handleUpdateTaskDue(task.id, nextIso)}
+                          onValidityChange={(isValid, err) => {
+                            setTaskDateValidityErrors((prev) => {
+                              if (isValid) {
+                                if (!(task.id in prev)) return prev;
+                                const next = { ...prev };
+                                delete next[task.id];
+                                return next;
+                              }
+                              const msg = err ?? 'تاريخ استحقاق المهمة غير صالح.';
+                              return prev[task.id] === msg ? prev : { ...prev, [task.id]: msg };
+                            });
+                          }}
+                          showErrorTrigger={dateErrorTrigger}
                           disabled={resultFieldsDisabled}
-                          data-testid={`task-due-${idx}`}
-                          className="w-full p-2 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                          dataTestId={`task-due-${idx}`}
+                          inputClassName="p-2 border-[#74877E] text-base text-[#182E2A]"
                         />
                       </div>
                     </div>
@@ -1387,23 +1501,77 @@ export function HearingResultClient({
             )}
           </div>
 
-          {/* Live Pre-Save Confirmation Banner (Mandatory T08-TC-02 & T08-TC-07) */}
-          <div
-            role="region"
-            aria-label="ملخص ما قبل الحفظ"
-            aria-live="polite"
-            data-testid="presave-summary-banner"
-            className="p-4 bg-teal-50 border-2 border-[#15594B]/30 rounded-[8px] text-[#15594B] space-y-1 shadow-xs"
-          >
-            <div className="flex items-center gap-2 font-bold text-xs sm:text-sm">
-              <span className="text-sm sm:text-base text-[#182E2A] font-bold">
-                «{summaryText}»
-              </span>
+          {/* Live Pre-Save Outcome Summary Card */}
+          {outcomeSummary && outcomeSummary.mode === 'outcome' && (
+            <div
+              role="region"
+              aria-label="ملخص الجلسة قبل الحفظ"
+              data-testid="presave-summary-banner"
+              className="rounded-[12px] border border-[#D7E0D9] bg-[#E9F3ED]/65 text-[#162E2A] overflow-hidden"
+            >
+              <div className="px-4 py-2.5 border-b border-[#D7E0D9] flex items-center gap-2 text-sm font-bold text-[#162E2A]">
+                <IconGavel className="w-4 h-4 text-[#15594B] shrink-0" aria-hidden="true" />
+                <span>ملخص الجلسة</span>
+              </div>
+              <dl className="divide-y divide-[#D7E0D9] text-sm">
+                {outcomeSummary.decision && (
+                  <div className="px-4 py-3 flex items-start gap-2.5">
+                    <IconGavel className="w-4 h-4 text-[#586E68] shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <dt className="text-sm font-semibold text-[#586E68]">القرار</dt>
+                      <dd className="font-semibold text-[#162E2A] [overflow-wrap:anywhere] whitespace-pre-wrap">
+                        <bdi dir="auto">{outcomeSummary.decision}</bdi>
+                      </dd>
+                    </div>
+                  </div>
+                )}
+                {outcomeSummary.nextHearing && (
+                  <div className="px-4 py-3 flex items-start gap-2.5">
+                    <IconCalendar className="w-4 h-4 text-[#586E68] shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <dt className="text-sm font-semibold text-[#586E68]">الجلسة القادمة</dt>
+                      <dd className="text-[#162E2A] flex flex-wrap items-center gap-x-2 gap-y-0.5 [overflow-wrap:anywhere]">
+                        <span className="font-semibold">{outcomeSummary.nextHearing.dateLabel}</span>
+                        <span aria-hidden="true" className="text-[#586E68]">·</span>
+                        <span className={outcomeSummary.nextHearing.isTimeUnknown ? 'text-[#586E68]' : 'font-medium'}>
+                          {outcomeSummary.nextHearing.isTimeUnknown
+                            ? outcomeSummary.nextHearing.timeLabel
+                            : renderArabicTimeLabel(outcomeSummary.nextHearing.timeLabel)}
+                        </span>
+                      </dd>
+                    </div>
+                  </div>
+                )}
+                {outcomeSummary.tasks.length > 0 && outcomeSummary.taskCountLabel && (
+                  <div className="px-4 py-3 flex items-start gap-2.5">
+                    <IconTask className="w-4 h-4 text-[#586E68] shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <dt className="text-sm font-semibold text-[#586E68]">
+                        مهام المتابعة ({outcomeSummary.taskCountLabel})
+                      </dt>
+                      <dd>
+                        <ul className="space-y-1 list-disc ps-5 text-[#162E2A]">
+                          {outcomeSummary.tasks.map((task) => (
+                            <li key={task.id} className="[overflow-wrap:anywhere]">
+                              <span className="font-medium">
+                                <bdi dir="auto">{task.title}</bdi>
+                              </span>
+                              {task.dueDateLabel && (
+                                <span className="text-sm text-[#586E68]">
+                                  {' — '}
+                                  {task.dueDateLabel}
+                                </span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </dd>
+                    </div>
+                  </div>
+                )}
+              </dl>
             </div>
-            <p className="text-[11px] text-[#586B65] leading-relaxed">
-              عملية ذرية واحدة تضمن تحديث حالة الجلسة وإضافة الجلسة القادمة والمهام المقترنة معاً.
-            </p>
-          </div>
+          )}
 
           {/* Action Buttons */}
           <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E8F2ED]">
@@ -1424,11 +1592,11 @@ export function HearingResultClient({
               {isSubmitting ? (
                 <>
                   <IconRefresh className="w-4 h-4 animate-spin motion-reduce:animate-none" />
-                  <span>جارٍ الحفظ الذري...</span>
+                  <span>جارٍ الحفظ…</span>
                 </>
               ) : (
                 <>
-                  <span>تأكيد وحفظ النتيجة</span>
+                  <span>حفظ النتيجة</span>
                 </>
               )}
             </button>

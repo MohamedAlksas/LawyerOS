@@ -2,9 +2,14 @@
 
 import React, { useState, useEffect, useId, useRef } from 'react';
 import { useIsomorphicLayoutEffect } from '@/lib/use-isomorphic-layout-effect';
-import NextLink from 'next/link';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
+import { useDiwanPreferences } from '@/components/diwan-preferences';
+import { isFocusableElement } from '@/components/productivity/productivity-ui-types';
+import {
+  InlinePartyCreateDialog,
+  type InlinePartySelectedValue,
+} from '@/components/parties/inline-party-create-dialog';
 import { openMatterAction, updateMatterAction } from '@/modules/matters/matter-actions';
 import { searchPartiesAction } from '@/modules/parties/actions';
 import {
@@ -21,6 +26,7 @@ import {
   getCairoTodayDate,
   isAuthRecoveryCode,
 } from './matter-ui-types';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 interface OptionItem {
   id: string;
@@ -80,6 +86,8 @@ export function MatterForm({
   lookupError,
 }: MatterFormProps) {
   const router = useRouter();
+  const pathname = usePathname();
+  const { showToast } = useDiwanPreferences();
   const isEdit = Boolean(initialMatter);
   const draft = useFormDraft<MatterDraft>(
     ownerId, initialMatter ? `/matters/${initialMatter.id}/edit` : '/matters/new',
@@ -114,9 +122,13 @@ export function MatterForm({
   const [operationPending, setOperationPending] = useState(Boolean(restored?.operation));
   const [isDirty, setIsDirty] = useState(restored?.isDirty ?? false);
 
-  // C17: Client Selection with Server-Backed Normalized Search
+  // C17: Client Selection with Server-Backed Normalized Search + Inline Creation
   const [selectedClientId, setSelectedClientId] = useState(restored?.selectedClientId ?? '');
   const [selectedClientObj, setSelectedClientObj] = useState<ClientOptionItem | null>(restored?.selectedClientObj ?? null);
+  const [selectedClientSource, setSelectedClientSource] = useState<'created' | 'existing' | null>(null);
+  const [showInlineCreateClient, setShowInlineCreateClient] = useState(false);
+  const [inlineClientEpoch, setInlineClientEpoch] = useState(0);
+  const [inlineClientFocusSeq, setInlineClientFocusSeq] = useState(0);
   const [clientSearchQuery, setClientSearchQuery] = useState('');
   const [partiesList, setPartiesList] = useState<ClientOptionItem[]>(parties);
   const [isSearchingClient, setIsSearchingClient] = useState(false);
@@ -126,6 +138,11 @@ export function MatterForm({
   const [clientSearchTotalPages, setClientSearchTotalPages] = useState(1);
   const searchGenRef = useRef(0);
   const clientSearchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const inlineClientTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const clientSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const removeClientBtnRef = useRef<HTMLButtonElement | null>(null);
+  const clientCardRef = useRef<HTMLDivElement | null>(null);
+  const shouldRestoreInlineClientFocusRef = useRef(true);
   const prevMatterRef = useRef(initialMatter);
   const submitMutexRef = useRef(false);
 
@@ -213,7 +230,7 @@ export function MatterForm({
       }
     } catch {
       if (gen === searchGenRef.current) {
-        setClientSearchError('حدث خطأ أثناء الاتصال بالخادم للبحث عن الأطراف.');
+        setClientSearchError('حدث خطأ أثناء الاتصال للبحث عن الأطراف.');
       }
     } finally {
       if (gen === searchGenRef.current) {
@@ -242,6 +259,57 @@ export function MatterForm({
   };
 
   const selectedClient = selectedClientObj || partiesList.find((p) => p.id === selectedClientId) || parties.find((p) => p.id === selectedClientId);
+
+  const openInlineClientDialog = (triggerEl: HTMLButtonElement | null) => {
+    inlineClientTriggerRef.current = triggerEl;
+    shouldRestoreInlineClientFocusRef.current = true;
+    setInlineClientEpoch((ep) => ep + 1);
+    setShowInlineCreateClient(true);
+  };
+
+  useEffect(() => {
+    if (inlineClientFocusSeq === 0 || showInlineCreateClient || !selectedClientId) return;
+    let rafId: number | null = null;
+    const timeoutId = setTimeout(() => {
+      rafId = requestAnimationFrame(() => {
+        const target = isFocusableElement(removeClientBtnRef.current)
+          ? removeClientBtnRef.current
+          : clientCardRef.current;
+        if (isFocusableElement(target)) {
+          target.focus();
+        }
+      });
+    }, 0);
+    return () => {
+      clearTimeout(timeoutId);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [inlineClientFocusSeq, selectedClientId, showInlineCreateClient]);
+
+  const handleInlineClientSelected = (
+    party: InlinePartySelectedValue,
+    source: 'created' | 'existing'
+  ) => {
+    if (clientSearchTimerRef.current) clearTimeout(clientSearchTimerRef.current);
+    searchGenRef.current += 1;
+    setIsSearchingClient(false);
+    setClientSearchError(null);
+    setSelectedClientId(party.id);
+    setSelectedClientObj(party);
+    setSelectedClientSource(source);
+    setPartiesList((prev) => [party, ...prev.filter((item) => item.id !== party.id)]);
+    setIsDirty(true);
+    shouldRestoreInlineClientFocusRef.current = false;
+    setShowInlineCreateClient(false);
+    setInlineClientFocusSeq((seq) => seq + 1);
+    requestAnimationFrame(() => {
+      showToast(
+        source === 'created'
+          ? 'تم حفظ الموكل في دليل الأطراف واختياره للملف'
+          : 'تم اختيار الموكل المسجّل مسبقاً'
+      );
+    });
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -326,7 +394,7 @@ export function MatterForm({
           setSessionExpired(true);
           setOperationPending(true);
           setGeneralError(
-            'انتهت صلاحية الجلسة أو يلزم استكمال التحقق أثناء تحرير النموذج. تم تجميد العملية الأصلية والحفاظ على البيانات في الذاكرة؛ سجّل الدخول في نافذة جديدة ثم أعد محاولة الحفظ الأصلية.'
+            'انتهت صلاحية الجلسة أو يلزم استكمال التحقق أثناء تحرير النموذج. البيانات ما زالت في هذه الصفحة فقط ولم يتأكد حفظها بعد — لا تغلق الصفحة؛ سجّل الدخول في نافذة جديدة ثم أعد محاولة الحفظ الأصلية.'
           );
         } else if (res.code === 'CONCURRENCY_CONFLICT') {
           // The server definitively rejected the operation: a newer version exists.
@@ -344,9 +412,9 @@ export function MatterForm({
           setOperationPending(true);
           setGeneralError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
+              ? 'الطلب لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
               : res.error ||
-                'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية الأصلية مجمّدة؛ أعد المحاولة أو ابدأ تعديلاً جديداً بعد التحقق من النتيجة.'
+                'تعذّر تأكيد الحفظ. أعد المحاولة بنفس الطلب، وتحقق من النتيجة قبل بدء تعديل جديد.'
           );
         } else {
           // Definitive validation rejection: the transaction rolled back.
@@ -414,7 +482,7 @@ export function MatterForm({
             <span>تعذر تحميل بعض البيانات المرجعية بالكامل</span>
           </div>
           <p className="leading-relaxed">
-            حدث خطأ أثناء استرجاع دوائر التخصص أو أماكن الحفظ من الخادم. يمكنك إعادة تحميل الصفحة.
+            حدث خطأ أثناء استرجاع دوائر التخصص أو أماكن الحفظ. يمكنك إعادة تحميل الصفحة.
           </p>
           <button
             type="button"
@@ -459,7 +527,7 @@ export function MatterForm({
           className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-amber-900 space-y-3"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
-            <span>تعارض في التعديل المتزامن (تحديث أحدث متوفر)</span>
+            <span>البيانات اتعدلت من شاشة تانية</span>
           </div>
           <p className="text-xs leading-relaxed">
             تم تعديل بيانات هذا الملف من نافذة أخرى أو مستخدم آخر أثناء تحريرك للبيانات. للحفاظ على سلامة القيود، يرجى تحديث الصفحة لمراجعة أحدث التعديلات ثم إعادة الحفظ.
@@ -493,7 +561,7 @@ export function MatterForm({
             <span>انتهت صلاحية الجلسة أو تم إلغاؤها أثناء تحرير النموذج</span>
           </div>
           <p className="text-xs leading-relaxed">
-            تم الحفاظ على كافة البيانات والتعديلات المدخلة في ذاكرة الصفحة دون فقدان. يرجى تسجيل الدخول في نافذة جديدة لتجديد الجلسة ثم العودة هنا والضغط على زر &quot;إعادة محاولة الحفظ&quot; لإتمام العملية الأصلية.
+            البيانات ما زالت في هذه الصفحة فقط ولم يتأكد حفظها بعد — لا تغلق الصفحة. يرجى تسجيل الدخول في نافذة جديدة ثم العودة هنا والضغط على زر &quot;إعادة محاولة الحفظ&quot; لإتمام الطلب الأصلي.
           </p>
           <div className="flex items-center gap-3 pt-1">
             <a
@@ -530,7 +598,7 @@ export function MatterForm({
             <span>العملية الأصلية معلّقة بانتظار نتيجة مؤكدة</span>
           </div>
           <p className="text-xs leading-relaxed">
-            أُبقيت العملية الأصلية بنفس المفتاح ونفس البيانات المجمّدة. الحقول معطّلة حتى تتأكد النتيجة؛
+            تم إبقاء الطلب الأصلي بنفس بياناته، والحقول معطّلة حتى تتأكد النتيجة؛
             إعادة المحاولة لا تنشئ عملية مكررة. إذا كنت تريد اعتماد تعديلات جديدة بدلاً منها، ابدأ تعديلاً جديداً صراحةً.
           </p>
           <div className="flex flex-wrap items-center gap-2">
@@ -670,16 +738,14 @@ export function MatterForm({
               <label htmlFor={`${formId}-openingDate`} className="block text-xs font-bold text-[#182E2A]">
                 تاريخ فتح الملف بالمكتب
               </label>
-              <input
+              <ArabicDateField
                 id={`${formId}-openingDate`}
-                type="date"
-                dir="ltr"
                 value={openingDate}
-                onChange={(e) => setOpeningDate(e.target.value)}
-                data-testid="matter-opening-date-input"
-                aria-invalid={Boolean(fieldErrors.openingDate)}
-                aria-describedby={fieldErrors.openingDate ? `${formId}-openingDate-error` : undefined}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                onChange={setOpeningDate}
+                dataTestId="matter-opening-date-input"
+                ariaInvalid={Boolean(fieldErrors.openingDate)}
+                ariaDescribedBy={fieldErrors.openingDate ? `${formId}-openingDate-error` : undefined}
+                inputClassName="text-base sm:text-sm border-[#74877E] text-[#182E2A]"
               />
               {fieldErrors.openingDate && <p id={`${formId}-openingDate-error`} className="text-xs text-red-700">{fieldErrors.openingDate}</p>}
             </div>
@@ -724,16 +790,14 @@ export function MatterForm({
               <label htmlFor={`${formId}-closingDate`} className="block text-xs font-bold text-[#182E2A]">
                 تاريخ إغلاق الملف
               </label>
-              <input
+              <ArabicDateField
                 id={`${formId}-closingDate`}
-                type="date"
-                dir="ltr"
                 value={closingDate}
-                onChange={(e) => setClosingDate(e.target.value)}
-                data-testid="matter-closing-date-input"
-                aria-invalid={Boolean(fieldErrors.closingDate)}
-                aria-describedby={fieldErrors.closingDate ? `${formId}-closingDate-error` : undefined}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                onChange={setClosingDate}
+                dataTestId="matter-closing-date-input"
+                ariaInvalid={Boolean(fieldErrors.closingDate)}
+                ariaDescribedBy={fieldErrors.closingDate ? `${formId}-closingDate-error` : undefined}
+                inputClassName="text-base sm:text-sm border-[#74877E] text-[#182E2A]"
               />
               {fieldErrors.closingDate && <p id={`${formId}-closingDate-error`} className="text-xs text-red-700">{fieldErrors.closingDate}</p>}
             </div>
@@ -758,99 +822,154 @@ export function MatterForm({
 
             {selectedClient ? (
               <div
+                ref={clientCardRef}
+                tabIndex={-1}
                 data-testid="selected-client-card"
-                className="flex items-center justify-between p-3 bg-emerald-50 border border-emerald-200 rounded-[9px]"
+                className="flex flex-wrap items-center justify-between gap-2 p-3 bg-emerald-50 border border-emerald-200 rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
-                <div className="flex items-center gap-2">
-                  <div>
-                    <span className="text-sm font-bold text-emerald-900 block">
-                      {selectedClient.name}
-                    </span>
-                    {selectedClient.primaryPhone && (
-                      <bdi dir="ltr" className="text-xs text-emerald-700 font-mono">
-                        {selectedClient.primaryPhone}
-                      </bdi>
-                    )}
-                  </div>
+                <div className="min-w-0 flex-1 space-y-1 [overflow-wrap:anywhere]">
+                  <span className="text-sm font-bold text-emerald-900 block">
+                    {selectedClient.name}
+                  </span>
+                  {selectedClient.primaryPhone && (
+                    <bdi dir="ltr" className="text-xs text-emerald-700 font-mono block w-fit">
+                      {selectedClient.primaryPhone}
+                    </bdi>
+                  )}
+                  {selectedClientSource === 'created' && (
+                    <p
+                      data-testid="inline-created-client-note"
+                      className="text-xs text-emerald-900"
+                    >
+                      تم حفظ الموكل في دليل الأطراف واختياره لهذا الملف. لو ألغيت فتح الملف يظل محفوظاً في دليل الأطراف.
+                    </p>
+                  )}
                 </div>
 
                 <button
+                  ref={removeClientBtnRef}
                   type="button"
                   data-testid="remove-selected-client-button"
                   onClick={() => {
                     setSelectedClientId('');
                     setSelectedClientObj(null);
+                    setSelectedClientSource(null);
                     setIsDirty(true);
+                    requestAnimationFrame(() => clientSearchInputRef.current?.focus());
                   }}
-                  className="text-xs font-semibold text-red-700 hover:text-red-900 px-2 py-1 rounded min-h-[44px]"
+                  className="text-xs font-semibold text-red-700 hover:text-red-900 px-3 py-1.5 rounded-[9px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
                 >
                   إزالة واختيار موكل آخر
                 </button>
               </div>
             ) : (
               <div className="space-y-3">
-                <input
-                  type="text"
-                  value={clientSearchQuery}
-                  onChange={(e) => handleClientSearchChange(e.target.value)}
-                  placeholder="ابحث عن موكل بالاسم (يدعم التوحيد اللغوي للألف والهمزة)..."
-                  aria-label="البحث عن موكل في دليل الأطراف"
-                  data-testid="client-search-input"
-                  className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
-                />
+                <div className="space-y-1">
+                  <label htmlFor={`${formId}-clientSearch`} className="block text-xs font-bold text-[#182E2A]">
+                    البحث عن موكل في دليل الأطراف
+                  </label>
+                  <input
+                    ref={clientSearchInputRef}
+                    id={`${formId}-clientSearch`}
+                    type="text"
+                    value={clientSearchQuery}
+                    onChange={(e) => handleClientSearchChange(e.target.value)}
+                    placeholder="ابحث باسم الموكل"
+                    data-testid="client-search-input"
+                    className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                  />
+                </div>
 
                 {isSearchingClient ? (
-                  <p className="text-xs text-[#586B65] italic">جارٍ البحث في دليل الأطراف...</p>
-                ) : clientSearchError ? (
-                  <p className="text-xs text-red-600 font-medium">{clientSearchError}</p>
-                ) : partiesList.length === 0 ? (
-                  <p className="text-xs text-[#586B65] italic">
-                    لم يتم العثور على أطراف مطابقة للبحث. يمكنك حفظ الملف كمسودة أو{' '}
-                    <NextLink
-                      href="/parties/new"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-[#15594B] underline font-bold inline-flex items-center min-h-[44px]"
-                    >
-                      إضافة طرف جديد في نافذة جديدة ↗
-                    </NextLink>
-                    {' '}ثم العودة لهذه الصفحة لاختياره (تبقى المسودة الحالية في الذاكرة).
+                  <p role="status" aria-live="polite" className="text-xs text-[#586B65] italic">
+                    جارٍ البحث في دليل الأطراف...
                   </p>
+                ) : clientSearchError ? (
+                  <div
+                    role="alert"
+                    data-testid="client-search-error"
+                    className="p-3 bg-red-50 border border-red-200 rounded-[9px] text-xs text-[#A4262C] flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <span className="font-semibold [overflow-wrap:anywhere]">{clientSearchError}</span>
+                    <button
+                      type="button"
+                      data-testid="retry-client-search-button"
+                      onClick={() => void runClientSearch(clientSearchQuery, clientSearchPage)}
+                      className="px-3 py-1.5 bg-white border border-red-300 text-[#A4262C] font-bold rounded-[9px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
+                    >
+                      إعادة البحث
+                    </button>
+                  </div>
+                ) : partiesList.length === 0 ? (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="client-search-empty-state"
+                    className="p-3 bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] text-xs text-[#586B65] flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <span className="[overflow-wrap:anywhere]">
+                      {clientSearchQuery.trim()
+                        ? 'لم يتم العثور على أطراف مطابقة للبحث. يمكنك حفظ الملف كمسودة أو إضافة موكل جديد مباشرة دون مغادرة الصفحة.'
+                        : 'لا يوجد أطراف مسجلون في الدليل بعد. يمكنك حفظ الملف كمسودة أو إضافة موكل جديد مباشرة.'}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="open-inline-create-client-button"
+                      onClick={(e) => openInlineClientDialog(e.currentTarget)}
+                      className="px-3.5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white font-bold rounded-[9px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-1"
+                    >
+                      إضافة موكل جديد
+                    </button>
+                  </div>
                 ) : (
-                  <div className="max-h-48 overflow-y-auto divide-y divide-[#E8F2ED] border border-[#E1E5DF] rounded-[9px]">
-                    {partiesList.map((p) => (
+                  <div className="space-y-2">
+                    <div className="max-h-48 overflow-y-auto divide-y divide-[#E8F2ED] border border-[#E1E5DF] rounded-[9px]">
+                      {partiesList.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          data-testid={`select-client-option-${p.id}`}
+                          onClick={() => {
+                            if (clientSearchTimerRef.current) clearTimeout(clientSearchTimerRef.current);
+                            searchGenRef.current++;
+                            setSelectedClientId(p.id);
+                            setSelectedClientObj(p);
+                            setSelectedClientSource('existing');
+                            setIsDirty(true);
+                          }}
+                          className="w-full text-right p-2.5 text-xs hover:bg-[#F7F8F5] flex flex-wrap items-center justify-between gap-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#15594B]"
+                        >
+                          <span className="font-bold text-[#182E2A] min-w-0 [overflow-wrap:anywhere]">{p.name}</span>
+                          {p.primaryPhone ? (
+                            <bdi dir="ltr" className="font-mono text-[#586B65] shrink-0">
+                              {p.primaryPhone}
+                            </bdi>
+                          ) : (
+                            <span className="text-[#586B65] shrink-0">بدون هاتف</span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs text-[#586B65]">لم تجد الموكل المطلوب ضمن النتائج؟</span>
                       <button
-                        key={p.id}
                         type="button"
-                        data-testid={`select-client-option-${p.id}`}
-                        onClick={() => {
-                          if (clientSearchTimerRef.current) clearTimeout(clientSearchTimerRef.current);
-                          searchGenRef.current++;
-                          setSelectedClientId(p.id);
-                          setSelectedClientObj(p);
-                          setIsDirty(true);
-                        }}
-                        className="w-full text-right p-2.5 text-xs hover:bg-[#F7F8F5] flex items-center justify-between transition-colors min-h-[44px]"
+                        data-testid="open-inline-create-client-button"
+                        onClick={(e) => openInlineClientDialog(e.currentTarget)}
+                        className="px-3.5 py-2 bg-white hover:bg-[#E8F2ED] border border-[#15594B] text-[#15594B] font-bold rounded-[9px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                       >
-                        <span className="font-bold text-[#182E2A]">{p.name}</span>
-                        {p.primaryPhone ? (
-                          <bdi dir="ltr" className="font-mono text-[#586B65]">
-                            {p.primaryPhone}
-                          </bdi>
-                        ) : (
-                          <span className="text-[#586B65]">بدون هاتف</span>
-                        )}
+                        إضافة موكل جديد
                       </button>
-                    ))}
+                    </div>
                   </div>
                 )}
                 {clientSearchQuery.trim() && clientSearchTotalCount > 0 && (
-                  <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-[#586B65]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-[#586B65]">
                     <span data-testid="client-search-count">
                       عرض {partiesList.length} من {clientSearchTotalCount} — صفحة {clientSearchPage} من{' '}
                       {clientSearchTotalPages}
                     </span>
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       <button
                         type="button"
                         disabled={clientSearchPage <= 1 || isSearchingClient}
@@ -988,6 +1107,34 @@ export function MatterForm({
           </button>
         </div>
       </form>
+
+      {!isEdit && showInlineCreateClient && (
+        <InlinePartyCreateDialog
+          key={`${ownerId}:inline-client:${pathname ?? 'matter-new'}:${inlineClientEpoch}`}
+          isOpen={showInlineCreateClient}
+          ownerId={ownerId}
+          roleContext="CLIENT"
+          formContext="matter-new"
+          initialName={clientSearchQuery.trim()}
+          instanceToken={inlineClientEpoch}
+          returnFocusRef={inlineClientTriggerRef}
+          shouldRestoreFocusRef={shouldRestoreInlineClientFocusRef}
+          onClose={() => {
+            setShowInlineCreateClient(false);
+            if (shouldRestoreInlineClientFocusRef.current) {
+              const trigger = inlineClientTriggerRef.current;
+              requestAnimationFrame(() => {
+                if (trigger?.isConnected) {
+                  trigger.focus();
+                } else {
+                  clientSearchInputRef.current?.focus();
+                }
+              });
+            }
+          }}
+          onPartySelected={handleInlineClientSelected}
+        />
+      )}
     </div>
   );
 }

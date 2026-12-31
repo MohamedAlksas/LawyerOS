@@ -147,20 +147,6 @@ export const COURT_ROLL_SHEET_CSS = `
   line-height: 1.35;
   color: #000000;
 }
-.court-roll-sheet .court-roll-lawyer {
-  margin: 0.5mm 0 0 0;
-  font-size: 10pt;
-  font-weight: 700;
-  line-height: 1.35;
-  color: #000000;
-}
-.court-roll-sheet .court-roll-contact {
-  margin: 0.8mm 0 0 0;
-  font-size: 8pt;
-  font-weight: 400;
-  line-height: 1.35;
-  color: #000000;
-}
 .court-roll-sheet .court-roll-period {
   margin: 2mm 0 0 0;
   font-size: 11pt;

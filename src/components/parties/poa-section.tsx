@@ -9,7 +9,10 @@ import { isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
 import { ConfirmModal } from '@/components/confirm-modal';
 import { DOCUMENT_TYPE_LABELS_AR } from '@/modules/documents/document-types';
-import { getLinkableDocumentScanBadgeClass } from '@/components/documents/document-ui-helpers';
+import {
+  getLinkableDocumentScanBadgeClass,
+  shouldShowEverydayScanAlert,
+} from '@/components/documents/document-ui-helpers';
 import {
   LinkableDocumentSummary,
   PoAType,
@@ -22,6 +25,7 @@ import {
   POA_REVIEW_STATUS_CONFIG,
   formatCairoDateOnly,
 } from './party-types';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 interface PoaSectionProps {
   ownerId: string;
@@ -458,14 +462,12 @@ export function PoaSection({
               <label htmlFor="issueDate" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 تاريخ الإصدار (اختياري)
               </label>
-              <input
+              <ArabicDateField
                 id="issueDate"
-                data-testid="poa-date-input"
-                type="date"
-                dir="ltr"
+                dataTestId="poa-date-input"
                 value={issueDate}
-                onChange={(e) => setIssueDate(e.target.value)}
-                className="w-full px-3 py-2 rounded-[9px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                onChange={setIssueDate}
+                inputClassName="border-[#74877E] text-base sm:text-sm text-[#182E2A]"
               />
             </div>
           </div>
@@ -673,13 +675,14 @@ export function PoaSection({
                       <bdi className="[overflow-wrap:anywhere]">
                         {poa.linkedDocument?.title ?? 'عرض المستند المرتبط'}
                       </bdi>
-                      {poa.linkedDocument?.scanStatusLabel && (
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(poa.linkedDocument)}`}
-                        >
-                          {poa.linkedDocument.scanStatusLabel}
-                        </span>
-                      )}
+                      {poa.linkedDocument?.scanStatusLabel &&
+                        shouldShowEverydayScanAlert(poa.linkedDocument.scanStatus) && (
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(poa.linkedDocument)}`}
+                          >
+                            {poa.linkedDocument.scanStatusLabel}
+                          </span>
+                        )}
                     </Link>
                   </div>
                 )}

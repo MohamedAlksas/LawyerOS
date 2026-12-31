@@ -153,7 +153,7 @@ export const QUEUE_STATUS_META: Record<
     badgeClass: 'bg-red-50 text-[#A4262C] border-red-300',
   },
   DUPLICATE_WARNING: {
-    label: 'تنبيه تطابق بصمة الملف',
+    label: 'تنبيه: هذا الملف موجود بالفعل',
     badgeClass: 'bg-[#FBF3DF] text-[#805C24] border-[#EACA88]',
   },
   CANCELLED: {
@@ -200,6 +200,19 @@ export function getScanStatusBadgeClassFromLabel(label: string): string {
     return SCAN_STATUS_BADGE_CLASSES.NOT_SCANNED_POLICY;
   }
   return SCAN_STATUS_BADGE_CLASSES.PENDING;
+}
+
+/**
+ * Everyday list views and linked document chips only surface a scan-status badge
+ * when a document is NOT under the normal initial deferred policy (ADR 0003) and
+ * NOT cleanly scanned — i.e., pending, rejected/infected, failed, timeout, stale,
+ * or missing version status. Full ADR 0003 status stays visible inside Document Detail
+ * and Operations Status.
+ */
+export function shouldShowEverydayScanAlert(
+  scanStatus: DocumentScanStatus | null | undefined
+): boolean {
+  return scanStatus !== 'NOT_SCANNED_POLICY' && scanStatus !== 'CLEAN';
 }
 
 export function getLinkableDocumentScanBadgeClass(doc?: {

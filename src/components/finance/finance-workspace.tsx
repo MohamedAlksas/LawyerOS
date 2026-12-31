@@ -25,6 +25,7 @@ import {
 } from '@/lib/cairo-date';
 import { parseEgpToPiastres } from '@/lib/egp-money';
 import { EgpAmount } from './finance-ui-helpers';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
 import { DiwanCheckmark } from '@/components/diwan-motion';
 import {
@@ -200,6 +201,20 @@ export function FinanceWorkspace({
   // Approve agreement state
   const [approvingAgreementId, setApprovingAgreementId] = useState<string | null>(null);
   const [approveDate, setApproveDate] = useState(defaultDate);
+  const [dateValidityErrors, setDateValidityErrors] = useState<Record<string, string>>({});
+  const [approveDateErrorTrigger, setApproveDateErrorTrigger] = useState(0);
+  const setDateValidityError = (key: string, isValid: boolean, error: string | null) => {
+    setDateValidityErrors((prev) => {
+      if (isValid) {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      }
+      const msg = error ?? 'تاريخ غير صالح.';
+      return prev[key] === msg ? prev : { ...prev, [key]: msg };
+    });
+  };
   const [approveInstallments, setApproveInstallments] = useState<DraftInstallmentRow[]>([]);
   const [approveIdempotencyKey, setApproveIdempotencyKey] = useState(() => createClientIdempotencyKey());
   const [frozenApprovePayload, setFrozenApprovePayload] = useState<{
@@ -523,7 +538,7 @@ export function FinanceWorkspace({
           setLoadedStatement(null);
           setStatementClientKey('');
           setActivePartyId('');
-          setActionError('تعذر الاتصال بالخادم لتحديث كشف حساب الموكل.');
+          setActionError('تعذر الاتصال لتحديث كشف حساب الموكل.');
           return next;
         } finally {
           if (stmtGen === statementGenRef.current) {
@@ -534,7 +549,7 @@ export function FinanceWorkspace({
       return next;
     } catch {
       if (!controller.signal.aborted && gen === overviewGenRef.current) {
-        setActionError('تعذر الاتصال بالخادم لتحديث البيانات المالية.');
+        setActionError('تعذر الاتصال لتحديث البيانات المالية.');
       }
       return null;
     } finally {
@@ -671,6 +686,7 @@ export function FinanceWorkspace({
 
   const openEditDraftForm = (ag: FeeAgreementDTO) => {
     setApprovingAgreementId(null);
+    setDateValidityErrors({});
     setFrozenApprovePayload(null);
     setEditingAgreementId(ag.id);
     setEditingAgreementVersion(ag.version);
@@ -830,6 +846,7 @@ export function FinanceWorkspace({
   const openApprovePanel = (ag: FeeAgreementDTO) => {
     resetDraftFormState();
     setApprovingAgreementId(ag.id);
+    setDateValidityErrors({});
     setApproveDate(getCairoTodayDateString());
     setFrozenApprovePayload(null);
     setApproveIdempotencyKey(createClientIdempotencyKey());
@@ -941,6 +958,7 @@ export function FinanceWorkspace({
         `تم اعتماد اتفاق الأتعاب وترحيل ${payload.installments.length} استحقاق مالي متوازن.`
       );
       setApprovingAgreementId(null);
+      setDateValidityErrors({});
       if (matchedAg && !frozenPaymentPayload) {
         setPayMatterId(matchedAg.matterId);
         setPayClientId(matchedAg.clientMatterPartyId);
@@ -982,6 +1000,9 @@ export function FinanceWorkspace({
       if (!amt) {
         nextErrors[`inst-amt-${row.key}`] = 'أدخل مبلغاً صحيحاً وموجباً';
       }
+      if (dateValidityErrors[`inst-due-${row.key}`]) {
+        nextErrors[`inst-due-${row.key}`] = dateValidityErrors[`inst-due-${row.key}`];
+      }
       if (amt && row.description.trim()) {
         sum += amt;
         parsedRows.push({
@@ -991,11 +1012,25 @@ export function FinanceWorkspace({
         });
       }
     }
+    if (dateValidityErrors['approve-tx-date']) {
+      nextErrors['approve-tx-date'] = dateValidityErrors['approve-tx-date'];
+    }
 
     if (Object.keys(nextErrors).length > 0) {
+      const hasDateValidityError = Boolean(
+        dateValidityErrors['approve-tx-date'] ||
+          approveInstallments.some((row) => dateValidityErrors[`inst-due-${row.key}`])
+      );
+      if (hasDateValidityError) {
+        setApproveDateErrorTrigger((c) => c + 1);
+      }
       setSessionExpired(false);
       setFieldErrors(nextErrors);
-      setActionError('يجب أن يحتوي كل قسط على وصف صحيح ومبلغ موجب.');
+      setActionError(
+        hasDateValidityError
+          ? 'تحقق من صحة التواريخ المدخلة قبل اعتماد الاتفاق.'
+          : 'يجب أن يحتوي كل قسط على وصف صحيح ومبلغ موجب.'
+      );
       focusFirstErrorTarget(nextErrors);
       return;
     }
@@ -1125,7 +1160,7 @@ export function FinanceWorkspace({
         setSessionExpired(true);
         setFrozenPaymentPayload(payload);
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
-        setActionError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس المفتاح.');
+        setActionError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس الطلب.');
         focusFrozenRetry('retry-payment-button', 'inline-retry-payment-button');
         return;
       }
@@ -1315,7 +1350,7 @@ export function FinanceWorkspace({
       setActiveReceipt(json.data as ReceiptDTO);
     } catch {
       if (!controller.signal.aborted && gen === receiptGenRef.current) {
-        setActionError('تعذر الاتصال بالخادم لعرض الإيصال.');
+        setActionError('تعذر الاتصال لعرض الإيصال.');
       }
     } finally {
       if (gen === receiptGenRef.current) {
@@ -1449,6 +1484,7 @@ export function FinanceWorkspace({
     setLoadedStatement(null);
     setChargeAllocations({});
     setApprovingAgreementId(null);
+    setDateValidityErrors({});
     if (hasUnsavedInput) {
       resetDraftFormState();
       setPayAmountEgp('');
@@ -1533,6 +1569,7 @@ export function FinanceWorkspace({
     setLoadedStatement(null);
     setChargeAllocations({});
     setApprovingAgreementId(null);
+    setDateValidityErrors({});
     if (hasUnsavedInput) {
       resetDraftFormState();
       setPayAmountEgp('');
@@ -2186,17 +2223,15 @@ export function FinanceWorkspace({
                 <label htmlFor="draft-date-input" className="block text-sm font-bold text-[#182E2A]">
                   تاريخ الاتفاق
                 </label>
-                <input
+                <ArabicDateField
                   id="draft-date-input"
-                  data-testid="draft-date-input"
-                  type="date"
-                  dir="ltr"
+                  dataTestId="draft-date-input"
                   required
                   value={draftDate}
-                  aria-invalid={Boolean(fieldErrors['draft-date-input'])}
-                  aria-describedby={fieldErrors['draft-date-input'] ? 'draft-date-input-error' : undefined}
-                  onChange={(e) => setDraftDate(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                  ariaInvalid={Boolean(fieldErrors['draft-date-input'])}
+                  ariaDescribedBy={fieldErrors['draft-date-input'] ? 'draft-date-input-error' : undefined}
+                  onChange={setDraftDate}
+                  inputClassName="border-[#74877E] text-base sm:text-sm text-[#182E2A]"
                 />
                 {fieldErrors['draft-date-input'] && (
                   <p id="draft-date-input-error" className="text-xs text-[#A4262C]">
@@ -2295,7 +2330,7 @@ export function FinanceWorkspace({
               className="p-3 bg-amber-50 border border-amber-200 text-[#805C24] rounded-[9px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2 print:hidden"
             >
               <span>
-                يوجد طلب اعتماد اتفاق أتعاب مجمّد لحمايته من التكرار. يمكنك إعادة المحاولة بنفس الطلب أو بدء طلب جديد.
+                يوجد طلب معلق لاعتماد اتفاق أتعاب لحمايته من التكرار. أعد المحاولة بنفس الطلب أولاً، وتحقق من كشف الحساب قبل بدء طلب جديد.
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -2410,11 +2445,14 @@ export function FinanceWorkspace({
                             Boolean(frozenDraftPayload) ||
                             Boolean(frozenApprovePayload)
                           }
-                          onClick={() =>
-                            approvingAgreementId === ag.id
-                              ? setApprovingAgreementId(null)
-                              : openApprovePanel(ag)
-                          }
+                          onClick={() => {
+                            if (approvingAgreementId === ag.id) {
+                              setApprovingAgreementId(null);
+                              setDateValidityErrors({});
+                            } else {
+                              openApprovePanel(ag);
+                            }
+                          }}
                           className="px-3 py-2 bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-bold rounded-[9px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                         >
                           {approvingAgreementId === ag.id ? 'إلغاء الاعتماد' : 'اعتماد وترحيل'}
@@ -2560,24 +2598,32 @@ export function FinanceWorkspace({
                             <label htmlFor={`inst-due-${row.key}`} className="block text-sm font-semibold text-[#182E2A]">
                               تاريخ الاستحقاق
                             </label>
-                            <input
+                            <ArabicDateField
                               id={`inst-due-${row.key}`}
-                              type="date"
-                              dir="ltr"
                               value={row.dueDate}
-                              aria-invalid={Boolean(fieldErrors[`inst-due-${row.key}`])}
-                              aria-describedby={
-                                fieldErrors[`inst-due-${row.key}`] ? `inst-due-${row.key}-error` : undefined
+                              ariaInvalid={Boolean(fieldErrors[`inst-due-${row.key}`])}
+                              ariaDescribedBy={
+                                fieldErrors[`inst-due-${row.key}`] &&
+                                fieldErrors[`inst-due-${row.key}`] !==
+                                  dateValidityErrors[`inst-due-${row.key}`]
+                                  ? `inst-due-${row.key}-error`
+                                  : undefined
                               }
-                              onChange={(e) =>
+                              onChange={(nextIso) =>
                                 setApproveInstallments((prev) =>
-                                  prev.map((r) => (r.key === row.key ? { ...r, dueDate: e.target.value } : r))
+                                  prev.map((r) => (r.key === row.key ? { ...r, dueDate: nextIso } : r))
                                 )
                               }
-                              className="w-full px-2.5 py-2 border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                              onValidityChange={(isValid, err) =>
+                                setDateValidityError(`inst-due-${row.key}`, isValid, err)
+                              }
+                              showErrorTrigger={approveDateErrorTrigger}
+                              inputClassName="px-2.5 border-[#74877E] text-base sm:text-sm"
                             />
-                            {fieldErrors[`inst-due-${row.key}`] && (
-                              <p id={`inst-due-${row.key}-error`} className="text-xs text-[#A4262C]">
+                            {fieldErrors[`inst-due-${row.key}`] &&
+                              fieldErrors[`inst-due-${row.key}`] !==
+                                dateValidityErrors[`inst-due-${row.key}`] && (
+                              <p id={`inst-due-${row.key}-error`} className="text-[0.875rem] text-[#A4262C]">
                                 {fieldErrors[`inst-due-${row.key}`]}
                               </p>
                             )}
@@ -2587,9 +2633,10 @@ export function FinanceWorkspace({
                               <button
                                 type="button"
                                 aria-label={`حذف القسط رقم ${idx + 1}`}
-                                onClick={() =>
-                                  setApproveInstallments((prev) => prev.filter((r) => r.key !== row.key))
-                                }
+                                onClick={() => {
+                                  setApproveInstallments((prev) => prev.filter((r) => r.key !== row.key));
+                                  setDateValidityError(`inst-due-${row.key}`, true, null);
+                                }}
                                 className="px-2.5 py-2 text-sm text-[#A4262C] border border-red-200 rounded-[9px] min-h-[44px] min-w-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                               >
                                 حذف
@@ -2619,18 +2666,30 @@ export function FinanceWorkspace({
                         <label htmlFor="approve-tx-date" className="font-semibold text-[#182E2A]">
                           تاريخ القيد:
                         </label>
-                        <input
+                        <ArabicDateField
                           id="approve-tx-date"
-                          type="date"
-                          dir="ltr"
+                          required
                           value={approveDate}
-                          aria-invalid={Boolean(fieldErrors['approve-tx-date'])}
-                          aria-describedby={fieldErrors['approve-tx-date'] ? 'approve-tx-date-error' : undefined}
-                          onChange={(e) => setApproveDate(e.target.value)}
-                          className="px-2.5 py-1.5 border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                          ariaInvalid={Boolean(fieldErrors['approve-tx-date'])}
+                          ariaDescribedBy={
+                            fieldErrors['approve-tx-date'] &&
+                            fieldErrors['approve-tx-date'] !==
+                              dateValidityErrors['approve-tx-date']
+                              ? 'approve-tx-date-error'
+                              : undefined
+                          }
+                          onChange={setApproveDate}
+                          onValidityChange={(isValid, err) =>
+                            setDateValidityError('approve-tx-date', isValid, err)
+                          }
+                          showErrorTrigger={approveDateErrorTrigger}
+                          className="w-full sm:w-56"
+                          inputClassName="px-2.5 py-1.5 border-[#74877E] text-base sm:text-sm"
                         />
-                        {fieldErrors['approve-tx-date'] && (
-                          <p id="approve-tx-date-error" className="text-xs text-[#A4262C]">
+                        {fieldErrors['approve-tx-date'] &&
+                          fieldErrors['approve-tx-date'] !==
+                            dateValidityErrors['approve-tx-date'] && (
+                          <p id="approve-tx-date-error" className="text-[0.875rem] text-[#A4262C]">
                             {fieldErrors['approve-tx-date']}
                           </p>
                         )}
@@ -2907,20 +2966,16 @@ export function FinanceWorkspace({
                   <label htmlFor="pay-date-input" className="block text-sm font-bold text-[#182E2A]">
                     تاريخ التحصيل
                   </label>
-                  <input
+                  <ArabicDateField
                     id="pay-date-input"
-                    data-testid="pay-date-input"
-                    type="date"
-                    dir="ltr"
+                    dataTestId="pay-date-input"
                     required
                     disabled={isPostingPayment || Boolean(frozenPaymentPayload)}
                     value={payDate}
-                    aria-invalid={Boolean(fieldErrors['pay-date-input'])}
-                    aria-describedby={fieldErrors['pay-date-input'] ? 'pay-date-input-error' : undefined}
-                    onChange={(e) => {
-                      setPayDate(e.target.value);
-                    }}
-                    className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-60"
+                    ariaInvalid={Boolean(fieldErrors['pay-date-input'])}
+                    ariaDescribedBy={fieldErrors['pay-date-input'] ? 'pay-date-input-error' : undefined}
+                    onChange={setPayDate}
+                    inputClassName="border-[#74877E] text-base sm:text-sm disabled:opacity-60"
                   />
                   {fieldErrors['pay-date-input'] && (
                     <p id="pay-date-input-error" className="text-xs text-[#A4262C]">
@@ -4285,7 +4340,7 @@ export function FinanceWorkspace({
               ? 'توجد تعديلات أو مسودات غير محفوظة. هل تريد متابعة تغيير الملف وتجاهل التعديلات الحالية؟'
               : promptModal.kind === 'confirmClearPartyScope'
               ? 'توجد تعديلات أو مسودات غير محفوظة. هل تريد إزالة نطاق الموكل وعرض كل القضايا مع تجاهل التعديلات الحالية؟'
-              : 'قد تكون الدفعة السابقة قيد المعالجة أو نُفذت على الخادم. هل تريد فعلاً إلغاء إعادة المحاولة وتعديل البيانات بمفتاح طلب جديد؟'}
+              : 'قد تكون الدفعة السابقة قيد المعالجة أو تم تسجيلها بالفعل. تحقّق من كشف الحساب أولاً قبل إلغاء إعادة المحاولة وبدء طلب جديد.'}
           </AccessibleDialogDescription>
               <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E8F2ED]">
                 {promptModal.kind === 'pendingOpAlert' ? (

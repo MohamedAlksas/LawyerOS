@@ -15,6 +15,7 @@ import {
   isUncertainMutationOutcome,
 } from '@/components/productivity/productivity-ui-types';
 import { IconCheck, IconRefresh, IconWarning } from '@/components/stitch-icons';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 function createClientIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -403,18 +404,17 @@ export function OpeningBalanceSection({
             <label htmlFor="open-cutover" className="block text-sm font-semibold text-[#182E2A] mb-1">
               تاريخ القطع الافتتاحي
             </label>
-            <input
+            <ArabicDateField
               id="open-cutover"
-              data-testid="opening-cutover-input"
-              type="date"
-              dir="ltr"
+              dataTestId="opening-cutover-input"
+              required
               disabled={isSubmitting || frozenPayload !== null}
               value={cutoverDate}
-              onChange={(e) => {
-                setCutoverDate(e.target.value);
+              onChange={(nextIso) => {
+                setCutoverDate(nextIso);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              inputClassName="border-[#74877E] text-base sm:text-sm text-[#182E2A] disabled:bg-[#F3F6F8]"
             />
           </div>
 
@@ -610,7 +610,7 @@ export function OpeningBalanceSection({
             className="p-3 rounded-[9px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
           >
             <p className="font-bold">
-              تنبيه: قد يكون الخادم قد سجّل هذا الرصيد الافتتاحي أثناء انقطاع الاتصال. تحقق من السجل المالي قبل إلغاء المحاولة وإصدار مفتاح جديد.
+              تنبيه: قد يكون هذا الرصيد الافتتاحي قد سُجّل أثناء انقطاع الاتصال. أعد المحاولة بنفس الطلب أولاً، وتحقق من السجل المالي قبل إلغاء المحاولة وبدء طلب جديد.
             </p>
             <div className="flex flex-wrap gap-2 justify-end">
               <button

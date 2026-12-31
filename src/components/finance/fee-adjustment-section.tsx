@@ -20,6 +20,7 @@ import {
   isUncertainMutationOutcome,
 } from '@/components/productivity/productivity-ui-types';
 import { IconCheck, IconRefresh, IconWarning } from '@/components/stitch-icons';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 function createClientIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -227,13 +228,13 @@ export function FeeAdjustmentSection({
             window.dispatchEvent(new CustomEvent('lawoffice:recheck-session'));
           }
           setFrozenPayload(payload);
-          setErrorMessage('انتهت صلاحية الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس المفتاح.');
+          setErrorMessage('انتهت صلاحية الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس الطلب.');
           return;
         }
         if (res.status >= 500 || isUncertainMutationOutcome(errCode)) {
           setFrozenPayload(payload);
           setErrorMessage(
-            'انتهت مهلة الاتصال أو لم يصل تأكيد من الخادم. تم حفظ مفتاح منع التكرار للمحاولة الآمنة بنفس البيانات.'
+            'انتهت مهلة الاتصال أو تعذّر تأكيد الحفظ. أعد المحاولة بنفس الطلب أولاً، وتحقق من السجل المالي قبل بدء طلب جديد.'
           );
           return;
         }
@@ -265,7 +266,7 @@ export function FeeAdjustmentSection({
     } catch {
       setFrozenPayload(payload);
       setErrorMessage(
-        'انقطع الاتصال بالخادم أثناء ترحيل التسوية. يمكنك إعادة المحاولة بأمان بنفس مفتاح منع التكرار.'
+        'انقطع الاتصال أثناء ترحيل التسوية. أعد المحاولة بنفس الطلب أولاً لضمان عدم التكرار، وتحقق من السجل المالي قبل بدء طلب جديد.'
       );
     } finally {
       submittingRef.current = false;
@@ -600,15 +601,14 @@ export function FeeAdjustmentSection({
                 >
                   تاريخ التسوية <span className="text-rose-700">*</span>
                 </label>
-                <input
+                <ArabicDateField
                   id="adj-date"
-                  data-testid="adj-date-input"
-                  type="date"
-                  dir="ltr"
+                  dataTestId="adj-date-input"
+                  required
                   disabled={isSubmitting || frozenPayload !== null}
                   value={transactionDate}
-                  onChange={(e) => setTransactionDate(e.target.value)}
-                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
+                  onChange={setTransactionDate}
+                  inputClassName="text-base sm:text-sm border-[#74877E] text-[#182E2A] disabled:bg-[#F3F6F8]"
                 />
               </div>
               <div className="sm:col-span-2">
@@ -672,7 +672,7 @@ export function FeeAdjustmentSection({
                 className="p-3 rounded-[9px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
               >
                 <p className="font-bold">
-                  تنبيه: قد يكون الخادم قد سجّل هذه التسوية أثناء انقطاع الاتصال. تحقق من السجل المالي قبل إلغاء المحاولة وإصدار مفتاح جديد.
+                  تنبيه: قد تكون هذه التسوية قد سُجّلت أثناء انقطاع الاتصال. أعد المحاولة بنفس الطلب أولاً، وتحقق من السجل المالي قبل إلغاء المحاولة وبدء طلب جديد.
                 </p>
                 <div className="flex flex-wrap gap-2 justify-end">
                   <button
@@ -680,7 +680,7 @@ export function FeeAdjustmentSection({
                     onClick={() => setConfirmDiscardFrozen(false)}
                     className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[9px] font-semibold min-h-[44px]"
                   >
-                    الاحتفاظ بالمفتاح
+                    الاحتفاظ بالطلب
                   </button>
                   <button
                     type="button"
@@ -718,7 +718,7 @@ export function FeeAdjustmentSection({
                 {frozenPayload ? (
                   <>
                     <IconRefresh className="w-4 h-4" />
-                    <span>إعادة المحاولة بنفس المفتاح</span>
+                    <span>إعادة المحاولة بنفس الطلب</span>
                   </>
                 ) : (
                   <>

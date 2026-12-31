@@ -10,9 +10,11 @@ import React, {
   useState,
 } from 'react';
 import { clearAllDialogExitGhosts } from './diwan-motion';
+import type { MatterKind } from '@/modules/matters/matter-types';
 
 export interface RecentMatterItem {
   id: string;
+  kind: MatterKind;
   title: string;
   fileCode: string;
   clientName: string;
@@ -272,6 +274,7 @@ export function DiwanPreferencesProvider({ actorKey, children }: DiwanPreference
         if (
           existingFirst &&
           existingFirst.id === item.id &&
+          existingFirst.kind === item.kind &&
           existingFirst.title === item.title &&
           existingFirst.fileCode === item.fileCode &&
           existingFirst.clientName === item.clientName

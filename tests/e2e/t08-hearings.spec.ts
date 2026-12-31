@@ -7,6 +7,7 @@ import { setupTestEncryptionKeys, cleanupPartyFixtures } from '../helpers/party-
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
 import { formatHearingDateDisplay } from '@/components/hearings/hearing-ui-types';
+import { formatIsoToArabicDmy } from '@/lib/arabic-date-input';
 
 /**
  * T08 E2E Browser Test Suite: Hearings, Results, Adjournments, and Follow-ups
@@ -161,7 +162,9 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
     const pending = await prisma.hearing.findFirstOrThrow({ where: { proceedingId: proceeding.id } });
     await page.getByTestId('schedule-hearing-cancel-button').click();
     await page.getByTestId('schedule-hearing-button').click();
-    await expect(page.getByTestId('schedule-hearing-date-input')).toHaveValue(date);
+    await expect(page.getByTestId('schedule-hearing-date-input')).toHaveValue(formatIsoToArabicDmy(date));
+    await expect(page.getByTestId('schedule-hearing-date-input')).toHaveAttribute('data-iso-value', date);
+    await expect(page.locator('input[type="hidden"][name="hearingDate"]')).toHaveValue(date);
     await expect(page.getByTestId('schedule-hearing-date-input')).toBeDisabled();
     await page.getByTestId('schedule-hearing-submit-button').click();
     await expect(page.getByTestId('hearings-count-badge')).toHaveText('1');
@@ -269,11 +272,19 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
     await page.getByLabel('ملخص الجلسة (اختياري)').fill('تأجيل للمذكرات');
     await page.getByLabel('الحضور (اختياري)').fill('حضر وكيل المدعي');
 
-    // Check pre-save mobile confirmation summary
-    await expect(page.getByText(new RegExp(`هتسجل النتيجة، وتضيف جلسة بتاريخ.*${nextHearingDate}.*2.*مهام`, 'i'))).toBeVisible();
+    // Check live structured outcome summary card before saving
+    const summaryCard = page.getByTestId('presave-summary-banner');
+    await expect(summaryCard).toBeVisible();
+    await expect(summaryCard).not.toHaveAttribute('aria-live');
+    await expect(summaryCard).toContainText('ملخص الجلسة');
+    await expect(summaryCard).toContainText(formatHearingDateDisplay(nextHearingDate));
+    await expect(summaryCard).toContainText('10:30');
+    await expect(summaryCard).toContainText('مهمتان');
+    await expect(summaryCard).toContainText('إعداد مذكرة الدفاع بالدفوع الشكلية');
+    await expect(summaryCard).toContainText('استخراج صورة رسمية من محضر الجلسة');
 
     // Click save
-    await page.getByRole('button', { name: /حفظ النتيجة|تأكيد وحفظ/i }).click();
+    await page.getByRole('button', { name: 'حفظ النتيجة' }).click();
 
     // Verify redirected or success state
     await expect(page.getByText('تم حفظ النتيجة بنجاح')).toBeVisible();
@@ -498,7 +509,8 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
     // Session 1 submits first and succeeds
     await page1.getByLabel(/منطوق القرار|قرار المحكمة/i).fill('حكمت المحكمة بندب خبير حسابي');
     await page1.getByRole('button', { name: /حفظ النتيجة|تأكيد وحفظ/i }).click();
-    await expect(page1.getByText(/تم حفظ النتيجة|حكمت المحكمة بندب خبير حسابي/i)).toBeVisible();
+    await expect(page1.getByTestId('save-success-banner')).toBeVisible();
+    await expect(page1.getByTestId('save-success-banner')).toContainText('حكمت المحكمة بندب خبير حسابي');
 
     // Session 2 attempts to submit conflicting decision
     await page2.getByLabel(/منطوق القرار|قرار المحكمة/i).fill('تأجيل لحضور المدعي شخصياً');
@@ -522,7 +534,7 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
       await route.abort('failed');
     });
     await page2.getByTestId('save-correction-btn').click();
-    await expect(page2.getByRole('alert').filter({ hasText: 'تعذر استلام تأكيد الحفظ' })).toBeVisible();
+    await expect(page2.getByRole('alert').filter({ hasText: 'تعذّر تأكيد الحفظ' })).toBeVisible();
     await expect(page2.getByLabel(/المنطوق المصحح/i)).toBeDisabled();
     await page2.getByTestId('save-correction-btn').click();
     await expect(page2.getByText(/تم حفظ التصحيح بنجاح/)).toBeVisible();

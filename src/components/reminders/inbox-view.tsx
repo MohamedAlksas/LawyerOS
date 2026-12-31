@@ -929,7 +929,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                     {RULE_EVENT_LABELS[rule.eventType]}
                   </div>
                   <div className="text-xs text-[#586B65]">
-                    القناة: إشعار داخل التطبيق • الإصدار {rule.version}
+                    القناة: إشعار داخل التطبيق
                   </div>
                 </div>
 

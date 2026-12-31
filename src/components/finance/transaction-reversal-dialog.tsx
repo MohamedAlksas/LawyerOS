@@ -8,6 +8,7 @@ import type {
   TransactionDTO,
 } from '@/modules/finance/finance-types';
 import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 import { EgpAmount } from './finance-ui-helpers';
 import {
   AccessibleDialog,
@@ -185,14 +186,14 @@ export function TransactionReversalDialog({
           setFrozenPayload(payload);
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setSubmitError(
-            'انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس المفتاح.'
+            'انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس الطلب.'
           );
           return;
         }
         if (res.status >= 500 || isUncertainMutationOutcome(errCode)) {
           setFrozenPayload(payload);
           setSubmitError(
-            'انتهت مهلة الاتصال أو لم يصل تأكيد من الخادم. تم حفظ مفتاح منع التكرار للمحاولة الآمنة بنفس البيانات.'
+            'انتهت مهلة الاتصال أو تعذّر تأكيد الحفظ. أعد المحاولة بنفس الطلب أولاً، وتحقق من سجل المعاملات قبل بدء طلب جديد.'
           );
           return;
         }
@@ -228,7 +229,7 @@ export function TransactionReversalDialog({
     } catch {
       setFrozenPayload(payload);
       setSubmitError(
-        'انقطع الاتصال بالخادم أثناء تنفيذ العكس. يمكنك إعادة المحاولة بأمان بنفس مفتاح منع التكرار.'
+        'انقطع الاتصال أثناء تنفيذ العكس. أعد المحاولة بنفس الطلب أولاً لضمان عدم التكرار، وتحقق من سجل المعاملات قبل بدء طلب جديد.'
       );
     } finally {
       submittingRef.current = false;
@@ -500,12 +501,11 @@ export function TransactionReversalDialog({
           >
             تاريخ قيد العكس
           </label>
-          <input
+          <ArabicDateField
             ref={dateInputRef}
             id="reversal-date-input"
-            data-testid="reversal-date-input"
-            type="date"
-            dir="ltr"
+            dataTestId="reversal-date-input"
+            required
             value={transactionDate}
             disabled={
               isSubmitting ||
@@ -514,16 +514,16 @@ export function TransactionReversalDialog({
               Boolean(previewError) ||
               !preview?.canReverse
             }
-            onChange={(e) => {
-              setTransactionDate(e.target.value);
+            onChange={(nextIso) => {
+              setTransactionDate(nextIso);
               if (fieldErrors.transactionDate) {
                 setFieldErrors((prev) => ({ ...prev, transactionDate: undefined }));
               }
               if (submitError) setSubmitError(null);
             }}
-            aria-invalid={Boolean(fieldErrors.transactionDate)}
-            aria-describedby={fieldErrors.transactionDate ? 'reversal-date-error' : undefined}
-            className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm text-[#182E2A] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+            ariaInvalid={Boolean(fieldErrors.transactionDate)}
+            ariaDescribedBy={fieldErrors.transactionDate ? 'reversal-date-error' : undefined}
+            inputClassName="border-[#74877E] text-base sm:text-sm text-[#182E2A]"
           />
           {fieldErrors.transactionDate && (
             <p id="reversal-date-error" className="text-xs text-red-700 font-semibold">
@@ -579,7 +579,7 @@ export function TransactionReversalDialog({
             className="p-3 rounded-[9px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
           >
             <p className="font-bold">
-              تنبيه: قد يكون الخادم قد سجّل هذا العكس أثناء انقطاع الاتصال. تحقق من سجل المعاملات قبل إلغاء المحاولة وإصدار مفتاح جديد.
+              تنبيه: قد يكون هذا العكس قد سُجّل أثناء انقطاع الاتصال. أعد المحاولة بنفس الطلب أولاً، وتحقق من سجل المعاملات قبل إلغاء المحاولة وبدء طلب جديد.
             </p>
             <div className="flex flex-wrap gap-2 justify-end">
               <button
@@ -587,7 +587,7 @@ export function TransactionReversalDialog({
                 onClick={() => setConfirmDiscardFrozen(false)}
                 className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[9px] font-semibold min-h-[44px]"
               >
-                الاحتفاظ بالمفتاح
+                الاحتفاظ بالطلب
               </button>
               <button
                 type="button"
@@ -609,7 +609,7 @@ export function TransactionReversalDialog({
                 }}
                 className="px-3 py-1.5 bg-red-700 text-white rounded-[9px] font-bold min-h-[44px]"
               >
-                إغلاق النافذة وتجاهل المفتاح
+                إغلاق النافذة وإلغاء الطلب
               </button>
             </div>
           </div>
@@ -644,7 +644,7 @@ export function TransactionReversalDialog({
             {frozenPayload ? (
               <>
                 <IconRefresh className="w-4 h-4" />
-                <span>{isSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة بنفس المفتاح'}</span>
+                <span>{isSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة بنفس الطلب'}</span>
               </>
             ) : (
               <>

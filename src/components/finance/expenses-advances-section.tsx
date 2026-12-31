@@ -15,6 +15,7 @@ import type {
 } from '@/modules/finance/finance-types';
 import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
 import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
   COURT_FEES: 'رسوم قضائية ومحاكم',
@@ -402,7 +403,7 @@ export function ExpensesAdvancesSection({
         setSessionExpired(true);
         setFrozenPayload(payload);
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
-        setStatusError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس مفتاح منع التكرار.');
+        setStatusError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس الطلب.');
         focusErrorBanner();
         return;
       }
@@ -450,7 +451,7 @@ export function ExpensesAdvancesSection({
     } catch {
       setFrozenPayload(payload);
       setStatusError(
-        'انقطع الاتصال أثناء ترحيل العملية. تم تجميد الطلب بنفس مفتاح منع التكرار — اضغط إعادة المحاولة بأمان دون تكرار القيد.'
+        'انقطع الاتصال أثناء ترحيل العملية. أعد المحاولة بنفس الطلب أولاً لضمان عدم تكرار القيد، وتحقق من كشف الحساب قبل بدء طلب جديد.'
       );
     } finally {
       submittingRef.current = false;
@@ -832,7 +833,7 @@ export function ExpensesAdvancesSection({
           className="p-3 rounded-[9px] bg-amber-50 border border-amber-200 text-sm text-[#805C24] flex flex-wrap items-center justify-between gap-2"
         >
           <span className="font-semibold">
-            تم تجميد الطلب بنفس مفتاح منع التكرار لحمايته من التكرار. يمكنك إعادة المحاولة أو إلغاء الطلب لتعديله.
+            أُبقي الطلب معلقاً بنفس بياناته لحمايته من التكرار. أعد المحاولة بنفس الطلب أولاً، أو تحقق من كشف الحساب قبل إلغائه وتعديله.
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -842,7 +843,7 @@ export function ExpensesAdvancesSection({
               onClick={() => void submitFrozenOrNew(frozenPayload, 'تمت إعادة المحاولة وتأكيد الترحيل بنجاح.')}
               className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
-              إعادة المحاولة بنفس مفتاح منع التكرار
+              إعادة المحاولة بنفس الطلب
             </button>
             <button
               type="button"
@@ -917,15 +918,13 @@ export function ExpensesAdvancesSection({
               <label htmlFor="exp-date" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 تاريخ الصرف
               </label>
-              <input
+              <ArabicDateField
                 id="exp-date"
-                type="date"
-                dir="ltr"
-                data-testid="exp-date-input"
+                dataTestId="exp-date-input"
                 value={expDate}
-                onChange={(e) => setExpDate(e.target.value)}
+                onChange={setExpDate}
                 required
-                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
+                inputClassName="border-[#74877E] text-base sm:text-sm"
               />
             </div>
           </div>
@@ -1209,14 +1208,12 @@ export function ExpensesAdvancesSection({
             </div>
             <div>
               <label htmlFor="adv-date" className="block text-xs font-semibold mb-1">التاريخ</label>
-              <input
+              <ArabicDateField
                 id="adv-date"
-                type="date"
-                dir="ltr"
                 value={advDate}
-                onChange={(e) => setAdvDate(e.target.value)}
+                onChange={setAdvDate}
                 required
-                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
+                inputClassName="border-[#74877E] text-base sm:text-sm"
               />
             </div>
             <div>
@@ -1316,7 +1313,7 @@ export function ExpensesAdvancesSection({
             </div>
             <div>
               <label htmlFor="reimb-date" className="block text-xs font-semibold mb-1">تاريخ السداد</label>
-              <input id="reimb-date" type="date" dir="ltr" value={reimbDate} onChange={(e) => setReimbDate(e.target.value)} required className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]" />
+              <ArabicDateField id="reimb-date" value={reimbDate} onChange={setReimbDate} required inputClassName="border-[#74877E] text-base sm:text-sm" />
             </div>
             <div>
               <label htmlFor="reimb-method" className="block text-xs font-semibold mb-1">وسيلة السداد</label>
@@ -1457,7 +1454,7 @@ export function ExpensesAdvancesSection({
             </div>
             <div>
               <label htmlFor="atf-date" className="block text-xs font-semibold mb-1">التاريخ</label>
-              <input id="atf-date" type="date" dir="ltr" value={atfDate} onChange={(e) => setAtfDate(e.target.value)} required className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]" />
+              <ArabicDateField id="atf-date" value={atfDate} onChange={setAtfDate} required inputClassName="border-[#74877E] text-base sm:text-sm" />
             </div>
             <div>
               <label htmlFor="atf-amount" className="block text-xs font-semibold mb-1">المبلغ المحول (ج.م.)</label>
@@ -1628,8 +1625,8 @@ export function ExpensesAdvancesSection({
       </div>
       <ConfirmModal
         isOpen={confirmCancelFrozen}
-        title="إلغاء الطلب المجمّد"
-        message="تنبيه: قد تكون العملية المالية السابقة قد نُفذت بالفعل على الخادم أثناء انقطاع الاتصال. إلغاء الطلب سيُنشئ مفتاحاً جديداً عند إعادة الإرسال. هل تأكدت من كشف الحساب قبل المتابعة؟"
+        title="إلغاء الطلب المعلق"
+        message="تنبيه: قد تكون العملية المالية السابقة قد تم تسجيلها بالفعل أثناء انقطاع الاتصال. إلغاء هذا الطلب وبدء طلب جديد قد يكرر القيد. هل تأكدت من كشف الحساب قبل المتابعة؟"
         confirmLabel="نعم، إلغاء الطلب وتعديله"
         cancelLabel="البقاء وإعادة المحاولة"
         tone="danger"

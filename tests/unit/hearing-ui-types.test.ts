@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
+  buildHearingOutcomeSummaryModel,
+  formatArabicTaskCountLabel,
   formatHearingDateDisplay,
   formatHearingTimeDisplay,
   formatRecordResultSummary,
@@ -37,37 +39,81 @@ describe('T08 Unit Tests: Frontend UI Formatting & Invariants', () => {
     });
   });
 
-  describe('formatRecordResultSummary — Pre-Save Literal Confirmation (T08-TC-02, T08-TC-07)', () => {
-    it('generates exact summary for adjournment with next date and tasks (T08-TC-02)', () => {
-      const summary = formatRecordResultSummary({
-        nextDate: '2027-02-09',
-        taskCount: 2,
-      });
-      expect(summary).toBe('هتسجل النتيجة، وتضيف جلسة بتاريخ 2027-02-09، و 2 مهام');
+  describe('formatRecordResultSummary & structured outcome summary model (T20 UX-B)', () => {
+    it('formats Arabic task counts with singular, dual, and plural forms', () => {
+      expect(formatArabicTaskCountLabel(1)).toBe('مهمة واحدة');
+      expect(formatArabicTaskCountLabel(2)).toBe('مهمتان');
+      expect(formatArabicTaskCountLabel(3)).toBe('3 مهام');
+      expect(formatArabicTaskCountLabel(10)).toBe('10 مهام');
+      expect(formatArabicTaskCountLabel(11)).toBe('11 مهمة');
+      expect(formatArabicTaskCountLabel(21)).toBe('21 مهمة');
+      expect(formatArabicTaskCountLabel(100)).toBe('100 مهمة');
+      expect(formatArabicTaskCountLabel(101)).toBe('101 مهمة');
+      expect(formatArabicTaskCountLabel(102)).toBe('102 مهمة');
+      expect(formatArabicTaskCountLabel(111)).toBe('111 مهمة');
     });
 
-    it('generates exact summary for adjournment with next date and 0 tasks', () => {
-      const summary = formatRecordResultSummary({
-        nextDate: '2027-02-09',
-        taskCount: 0,
-      });
-      expect(summary).toBe('هتسجل النتيجة، وتضيف جلسة بتاريخ 2027-02-09، وبدون مهام متابعة');
+    it('generates natural Arabic summary strings without broken pluralization', () => {
+      expect(
+        formatRecordResultSummary({ nextDate: '2027-02-09', taskCount: 2 })
+      ).toBe('ستُحفظ النتيجة، وتُضاف جلسة بتاريخ 2027-02-09، ومهمتان');
+      expect(
+        formatRecordResultSummary({ nextDate: '2027-02-09', taskCount: 0 })
+      ).toBe('ستُحفظ النتيجة، وتُضاف جلسة بتاريخ 2027-02-09، بدون مهام متابعة');
+      expect(
+        formatRecordResultSummary({ nextDate: null, taskCount: 3 })
+      ).toBe('ستُحفظ النتيجة بدون جلسة قادمة، و3 مهام');
+      expect(
+        formatRecordResultSummary({ nextDate: null, taskCount: 0 })
+      ).toBe('ستُحفظ النتيجة بدون جلسة قادمة، وبدون مهام متابعة');
     });
 
-    it('generates summary when no next date is scheduled but follow-up tasks exist', () => {
-      const summary = formatRecordResultSummary({
-        nextDate: null,
-        taskCount: 3,
-      });
-      expect(summary).toBe('هتسجل النتيجة بدون جلسة قادمة، و 3 مهام');
-    });
+    it('builds structured outcome and correction models and omits empty cards', () => {
+      expect(
+        buildHearingOutcomeSummaryModel({
+          mode: 'outcome',
+          decision: '   ',
+          nextDateDisposition: 'UNDETERMINED',
+          nextHearingDate: '2027-02-09',
+          nextHearingTime: '10:30',
+          tasks: [{ id: '1', title: '   ' }],
+        })
+      ).toBeNull();
 
-    it('generates summary when no next date and no tasks', () => {
-      const summary = formatRecordResultSummary({
-        nextDate: null,
-        taskCount: 0,
+      const outcome = buildHearingOutcomeSummaryModel({
+        mode: 'outcome',
+        decision: 'تأجيل للمذكرات',
+        nextDateDisposition: 'KNOWN',
+        nextHearingDate: '2027-02-09',
+        nextHearingTime: '',
+        tasks: [
+          { id: 't1', title: 'إعداد مذكرة', dueDate: '2027-02-01' },
+          { id: 't2', title: '   ', dueDate: '' },
+        ],
       });
-      expect(summary).toBe('هتسجل النتيجة بدون جلسة قادمة، وبدون مهام متابعة');
+      expect(outcome?.mode).toBe('outcome');
+      if (outcome?.mode === 'outcome') {
+        expect(outcome.decision).toBe('تأجيل للمذكرات');
+        expect(outcome.nextHearing?.timeLabel).toBe('الساعة غير محددة');
+        expect(outcome.nextHearing?.isTimeUnknown).toBe(true);
+        expect(outcome.tasks).toHaveLength(1);
+        expect(outcome.taskCountLabel).toBe('مهمة واحدة');
+      }
+
+      expect(
+        buildHearingOutcomeSummaryModel({ mode: 'correction', decision: ' ', reason: '' })
+      ).toBeNull();
+      expect(
+        buildHearingOutcomeSummaryModel({
+          mode: 'correction',
+          decision: 'منطوق مصحح',
+          reason: 'تصحيح خطأ مطبعي',
+        })
+      ).toEqual({
+        mode: 'correction',
+        decision: 'منطوق مصحح',
+        reason: 'تصحيح خطأ مطبعي',
+      });
     });
   });
 

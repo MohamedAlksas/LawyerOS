@@ -36,7 +36,7 @@ export const ALLOWED_DOCUMENT_EXTENSIONS = ['.pdf', '.jpg', '.jpeg', '.png'] as 
 export const ADR_0003_POLICY_CODE = 'ADR-0003-INITIAL-NO-MALWARE-SCAN';
 export const ADR_0003_POLICY_VERSION = '1.0.0';
 export const UNSCANNED_POLICY_NOTICE_AR = 'لم يُفحص ضد الفيروسات';
-export const UNSCANNED_POLICY_DETAIL_AR = 'لم يُفحص ضد الفيروسات (مؤجل مبدئياً وفق ADR 0003)';
+export const UNSCANNED_POLICY_DETAIL_AR = 'لم يُفحص ضد الفيروسات (الفحص التلقائي مؤجل حالياً)';
 export const DOWNLOAD_DEVICE_RETENTION_NOTICE_AR =
   'تنبيه: إزالة التطبيق أو تسجيل الخروج لا يحذف الملفات التي تم تنزيلها يدوياً إلى الجهاز.';
 
@@ -178,7 +178,7 @@ export class DuplicateChecksumWarningError extends Error {
   constructor(
     existingDocuments: DuplicateChecksumMatchDTO[],
     sha256: string,
-    message = 'يوجد مستند مطابق بالفعل لنفس بصمة الملف (SHA-256). تأكد قبل المتابعة بنسخة جديدة.'
+    message = 'هذا الملف موجود بالفعل. تأكد قبل الحفظ كنسخة منفصلة.'
   ) {
     super(message);
     this.name = 'DuplicateChecksumWarningError';

@@ -114,7 +114,7 @@ export default async function PartyEditPage({ params }: PartyEditPageProps) {
           تعديل بيانات: {party.name}
         </h1>
         <p className="text-sm text-[#586B65]">
-          تحديث معلومات الاتصال، أو العنوان، أو الملاحظات مع الحماية ضد التضارب المتزامن
+          تحديث معلومات الاتصال، أو العنوان، أو الملاحظات مع حفظ نسخة واحدة محدثة دون تعارض
         </p>
       </div>
 

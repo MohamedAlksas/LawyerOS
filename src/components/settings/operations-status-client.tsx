@@ -1153,7 +1153,7 @@ export function OperationsStatusClient({
       <section
         aria-label="إشعار إجراءات التشغيل"
         data-testid="ops-manual-runbook-notice"
-        className="rounded-[9px] border border-[#206452/20] bg-[#E8F2ED] p-4 text-sm text-[#182E2A] leading-relaxed"
+        className="rounded-[9px] border border-[#206452]/20 bg-[#E8F2ED] p-4 text-sm text-[#182E2A] leading-relaxed"
       >
         <strong>ملاحظة تشغيلية:</strong> تُنفذ عمليات النسخ الاحتياطي واستعادة الخادم عبر إجراءات التشغيل المعتمدة على مستوى البنية التحتية فقط، وليست من الواجهة اليومية للنظام.
       </section>

@@ -29,6 +29,7 @@ import {
   generateClientRequestId,
   isAuthRecoveryCode,
 } from '../matters/matter-ui-types';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 interface PartyCapacityState {
   legalCapacity: ProceedingLegalCapacity | '';
@@ -548,7 +549,7 @@ export function ProceedingForm({
           setSessionExpired(true);
           setOperationPending(true);
           setGeneralError(
-            'انتهت صلاحية الجلسة أو يلزم استكمال التحقق أثناء تحرير القيد. تم تجميد العملية الأصلية والحفاظ على البيانات في الذاكرة؛ سجّل الدخول في نافذة جديدة ثم أعد محاولة الحفظ الأصلية.'
+            'انتهت صلاحية الجلسة أو يلزم استكمال التحقق أثناء تحرير القيد. البيانات ما زالت في هذه الصفحة فقط ولم يتأكد حفظها بعد — لا تغلق الصفحة؛ سجّل الدخول في نافذة جديدة ثم أعد محاولة الحفظ الأصلية.'
           );
         } else if (res.code === 'CONCURRENCY_CONFLICT') {
           pendingOperationRef.current = null;
@@ -564,9 +565,9 @@ export function ProceedingForm({
           setOperationPending(true);
           setGeneralError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
-              ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
+              ? 'الطلب لا يزال قيد التنفيذ. أعد المحاولة بنفس الطلب.'
               : res.error ||
-                'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية الأصلية مجمّدة؛ أعد المحاولة أو ابدأ تعديلاً جديداً بعد التحقق من النتيجة.'
+                'تعذّر تأكيد الحفظ. أعد المحاولة بنفس الطلب، وتحقق من النتيجة قبل بدء تعديل جديد.'
           );
         } else {
           pendingOperationRef.current = null;
@@ -654,7 +655,7 @@ export function ProceedingForm({
             <span>تعذر تحميل قائمة المحاكم بالكامل</span>
           </div>
           <p className="leading-relaxed">
-            حدث خطأ أثناء استرجاع بيانات المحاكم من الخادم. يمكنك إعادة تحميل الصفحة.
+            حدث خطأ أثناء استرجاع بيانات المحاكم. يمكنك إعادة تحميل الصفحة.
           </p>
           <button
             type="button"
@@ -673,8 +674,8 @@ export function ProceedingForm({
           data-testid="concurrency-conflict-alert"
           className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-amber-900 space-y-2 text-xs"
         >
-          <span className="font-bold block text-sm">تعارض في التعديل المتزامن</span>
-          <p>تم تعديل هذا القيد من مستخدم آخر أثناء تحريرك. تم الاحتفاظ ببياناتك المدخلة في الذاكرة. يرجى تحديث الصفحة للحصول على أحدث إصدار ثم إعادة الحفظ.</p>
+          <span className="font-bold block text-sm">البيانات اتعدلت من شاشة تانية</span>
+          <p>تم تعديل هذا القيد من شاشة أخرى أثناء التحرير. البيانات ما زالت في هذه الصفحة فقط ولم تُحفظ بعد — يرجى تحديث الصفحة للحصول على أحدث نسخة ثم إعادة الحفظ.</p>
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="button"
@@ -718,9 +719,9 @@ export function ProceedingForm({
             <span>انتهت صلاحية الجلسة أو يلزم استكمال التحقق أثناء تحرير القيد</span>
           </div>
           <p className="leading-relaxed">
-            تم الحفاظ على كافة البيانات والتعديلات المدخلة في ذاكرة الصفحة دون فقدان. يرجى تسجيل الدخول
+            البيانات ما زالت في هذه الصفحة فقط ولم يتأكد حفظها بعد — لا تغلق الصفحة. يرجى تسجيل الدخول
             أو إكمال التحقق الثنائي في نافذة جديدة لتجديد الجلسة ثم العودة هنا والضغط على زر
-            &quot;إعادة محاولة الحفظ&quot; لإتمام العملية الأصلية بنفس المفتاح والبيانات المجمّدة.
+            &quot;إعادة محاولة الحفظ&quot; لإتمام الطلب الأصلي بنفس بياناته.
           </p>
           <div className="flex items-center gap-3 pt-1">
             <a
@@ -757,7 +758,7 @@ export function ProceedingForm({
             <span>العملية الأصلية معلّقة بانتظار نتيجة مؤكدة</span>
           </div>
           <p className="text-xs leading-relaxed">
-            أُبقيت العملية الأصلية بنفس المفتاح ونفس البيانات المجمّدة. الحقول معطّلة حتى تتأكد النتيجة؛
+            تم إبقاء الطلب الأصلي بنفس بياناته، والحقول معطّلة حتى تتأكد النتيجة؛
             إعادة المحاولة لا تنشئ عملية مكررة. إذا كنت تريد اعتماد تعديلات جديدة بدلاً منها، ابدأ
             تعديلاً جديداً صراحةً.
           </p>
@@ -847,7 +848,7 @@ export function ProceedingForm({
         >
           <span className="font-bold block text-sm">أرقام قيد متشابهة في نفس المحكمة</span>
           <p className="leading-relaxed">
-            عُثر على قيود قضائية {hasDirectMatch ? 'مطابقة' : 'مشابهة'} بعد التطبيع. راجعها قبل الحفظ؛ ويمكنك متابعة تسجيل قيد جديد
+            توجد قيود {hasDirectMatch ? 'مطابقة' : 'مشابهة'}، راجعها قبل الحفظ؛ ويمكنك متابعة تسجيل قيد جديد
             إذا كانت هذه دعوى منفصلة (مثل دعوى فرعية أو متقابلة).
           </p>
           <ul className="space-y-1.5">
@@ -1009,7 +1010,7 @@ export function ProceedingForm({
               })}
             </select>
             <p className="text-[11px] text-[#586B65]">
-              عند استئناف دعوى، اختر الحكم الابتدائي السابق لربط التسلسل القضائي ومنع الحلقات الدائرية.
+              عند استئناف دعوى، اختر الحكم الابتدائي السابق لربط التسلسل القضائي ولتجنب ربط القيد بنفسه أو بقيد تابع له.
             </p>
           </div>
         </div>
@@ -1177,15 +1178,14 @@ export function ProceedingForm({
               <label htmlFor={`${formId}-filingDate`} className="block text-xs font-bold text-[#182E2A]">
                 تاريخ رفع الدعوى
               </label>
-              <input
+              <ArabicDateField
                 id={`${formId}-filingDate`}
-                type="date"
-                dir="ltr"
                 value={filingDate}
-                onChange={(e) => setFilingDate(e.target.value)}
-                data-testid="proceeding-filing-date-input"
-                {...fieldErrorProps('filingDate')}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                onChange={setFilingDate}
+                dataTestId="proceeding-filing-date-input"
+                ariaInvalid={Boolean(fieldErrors.filingDate)}
+                ariaDescribedBy={fieldErrors.filingDate ? `${formId}-filingDate-error` : undefined}
+                inputClassName="text-base sm:text-sm border-[#74877E] text-[#182E2A]"
               />
               {renderFieldError('filingDate')}
             </div>

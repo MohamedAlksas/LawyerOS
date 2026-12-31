@@ -317,11 +317,24 @@ test.describe('T10 E2E: In-App Reminder Inbox, Worker Failures & Arabic RTL Stat
       await expect(page.getByTestId('inbox-action-notice')).toContainText(
         'تم تحديث سياسة التذكير بنجاح.'
       );
-      await expect(taskRuleRow).toContainText(`الإصدار ${taskRule.version + 1}`);
+      await expect(taskRuleRow.getByRole('checkbox')).not.toBeChecked();
+      const disabledTaskRule = await prisma.reminderRule.findUniqueOrThrow({
+        where: { id: taskRule.id },
+      });
+      expect(disabledTaskRule.enabled).toBe(false);
+      expect(disabledTaskRule.version).toBe(taskRule.version + 1);
 
       await taskRuleRow.getByRole('checkbox').check();
       await page.getByTestId(`save-rule-${taskRule.id}`).click();
-      await expect(taskRuleRow).toContainText(`الإصدار ${taskRule.version + 2}`);
+      await expect(page.getByTestId('inbox-action-notice')).toContainText(
+        'تم تحديث سياسة التذكير بنجاح.'
+      );
+      await expect(taskRuleRow.getByRole('checkbox')).toBeChecked();
+      const restoredTaskRule = await prisma.reminderRule.findUniqueOrThrow({
+        where: { id: taskRule.id },
+      });
+      expect(restoredTaskRule.enabled).toBe(true);
+      expect(restoredTaskRule.version).toBe(taskRule.version + 2);
 
       // Verify DB: status remains SENT, readAt set, Task remains OPEN, Deadline remains CONFIRMED
       const updatedDelivery = await prisma.reminderDelivery.findUniqueOrThrow({

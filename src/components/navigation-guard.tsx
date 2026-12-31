@@ -2,6 +2,21 @@
 
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import Link from 'next/link';
+import {
+  clearDraftIfMatch,
+  composeDraftKey,
+  createDraftGuard,
+  isDraftGuardCurrent,
+  type DraftGuardSnapshot,
+} from './draft-guard';
+
+export {
+  clearDraftIfMatch,
+  composeDraftKey,
+  createDraftGuard,
+  isDraftGuardCurrent,
+  type DraftGuardSnapshot,
+};
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -9,6 +24,11 @@ type GuardEntry = { dirty: boolean; pending: boolean };
 const NavigationGuards = createContext<Set<GuardEntry> | null>(null);
 const FormDrafts = createContext<Map<string, unknown> | null>(null);
 const activeBeforeUnloadCleanups = new Set<() => void>();
+
+export interface UseFormDraftOptions {
+  activePathname?: string | null;
+  instanceToken?: string | number;
+}
 
 export function bypassBeforeUnload(): void {
   for (const cleanup of Array.from(activeBeforeUnloadCleanups)) {
@@ -28,30 +48,75 @@ export function NavigationGuardProvider({ children }: { children: ReactNode }) {
 }
 
 // Same-document browser history can leave a form without invoking Link.onNavigate.
-// Keep its draft inside the private shell, scoped to the authorized actor and URL.
-export function useFormDraft<T>(ownerId: string, pathname: string) {
+// Keep its draft inside the private shell, scoped to the authorized actor and scope key.
+export function useFormDraft<T>(ownerId: string, pathname: string, options?: UseFormDraftOptions) {
   const drafts = useContext(FormDrafts);
-  const key = `${ownerId}:${pathname}`;
+  const scopeKey = pathname;
+  const key = composeDraftKey(ownerId, scopeKey);
+  const expectedPathname =
+    options?.activePathname ??
+    (options ? (typeof window !== 'undefined' ? window.location.pathname : scopeKey) : scopeKey);
+  const instanceToken = options?.instanceToken;
+
   const [restored] = useState(() => drafts?.get(key) as T | undefined);
   const mounted = useRef(false);
+  const mountIdRef = useRef(0);
+  const keyRef = useRef(key);
+  const expectedPathnameRef = useRef(expectedPathname);
+  const instanceTokenRef = useRef<string | number | undefined>(instanceToken);
 
   useIsomorphicLayoutEffect(() => {
+    keyRef.current = key;
+    expectedPathnameRef.current = expectedPathname;
+    instanceTokenRef.current = instanceToken;
+  }, [key, expectedPathname, instanceToken]);
+
+  useIsomorphicLayoutEffect(() => {
+    mountIdRef.current += 1;
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+      mountIdRef.current += 1;
+    };
   }, []);
 
+  const captureGuard = (): DraftGuardSnapshot =>
+    createDraftGuard({
+      key: keyRef.current,
+      expectedPathname: expectedPathnameRef.current,
+      mountId: mountIdRef.current,
+      instanceToken: instanceTokenRef.current,
+    });
+
+  const isGuardCurrent = (guard: DraftGuardSnapshot): boolean =>
+    isDraftGuardCurrent(guard, {
+      mounted: mounted.current,
+      mountId: mountIdRef.current,
+      currentPathname: typeof window !== 'undefined' ? window.location.pathname : null,
+      currentKey: keyRef.current,
+      currentInstanceToken: instanceTokenRef.current,
+    });
+
   return {
+    key,
     restored,
-    read: () => drafts?.get(key) as T | undefined,
-    keep: (snapshot: T) => drafts?.set(key, snapshot),
-    clear: () => drafts?.delete(key),
-    isCurrent: () => mounted.current && window.location.pathname === pathname,
+    read: () => drafts?.get(keyRef.current) as T | undefined,
+    keep: (snapshot: T) => drafts?.set(keyRef.current, snapshot),
+    clear: () => drafts?.delete(keyRef.current),
+    clearIfMatch: (predicate: (current: T | undefined) => boolean, targetKey?: string) =>
+      clearDraftIfMatch<T>(drafts, targetKey ?? keyRef.current, predicate),
+    captureGuard,
+    isGuardCurrent,
+    isCurrent: () =>
+      mounted.current &&
+      typeof window !== 'undefined' &&
+      window.location.pathname === expectedPathnameRef.current,
   };
 }
 
 export function useHasFormDraft() {
   const drafts = useContext(FormDrafts);
-  return (ownerId: string, pathname: string) => drafts?.has(`${ownerId}:${pathname}`) ?? false;
+  return (ownerId: string, pathname: string) => drafts?.has(composeDraftKey(ownerId, pathname)) ?? false;
 }
 
 export function useLeaveGuard(dirty: boolean, pending: boolean) {
