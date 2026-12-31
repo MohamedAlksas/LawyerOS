@@ -1,0 +1,11 @@
+[Unit]
+Description=Run LawOffice OS local backup publisher every 6 hours (Africa/Cairo, disabled by default)
+
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:00:00 Africa/Cairo
+Persistent=true
+RandomizedDelaySec=120
+
+# Intentionally NOT enabled by default; owner must run `systemctl enable --now`.
+[Install]
+WantedBy=timers.target

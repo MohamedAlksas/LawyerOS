@@ -25,6 +25,7 @@ import {
   POA_REVIEW_STATUS_CONFIG,
   formatCairoDateOnly,
 } from './party-types';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 interface PoaSectionProps {
   ownerId: string;
@@ -461,14 +462,12 @@ export function PoaSection({
               <label htmlFor="issueDate" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 تاريخ الإصدار (اختياري)
               </label>
-              <input
+              <ArabicDateField
                 id="issueDate"
-                data-testid="poa-date-input"
-                type="date"
-                dir="ltr"
+                dataTestId="poa-date-input"
                 value={issueDate}
-                onChange={(e) => setIssueDate(e.target.value)}
-                className="w-full px-3 py-2 rounded-[9px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                onChange={setIssueDate}
+                inputClassName="border-[#74877E] text-base sm:text-sm text-[#182E2A]"
               />
             </div>
           </div>

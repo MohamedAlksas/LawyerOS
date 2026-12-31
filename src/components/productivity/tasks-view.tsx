@@ -23,6 +23,7 @@ import type {
   UpdateTaskInput,
 } from '@/modules/productivity/productivity-types';
 import { formatCairoDateArabic } from '@/lib/cairo-date';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 import { GuardedLink as Link, useCanLeavePage, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { LoadingIndicator, ErrorContainer, EmptyStateContainer } from '@/components/presentation-state';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
@@ -1776,18 +1777,16 @@ export function TasksView({
                     <label htmlFor="task-due-date-input" className="block text-sm font-bold text-[#182E2A]">
                       تاريخ الاستحقاق (اختياري)
                     </label>
-                    <input
+                    <ArabicDateField
                       ref={dueDateInputRef}
                       id="task-due-date-input"
-                      data-testid="task-due-date-input"
-                      type="date"
-                      dir="ltr"
+                      dataTestId="task-due-date-input"
                       value={dueDate}
-                      onChange={(e) => setDueDate(e.target.value)}
+                      onChange={setDueDate}
                       disabled={isSubmittingCreate || isCurrentModalFrozen}
-                      aria-invalid={Boolean(fieldErrors.dueDate)}
-                      aria-describedby={fieldErrors.dueDate ? 'task-due-date-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                      ariaInvalid={Boolean(fieldErrors.dueDate)}
+                      ariaDescribedBy={fieldErrors.dueDate ? 'task-due-date-error' : undefined}
+                      inputClassName="border-[#7B909B]"
                     />
                     {fieldErrors.dueDate && (
                       <p id="task-due-date-error" role="alert" className="text-xs text-[#A4262C] font-semibold">

@@ -15,6 +15,7 @@ import type { SelectableMatterOptionDTO } from '@/modules/productivity/productiv
 import { generateClientRequestId, isAuthFailureResponse } from '@/components/matters/matter-ui-types';
 import { GuardedLink as Link, useCanLeavePage, useLeaveGuard } from '@/components/navigation-guard';
 import { DiwanCheckmark, useNewItemIds } from '@/components/diwan-motion';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 import {
   IconCheck,
   IconClock,
@@ -1548,20 +1549,18 @@ export function DocumentUploadForm({
             >
               تاريخ المستند (اختياري)
             </label>
-            <input
+            <ArabicDateField
               id="upload-date-input"
-              data-testid="upload-date-input"
-              type="date"
-              dir="ltr"
+              dataTestId="upload-date-input"
               value={documentDate}
               disabled={metadataDisabled}
-              aria-invalid={Boolean(fieldErrors.documentDate)}
-              aria-describedby={fieldErrors.documentDate ? 'upload-date-error' : undefined}
-              onChange={(e) => {
-                setDocumentDate(e.target.value);
+              ariaInvalid={Boolean(fieldErrors.documentDate)}
+              ariaDescribedBy={fieldErrors.documentDate ? 'upload-date-error' : undefined}
+              onChange={(nextIso) => {
+                setDocumentDate(nextIso);
                 clearFieldError('documentDate');
               }}
-              className={INPUT_CLASS}
+              inputClassName={INPUT_CLASS}
             />
             {fieldErrors.documentDate && (
               <p id="upload-date-error" className={FIELD_ERROR_CLASS}>

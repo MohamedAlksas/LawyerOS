@@ -31,6 +31,7 @@ import {
 } from '@/modules/documents/scanner-types';
 import { generateClientRequestId } from '@/components/matters/matter-ui-types';
 import { normalizeArabicDigits } from '@/lib/normalization';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 import { GuardedLink as Link, useLeaveGuard } from '@/components/navigation-guard';
 import {
   IconCheck,
@@ -2994,15 +2995,13 @@ export function ScannerCapturePanel({
                   >
                     تاريخ المستند (اختياري)
                   </label>
-                  <input
+                  <ArabicDateField
                     id={`scanner-doc-date-${matterId}`}
-                    data-testid="scanner-doc-date-input"
-                    type="date"
-                    dir="ltr"
+                    dataTestId="scanner-doc-date-input"
                     value={docDate}
-                    onChange={(e) => setDocDate(e.target.value)}
+                    onChange={setDocDate}
                     disabled={metadataLocked}
-                    className={SCANNER_INPUT_CLASS}
+                    inputClassName={SCANNER_INPUT_CLASS}
                   />
                 </div>
 

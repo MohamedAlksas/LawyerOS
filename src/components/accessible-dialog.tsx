@@ -6,6 +6,7 @@ import { useAppShellViewLocked } from '@/components/app-shell';
 import { useDialogExitGhost } from '@/components/diwan-motion';
 import {
   isFocusableElement,
+  isTopModalLayer,
   registerModalLayer,
   unregisterModalLayer,
 } from '@/components/productivity/productivity-ui-types';
@@ -31,6 +32,7 @@ export interface AccessibleDialogProps {
   initialFocusRef?: React.RefObject<HTMLElement | null>;
   returnFocusRef?: React.RefObject<HTMLElement | null>;
   shouldRestoreFocusRef?: React.RefObject<boolean>;
+  layerLevel?: number;
   overlayClassName?: string;
   contentClassName?: string;
   children: React.ReactNode;
@@ -52,19 +54,29 @@ export function AccessibleDialog({
   initialFocusRef,
   returnFocusRef,
   shouldRestoreFocusRef,
+  layerLevel = 0,
   overlayClassName,
   contentClassName,
   children,
 }: AccessibleDialogProps) {
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const layerIdRef = useRef<symbol | null>(null);
+  const isOpenRef = useRef(isOpen);
+  useIsomorphicLayoutEffect(() => {
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   const prevOpenForFocusRef = useRef(isOpen);
+  const prevIsSubmittingRef = useRef(isSubmitting);
+  const pendingAutoFocusedForOpenRef = useRef(false);
   const viewLocked = useAppShellViewLocked();
   const prevViewLockedRef = useRef(viewLocked);
   const dismissedInTickRef = useRef(false);
+  const overlayZClass = layerLevel >= 1 ? 'z-[55]' : 'z-50';
+  const contentZClass = layerLevel >= 1 ? 'z-[56]' : 'z-[51]';
   const resolvedOverlayClass =
-    overlayClassName ?? 'fixed inset-0 z-50 bg-black/50 backdrop-blur-xs print:hidden diwan-backdrop-in';
+    overlayClassName ?? `fixed inset-0 ${overlayZClass} bg-black/50 backdrop-blur-xs print:hidden diwan-backdrop-in`;
   const ghostBackdropClass = resolvedOverlayClass.replace(/\bdiwan-backdrop-in\b/g, '').trim();
   const { captureContentNode } = useDialogExitGhost({
     isOpen,
@@ -79,6 +91,9 @@ export function AccessibleDialog({
     (node: HTMLDivElement | null) => {
       contentRef.current = node;
       captureContentNode(node);
+      if (isOpenRef.current && layerIdRef.current) {
+        registerModalLayer(layerIdRef.current, node);
+      }
     },
     [captureContentNode]
   );
@@ -138,14 +153,32 @@ export function AccessibleDialog({
     if (!isOpen) return;
     previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
     const layerId = Symbol('accessible-dialog');
-    registerModalLayer(layerId, null);
-    return () => unregisterModalLayer(layerId);
+    layerIdRef.current = layerId;
+    registerModalLayer(layerId, contentRef.current);
+    return () => {
+      layerIdRef.current = null;
+      unregisterModalLayer(layerId);
+    };
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen || !hasPending || isSubmitting) return;
+    const wasSubmitting = prevIsSubmittingRef.current;
+    prevIsSubmittingRef.current = isSubmitting;
+    if (!isOpen) {
+      pendingAutoFocusedForOpenRef.current = false;
+      return;
+    }
+    if (!hasPending || isSubmitting) return;
+    const shouldConsiderAutoFocus = wasSubmitting || !pendingAutoFocusedForOpenRef.current;
+    if (!shouldConsiderAutoFocus) return;
+    pendingAutoFocusedForOpenRef.current = true;
     const frameId = requestAnimationFrame(() => {
-      const submitBtn = contentRef.current?.querySelector<HTMLButtonElement>(
+      const active = document.activeElement as HTMLElement | null;
+      const content = contentRef.current;
+      if (active && content && content.contains(active) && active !== content) {
+        return;
+      }
+      const submitBtn = content?.querySelector<HTMLButtonElement>(
         'button[type="submit"]:not(:disabled), button[data-modal-retry="true"]:not(:disabled)'
       );
       if (isFocusableElement(submitBtn ?? null)) {
@@ -211,21 +244,27 @@ export function AccessibleDialog({
               }
             }}
             onEscapeKeyDown={(e) => {
+              if (!isTopModalLayer(layerIdRef.current)) {
+                e.preventDefault();
+                return;
+              }
+              e.stopImmediatePropagation?.();
+              e.stopPropagation();
               if (viewLocked || (isSubmitting && !allowEscapeWhileSubmitting)) {
                 e.preventDefault();
               }
             }}
             onPointerDownOutside={(e) => {
-              if (viewLocked || !allowBackdropDismiss || isSubmitting) {
+              if (!isTopModalLayer(layerIdRef.current) || viewLocked || !allowBackdropDismiss || isSubmitting) {
                 e.preventDefault();
               }
             }}
             onInteractOutside={(e) => {
-              if (viewLocked || !allowBackdropDismiss || isSubmitting) {
+              if (!isTopModalLayer(layerIdRef.current) || viewLocked || !allowBackdropDismiss || isSubmitting) {
                 e.preventDefault();
               }
             }}
-            className={`fixed left-1/2 top-1/2 z-[51] -translate-x-1/2 -translate-y-1/2 w-[calc(100%-2rem)] max-h-[90vh] overflow-y-auto focus:outline-none diwan-dialog-in ${
+            className={`fixed left-1/2 top-1/2 ${contentZClass} -translate-x-1/2 -translate-y-1/2 w-[calc(100%-2rem)] max-h-[90vh] overflow-y-auto focus:outline-none diwan-dialog-in ${
               printable
                 ? 'print:static print:inset-auto print:translate-x-0 print:translate-y-0 print:w-full print:max-w-none print:max-h-none print:overflow-visible print:shadow-none print:border-0 '
                 : 'print:hidden '

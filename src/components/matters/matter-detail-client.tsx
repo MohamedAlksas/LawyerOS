@@ -2,7 +2,7 @@
 
 import { toLocalizedErrorMessage } from '@/lib/localized-error';
 import { formatEgpPiastres } from '@/lib/egp-money';
-import { formatCairoDateArabic, formatCairoInstantArabic } from '@/lib/cairo-date';
+import { formatCairoDateArabic, formatCairoInstantArabic, formatTimeOrUnspecified } from '@/lib/cairo-date';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
 import {
   DiwanDetailsDisclosure,
@@ -30,11 +30,22 @@ import {
   IconTask,
   IconWallet,
 } from '@/components/stitch-icons';
-import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
+import {
+  isFocusableElement,
+  renderArabicTimeLabel,
+} from '@/components/productivity/productivity-ui-types';
+import { HEARING_STATUS_CLASSES, HEARING_STATUS_LABELS, type HearingDTO } from '@/components/hearings/hearing-ui-types';
+import {
+  reconcileHearingsWithMutations,
+  type LocalHearingMutation,
+} from '@/components/hearings/hearing-recovery';
 import { shouldShowEverydayScanAlert } from '@/components/documents/document-ui-helpers';
-import { HEARING_STATUS_CLASSES, HEARING_STATUS_LABELS } from '@/components/hearings/hearing-ui-types';
 import { ScheduleHearingModal } from '@/components/hearings/schedule-hearing-modal';
-import type { MatterDetailExtrasDTO } from '@/modules/matters';
+import type { MatterDetailExtrasDTO, MatterDetailHearingDTO } from '@/modules/matters/matter-detail-read-service';
+import {
+  InlinePartyCreateDialog,
+  type InlinePartySelectedValue,
+} from '@/components/parties/inline-party-create-dialog';
 
 import React, { Suspense, useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import NextLink from 'next/link';
@@ -170,6 +181,50 @@ function MatterSearchParamSync({
   return null;
 }
 
+function mapHearingToMatterDetailDTO(
+  h: HearingDTO,
+  proc: ProceedingSummaryDTO
+): MatterDetailHearingDTO {
+  const docket = proc.numberText
+    ? `${proc.numberText}${proc.yearLabel ? ` / ${proc.yearLabel}` : ''}`
+    : 'الرقم غير مستكمل';
+  return {
+    id: h.id,
+    proceedingId: h.proceedingId,
+    proceedingLabel: `${proc.courtName} — ${docket}`,
+    instance: proc.instance,
+    courtName: proc.courtName,
+    circuit: proc.circuit ?? null,
+    hearingDate: h.hearingDate,
+    hearingTime: h.hearingTime ?? null,
+    timeLabel: formatTimeOrUnspecified(h.hearingTime),
+    courtHall: h.courtHall ?? h.locationRoom ?? null,
+    purpose: h.purpose ?? null,
+    rollNumber: h.rollNumber ?? null,
+    status: h.status,
+    version: h.version,
+    latestResultSummary:
+      h.latestResult?.summary?.trim() || h.latestResult?.decisionText?.trim() || null,
+  };
+}
+
+function sortMatterHearings(a: MatterDetailHearingDTO, b: MatterDetailHearingDTO): number {
+  return (
+    b.hearingDate.localeCompare(a.hearingDate) ||
+    (a.hearingTime ?? '99:99').localeCompare(b.hearingTime ?? '99:99') ||
+    a.id.localeCompare(b.id)
+  );
+}
+
+function mergeMatterHearing(
+  list: MatterDetailHearingDTO[],
+  incoming: MatterDetailHearingDTO
+): MatterDetailHearingDTO[] {
+  const next = [...list.filter((item) => item.id !== incoming.id), incoming];
+  next.sort(sortMatterHearings);
+  return next;
+}
+
 export function MatterDetailClient({
   ownerId,
   initialMatter,
@@ -251,6 +306,17 @@ export function MatterDetailClient({
   );
   const tabUnderlineRef = useSlidingIndicator(activeTab);
   const [scheduleProceedingId, setScheduleProceedingId] = useState<string | null>(null);
+  const [scheduleDialogEpoch, setScheduleDialogEpoch] = useState(0);
+  const [matterHearings, setMatterHearings] = useState<MatterDetailHearingDTO[]>(
+    () => initialExtras?.hearings ?? []
+  );
+  const [hearingsRefreshError, setHearingsRefreshError] = useState<string | null>(null);
+  const [isRefreshingHearings, setIsRefreshingHearings] = useState(false);
+  const hearingsRefreshGenRef = useRef(0);
+  const hearingsMutationSeqRef = useRef(0);
+  const localHearingMutationsRef = useRef<Map<string, LocalHearingMutation<MatterDetailHearingDTO>>>(new Map());
+  const prevInitialHearingsRef = useRef(initialExtras?.hearings);
+  const prevHearingsMatterIdRef = useRef(initialMatter.id);
   const [managementOpen, setManagementOpen] = useState(false);
   const [showProceedingPicker, setShowProceedingPicker] = useState(false);
   const [showResultHearingPicker, setShowResultHearingPicker] = useState(false);
@@ -258,6 +324,95 @@ export function MatterDetailClient({
   const handledCreateShortcutRef = useRef(false);
   const handledResultShortcutRef = useRef(false);
   const scheduleHearingTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const scheduleTriggerElRef = useRef<HTMLElement | null>(null);
+  const proceedingPickerShouldRestoreFocusRef = useRef(true);
+
+  useEffect(() => {
+    if (prevHearingsMatterIdRef.current !== initialMatter.id) {
+      prevHearingsMatterIdRef.current = initialMatter.id;
+      prevInitialHearingsRef.current = initialExtras?.hearings;
+      hearingsRefreshGenRef.current += 1;
+      hearingsMutationSeqRef.current = 0;
+      localHearingMutationsRef.current.clear();
+      setMatterHearings(initialExtras?.hearings ?? []);
+      setHearingsRefreshError(null);
+      setIsRefreshingHearings(false);
+      return;
+    }
+    if (prevInitialHearingsRef.current !== initialExtras?.hearings) {
+      prevInitialHearingsRef.current = initialExtras?.hearings;
+      setMatterHearings(
+        reconcileHearingsWithMutations(
+          initialExtras?.hearings ?? [],
+          localHearingMutationsRef.current,
+          sortMatterHearings
+        )
+      );
+    }
+  }, [initialExtras?.hearings, initialMatter.id]);
+
+  const refreshMatterHearings = useCallback(async () => {
+    const gen = ++hearingsRefreshGenRef.current;
+    const snapshotAtStart = prevInitialHearingsRef.current;
+    const startedAtSeq = hearingsMutationSeqRef.current;
+    setIsRefreshingHearings(true);
+    try {
+      const res = await fetch(
+        `/api/scheduling/hearings?matterId=${encodeURIComponent(matter.id)}`,
+        {
+          method: 'GET',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+        }
+      );
+      if (!res.ok) {
+        throw new Error('MATTER_HEARINGS_REFRESH_FAILED');
+      }
+      const json = (await res.json()) as { success?: boolean; hearings?: MatterDetailHearingDTO[] };
+      if (!json.success || !Array.isArray(json.hearings)) {
+        throw new Error('MATTER_HEARINGS_REFRESH_FAILED');
+      }
+      if (gen !== hearingsRefreshGenRef.current) return;
+      // A same-matter server render can arrive while the retry is pending.
+      // Keep its newer rows, but still settle this request's error and busy state.
+      if (snapshotAtStart === prevInitialHearingsRef.current) {
+        setMatterHearings(
+          reconcileHearingsWithMutations(
+            json.hearings,
+            localHearingMutationsRef.current,
+            sortMatterHearings,
+            startedAtSeq
+          )
+        );
+      }
+      setHearingsRefreshError(null);
+      router.refresh();
+    } catch {
+      if (gen !== hearingsRefreshGenRef.current) return;
+      setHearingsRefreshError(
+        'تم حفظ الجلسة ولكن تعذر تحديث قائمة الجلسات. اضغط على «تحديث القائمة» دون إعادة الإرسال.'
+      );
+    } finally {
+      if (gen === hearingsRefreshGenRef.current) {
+        setIsRefreshingHearings(false);
+      }
+    }
+  }, [matter.id, router]);
+
+  const closeScheduleModalAndRestoreFocus = useCallback(() => {
+    setScheduleProceedingId(null);
+    const savedTrigger = scheduleTriggerElRef.current;
+    requestAnimationFrame(() => {
+      const target =
+        (savedTrigger && savedTrigger.isConnected ? savedTrigger : null) ??
+        (scheduleHearingTriggerRef.current && scheduleHearingTriggerRef.current.isConnected
+          ? scheduleHearingTriggerRef.current
+          : null) ??
+        document.getElementById('matter-tab-hearings') ??
+        document.getElementById('main-content');
+      target?.focus();
+    });
+  }, []);
 
   const primaryClientNameForCtx = useMemo(
     () => (matter.parties || []).find((p) => p.role === 'CLIENT')?.partyName ?? '',
@@ -366,14 +521,21 @@ export function MatterDetailClient({
     return () => window.removeEventListener('lawoffice:session-ended', handleSessionEnded);
   }, []);
 
-  // Party Linking Modal / Form State (C11 guarded async lifecycle)
+  // Party Linking Modal / Form State (C11 guarded async lifecycle + inline creation)
   const [showAddPartyModal, setShowAddPartyModal] = useState(false);
+  const [showInlineCreateParty, setShowInlineCreateParty] = useState(false);
+  const [inlineCreatePartyEpoch, setInlineCreatePartyEpoch] = useState(0);
+  const [inlinePartyFocusSeq, setInlinePartyFocusSeq] = useState(0);
+  const [inlineCreatedPartyId, setInlineCreatedPartyId] = useState<string | null>(null);
   const [partySearchQuery, setPartySearchQuery] = useState('');
-  const [searchedParties, setSearchedParties] = useState<{ id: string; name: string }[]>([]);
+  const [searchedParties, setSearchedParties] = useState<{ id: string; name: string; primaryPhone?: string | null }[]>([]);
   const [isSearchingParty, setIsSearchingParty] = useState(false);
   const [partySearchError, setPartySearchError] = useState<string | null>(null);
   const partySearchGenRef = useRef(0);
   const partySearchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const inlinePartyTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const partyLinkSubmitRef = useRef<HTMLButtonElement | null>(null);
+  const shouldRestoreInlinePartyFocusRef = useRef(true);
 
   useEffect(() => {
     return () => {
@@ -645,12 +807,36 @@ export function MatterDetailClient({
     [proceedings]
   );
   const scheduledHearings = useMemo(
-    () => (initialExtras?.hearings ?? []).filter((h) => h.status === 'SCHEDULED'),
-    [initialExtras?.hearings]
+    () => matterHearings.filter((h) => h.status === 'SCHEDULED'),
+    [matterHearings]
+  );
+  const chosenScheduleProceeding = useMemo(
+    () =>
+      scheduleProceedingId
+        ? activeProceedings.find((p) => p.id === scheduleProceedingId) ?? null
+        : null,
+    [activeProceedings, scheduleProceedingId]
+  );
+  const handleScheduleHearingSuccess = useCallback(
+    (createdHearing: HearingDTO) => {
+      setShowProceedingPicker(false);
+      if (chosenScheduleProceeding) {
+        const mapped = mapHearingToMatterDetailDTO(createdHearing, chosenScheduleProceeding);
+        const seq = ++hearingsMutationSeqRef.current;
+        localHearingMutationsRef.current.set(mapped.id, { row: mapped, seq });
+        setMatterHearings((prev) => mergeMatterHearing(prev, mapped));
+      }
+      requestAnimationFrame(() => {
+        showToast('تمت جدولة الجلسة بنجاح');
+      });
+      void refreshMatterHearings();
+    },
+    [chosenScheduleProceeding, refreshMatterHearings, showToast]
   );
 
-  const openScheduleHearingFlow = useCallback(() => {
+  const openScheduleHearingFlow = useCallback((triggerEl?: HTMLElement | null) => {
     setShortcutAlertMessage(null);
+    scheduleTriggerElRef.current = triggerEl ?? scheduleHearingTriggerRef.current;
     if (matter.status === 'ARCHIVED' || Boolean(matter.archivedAt)) {
       setShortcutAlertMessage('لا يمكن جدولة جلسة داخل ملف قضية مؤرشف.');
       return;
@@ -660,9 +846,11 @@ export function MatterDetailClient({
       return;
     }
     if (activeProceedings.length === 1) {
+      setScheduleDialogEpoch((ep) => ep + 1);
       setScheduleProceedingId(activeProceedings[0].id);
       return;
     }
+    proceedingPickerShouldRestoreFocusRef.current = true;
     setShowProceedingPicker(true);
   }, [activeProceedings, matter.archivedAt, matter.status]);
 
@@ -911,6 +1099,7 @@ export function MatterDetailClient({
     setActionError(null);
     setPartyActionError(null);
     setPartySearchError(null);
+    setInlineCreatedPartyId(null);
     if (partySearchTimerRef.current) clearTimeout(partySearchTimerRef.current);
     partySearchGenRef.current++;
     setSearchedParties([]);
@@ -924,7 +1113,62 @@ export function MatterDetailClient({
     partySearchGenRef.current++;
     setSearchedParties([]);
     setIsSearchingParty(false);
+    setInlineCreatedPartyId(null);
     setShowAddPartyModal(false);
+  };
+
+  const openInlineMatterPartyDialog = (triggerEl: HTMLButtonElement | null) => {
+    inlinePartyTriggerRef.current = triggerEl;
+    shouldRestoreInlinePartyFocusRef.current = true;
+    setInlineCreatePartyEpoch((ep) => ep + 1);
+    setShowInlineCreateParty(true);
+  };
+
+  useEffect(() => {
+    if (
+      inlinePartyFocusSeq === 0 ||
+      showInlineCreateParty ||
+      !showAddPartyModal ||
+      !selectedPartyId
+    ) {
+      return;
+    }
+    let rafId: number | null = null;
+    const timeoutId = setTimeout(() => {
+      rafId = requestAnimationFrame(() => {
+        if (isFocusableElement(partyLinkSubmitRef.current)) {
+          partyLinkSubmitRef.current.focus();
+        }
+      });
+    }, 0);
+    return () => {
+      clearTimeout(timeoutId);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [inlinePartyFocusSeq, selectedPartyId, showAddPartyModal, showInlineCreateParty]);
+
+  const handleInlineMatterPartySelected = (
+    party: InlinePartySelectedValue,
+    source: 'created' | 'existing'
+  ) => {
+    if (partySearchTimerRef.current) clearTimeout(partySearchTimerRef.current);
+    partySearchGenRef.current += 1;
+    setIsSearchingParty(false);
+    setPartySearchError(null);
+    setSearchedParties([]);
+    setSelectedPartyId(party.id);
+    setPartySearchQuery(party.name);
+    setInlineCreatedPartyId(source === 'created' ? party.id : null);
+    shouldRestoreInlinePartyFocusRef.current = false;
+    setShowInlineCreateParty(false);
+    setInlinePartyFocusSeq((seq) => seq + 1);
+    requestAnimationFrame(() => {
+      showToast(
+        source === 'created'
+          ? 'تم حفظ الطرف في دليل الأطراف واختياره للربط'
+          : 'تم اختيار الطرف المسجّل مسبقاً للربط'
+      );
+    });
   };
 
   const hasUnsavedModalInput = Boolean(
@@ -1036,12 +1280,52 @@ export function MatterDetailClient({
 
   // Search Parties for Linking (C11/U4: separate query from selection, clear
   // stale rows on query change, and invalidate generations on selection/close)
+  const runPartySearchNow = async (q: string) => {
+    if (partySearchTimerRef.current) clearTimeout(partySearchTimerRef.current);
+    const gen = ++partySearchGenRef.current;
+    if (!q.trim()) {
+      setIsSearchingParty(false);
+      setPartySearchError(null);
+      setSearchedParties([]);
+      return;
+    }
+    setIsSearchingParty(true);
+    setPartySearchError(null);
+    try {
+      const res = await searchPartiesAction({ query: q.trim(), limit: 10 });
+      if (gen !== partySearchGenRef.current) return; // Stale delayed response, discard
+      if (res.success) {
+        setSearchedParties(
+          res.data.parties.map((p) => ({
+            id: p.id,
+            name: p.name,
+            primaryPhone: p.primaryPhone,
+          }))
+        );
+      } else {
+        if (isAuthRecoveryCode(res.code) && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
+        setPartySearchError(res.error || 'تعذر البحث عن الأطراف.');
+      }
+    } catch {
+      if (gen === partySearchGenRef.current) {
+        setPartySearchError('حدث خطأ في الاتصال أثناء البحث.');
+      }
+    } finally {
+      if (gen === partySearchGenRef.current) {
+        setIsSearchingParty(false);
+      }
+    }
+  };
+
   const handleSearchParties = (q: string) => {
     setPartySearchQuery(q);
     setSelectedPartyId('');
+    setInlineCreatedPartyId(null);
     setSearchedParties([]);
     if (partySearchTimerRef.current) clearTimeout(partySearchTimerRef.current);
-    const gen = ++partySearchGenRef.current;
+    partySearchGenRef.current++;
 
     if (!q.trim()) {
       setIsSearchingParty(false);
@@ -1052,27 +1336,8 @@ export function MatterDetailClient({
     setIsSearchingParty(true);
     setPartySearchError(null);
 
-    partySearchTimerRef.current = setTimeout(async () => {
-      try {
-        const res = await searchPartiesAction({ query: q.trim(), limit: 10 });
-        if (gen !== partySearchGenRef.current) return; // Stale delayed response, discard
-        if (res.success) {
-          setSearchedParties(res.data.parties.map((p) => ({ id: p.id, name: p.name })));
-        } else {
-          if (isAuthRecoveryCode(res.code) && typeof window !== 'undefined') {
-            window.dispatchEvent(new Event('lawoffice:recheck-session'));
-          }
-          setPartySearchError(res.error || 'تعذر البحث عن الأطراف.');
-        }
-      } catch {
-        if (gen === partySearchGenRef.current) {
-          setPartySearchError('حدث خطأ في الاتصال أثناء البحث.');
-        }
-      } finally {
-        if (gen === partySearchGenRef.current) {
-          setIsSearchingParty(false);
-        }
-      }
+    partySearchTimerRef.current = setTimeout(() => {
+      void runPartySearchNow(q);
     }, 250);
   };
 
@@ -1128,6 +1393,7 @@ export function MatterDetailClient({
       partySearchGenRef.current++;
       setSearchedParties([]);
       setSelectedPartyId('');
+      setInlineCreatedPartyId(null);
       setPartySearchQuery('');
       setPartyNotes('');
       setIsPrimaryContact(false);
@@ -2662,7 +2928,7 @@ export function MatterDetailClient({
               <option value="overview">نظرة عامة</option>
               <option value="parties">الأطراف ({parties.length})</option>
               <option value="proceedings">القيود القضائية ({proceedings.length})</option>
-              <option value="hearings">الجلسات والقرارات ({initialExtras?.hearings.length ?? 0})</option>
+              <option value="hearings">الجلسات والقرارات ({matterHearings.length})</option>
               <option value="authorizations">المستندات والتوكيلات ({(matterDocuments?.length ?? 0) + authorizations.length})</option>
               <option value="tasksDeadlines">
                 المهام والمواعيد ({tasksError || deadlinesError ? '—' : (initialTasksMeta?.counts.all ?? initialTasks.length) + (initialDeadlinesMeta?.counts.all ?? initialDeadlines.length)})
@@ -2680,7 +2946,7 @@ export function MatterDetailClient({
                 { id: 'overview', domId: 'matter-tab-overview', testId: 'tab-overview', label: 'نظرة عامة' },
                 { id: 'parties', domId: 'matter-tab-parties', testId: 'tab-parties', label: `الأطراف (${parties.length})` },
                 { id: 'proceedings', domId: 'matter-tab-proceedings', testId: 'tab-proceedings', label: `القيود القضائية (${proceedings.length})` },
-                { id: 'hearings', domId: 'matter-tab-hearings', testId: 'tab-hearings', label: `الجلسات والقرارات (${initialExtras?.hearings.length ?? 0})` },
+                { id: 'hearings', domId: 'matter-tab-hearings', testId: 'tab-hearings', label: `الجلسات والقرارات (${matterHearings.length})` },
                 {
                   id: 'authorizations',
                   domId: 'matter-tab-authorizations',
@@ -2763,7 +3029,7 @@ export function MatterDetailClient({
 
       {/* Tab 0: Overview (Diwan 2.0 Default 2-column Layout) */}
       {activeTab === 'overview' && (() => {
-        const allHearings = initialExtras?.hearings ?? [];
+        const allHearings = matterHearings;
         const upcomingHearing = allHearings.find((h) => h.status === 'SCHEDULED') ?? null;
         const lastDecisionHearing = allHearings.find((h) => Boolean(h.latestResultSummary)) ?? null;
         const openDeadlines = initialDeadlines.filter(
@@ -3070,7 +3336,7 @@ export function MatterDetailClient({
                 ref={scheduleHearingTriggerRef}
                 type="button"
                 data-testid="matter-schedule-hearing-button"
-                onClick={openScheduleHearingFlow}
+                onClick={(e) => openScheduleHearingFlow(e.currentTarget)}
                 className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-xs font-bold diwan-pressable"
               >
                 <IconCalendar className="w-4 h-4" />
@@ -3078,6 +3344,25 @@ export function MatterDetailClient({
               </button>
             )}
           </div>
+
+          {hearingsRefreshError && (
+            <div
+              role="alert"
+              data-testid="hearings-refresh-error"
+              className="p-3.5 rounded-[12px] bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-2"
+            >
+              <span className="font-semibold [overflow-wrap:anywhere]">{hearingsRefreshError}</span>
+              <button
+                type="button"
+                data-testid="retry-refresh-hearings-button"
+                disabled={isRefreshingHearings}
+                onClick={() => void refreshMatterHearings()}
+                className="px-3 py-1.5 rounded-[9px] bg-white border border-amber-400 text-amber-950 font-bold min-h-[44px] shrink-0 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+              >
+                {isRefreshingHearings ? 'جارٍ التحديث...' : 'تحديث القائمة'}
+              </button>
+            </div>
+          )}
 
           {shortcutAlertMessage && (
             <div
@@ -3111,13 +3396,13 @@ export function MatterDetailClient({
             <div role="alert" className="p-4 rounded-[12px] bg-[#FCECE8] text-[#A83828] text-sm font-medium">
               {extrasError}
             </div>
-          ) : !initialExtras || initialExtras.hearings.length === 0 ? (
+          ) : matterHearings.length === 0 ? (
             <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-8 text-center text-sm text-[#586E68]">
               لا توجد جلسات مسجّلة لهذا الملف حتى الآن.
             </div>
           ) : (
             <div className="space-y-3">
-              {initialExtras.hearings.map((h) => (
+              {matterHearings.map((h) => (
                 <article
                   key={h.id}
                   data-testid={`matter-hearing-card-${h.id}`}
@@ -3206,14 +3491,15 @@ export function MatterDetailClient({
               data-testid="add-party-panel"
               className="bg-white rounded-[9px] border-2 border-[#15594B] p-5 shadow-md space-y-4"
             >
-              <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8F2ED]">
                 <h3 className="text-sm font-bold text-[#182E2A]">
                   ربط طرف من دليل الأطراف بهذا الملف
                 </h3>
                 <button
                   type="button"
                   onClick={closePartyModal}
-                  className="text-xs text-[#586B65] hover:text-[#182E2A] px-2 py-1 min-h-[44px] flex items-center"
+                  aria-label="إغلاق لوحة ربط الطرف"
+                  className="text-xs text-[#586B65] hover:text-[#182E2A] px-2 py-1 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <span aria-hidden="true">✕</span> إغلاق
                 </button>
@@ -3255,44 +3541,120 @@ export function MatterDetailClient({
                   />
 
                   {isSearchingParty && (
-                    <p className="text-xs text-[#586B65] italic pt-1">جارٍ البحث في دليل الأطراف...</p>
+                    <p role="status" aria-live="polite" className="text-xs text-[#586B65] italic pt-1">
+                      جارٍ البحث في دليل الأطراف...
+                    </p>
                   )}
                   {partySearchError && (
-                    <p className="text-xs text-red-600 font-medium pt-1">{partySearchError}</p>
+                    <div
+                      role="alert"
+                      data-testid="party-search-error"
+                      className="mt-1 p-3 bg-red-50 border border-red-200 rounded-[9px] text-xs text-[#A4262C] flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span className="font-semibold [overflow-wrap:anywhere]">{partySearchError}</span>
+                      <button
+                        type="button"
+                        data-testid="retry-party-search-button"
+                        onClick={() => void runPartySearchNow(partySearchQuery)}
+                        className="px-3 py-1.5 bg-white border border-red-300 text-[#A4262C] font-bold rounded-[9px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
+                      >
+                        إعادة البحث
+                      </button>
+                    </div>
                   )}
-                  {!isSearchingParty && !partySearchError && partySearchQuery.trim() && searchedParties.length === 0 && !selectedPartyId && (
-                    <p className="text-xs text-[#586B65] italic pt-1">لم يتم العثور على أطراف مطابقة.</p>
+                  {!isSearchingParty && !partySearchError && searchedParties.length === 0 && !selectedPartyId && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      data-testid="party-search-empty-state"
+                      className="mt-1 p-3 bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] text-xs text-[#586B65] flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span className="[overflow-wrap:anywhere]">
+                        {partySearchQuery.trim()
+                          ? 'لم يتم العثور على أطراف مطابقة.'
+                          : 'ابحث باسم الطرف أو أضف طرفاً جديداً مباشرة إلى دليل الأطراف.'}
+                      </span>
+                      {!isSubmittingParty && !pendingAssocOp && (
+                        <button
+                          type="button"
+                          data-testid="open-inline-create-matter-party-button"
+                          onClick={(e) => openInlineMatterPartyDialog(e.currentTarget)}
+                          className="px-3.5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white font-bold rounded-[9px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-1"
+                        >
+                          {selectedPartyRole === 'CLIENT'
+                            ? 'إضافة موكل جديد'
+                            : selectedPartyRole === 'OPPONENT'
+                              ? 'إضافة خصم جديد'
+                              : 'إضافة طرف جديد'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {inlineCreatedPartyId && selectedPartyId === inlineCreatedPartyId && (
+                    <p
+                      role="status"
+                      data-testid="inline-created-matter-party-note"
+                      className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-[9px] p-2 mt-1"
+                    >
+                      تم حفظ الطرف في دليل الأطراف واختياره. إذا ألغيت الربط يظل محفوظاً في دليل الأطراف.
+                    </p>
                   )}
 
                   {searchedParties.length > 0 && (
-                    <div className="max-h-36 overflow-y-auto border border-[#E1E5DF] rounded-[9px] divide-y divide-[#E8F2ED] mt-1 bg-white">
-                      {searchedParties.map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          data-testid={`select-party-${p.id}`}
-                          onClick={() => {
-                            // Selection invalidates any in-flight query response.
-                            if (partySearchTimerRef.current) clearTimeout(partySearchTimerRef.current);
-                            partySearchGenRef.current++;
-                            setSelectedPartyId(p.id);
-                            setPartySearchQuery(p.name);
-                            setSearchedParties([]);
-                          }}
-                          className={`w-full text-right p-2 hover:bg-[#F7F8F5] text-xs font-medium min-h-[44px] ${
-                            selectedPartyId === p.id ? 'bg-[#E8F2ED] font-bold text-[#15594B]' : ''
-                          }`}
-                        >
-                          {p.name}
-                        </button>
-                      ))}
+                    <div className="space-y-2 mt-1">
+                      <div className="max-h-36 overflow-y-auto border border-[#E1E5DF] rounded-[9px] divide-y divide-[#E8F2ED] bg-white">
+                        {searchedParties.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            data-testid={`select-party-${p.id}`}
+                            onClick={() => {
+                              // Selection invalidates any in-flight query response.
+                              if (partySearchTimerRef.current) clearTimeout(partySearchTimerRef.current);
+                              partySearchGenRef.current++;
+                              setSelectedPartyId(p.id);
+                              setInlineCreatedPartyId(null);
+                              setPartySearchQuery(p.name);
+                              setSearchedParties([]);
+                            }}
+                            className={`w-full text-right p-2 hover:bg-[#F7F8F5] text-xs font-medium min-h-[44px] flex flex-wrap items-center justify-between gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#15594B] ${
+                              selectedPartyId === p.id ? 'bg-[#E8F2ED] font-bold text-[#15594B]' : ''
+                            }`}
+                          >
+                            <span className="min-w-0 [overflow-wrap:anywhere]">{p.name}</span>
+                            {p.primaryPhone && (
+                              <bdi dir="ltr" className="font-mono text-[#586B65] shrink-0">
+                                {p.primaryPhone}
+                              </bdi>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                      {!isSubmittingParty && !pendingAssocOp && !selectedPartyId && (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs text-[#586B65]">لم تجد الطرف المطلوب؟</span>
+                          <button
+                            type="button"
+                            data-testid="open-inline-create-matter-party-button"
+                            onClick={(e) => openInlineMatterPartyDialog(e.currentTarget)}
+                            className="px-3.5 py-2 bg-white hover:bg-[#E8F2ED] border border-[#15594B] text-[#15594B] font-bold rounded-[9px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                          >
+                            {selectedPartyRole === 'CLIENT'
+                              ? 'إضافة موكل جديد'
+                              : selectedPartyRole === 'OPPONENT'
+                                ? 'إضافة خصم جديد'
+                                : 'إضافة طرف جديد'}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   {/* Role */}
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <label htmlFor="link-party-role-select" className="block font-bold text-[#182E2A]">
                       صفة الطرف في هذا الملف <span className="text-red-600">*</span>
                     </label>
@@ -3318,7 +3680,7 @@ export function MatterDetailClient({
 
                   {/* Primary Contact Toggle */}
                   {selectedPartyRole === 'CLIENT' && (
-                    <div className="space-y-1 flex items-center pt-5">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
                       <label className="inline-flex items-center gap-2 cursor-pointer min-h-[44px]">
                         <input
                           type="checkbox"
@@ -3326,7 +3688,7 @@ export function MatterDetailClient({
                           disabled={isSubmittingParty || Boolean(pendingAssocOp)}
                           onChange={(e) => setIsPrimaryContact(e.target.checked)}
                           data-testid="primary-contact-checkbox"
-                          className="w-4 h-4 text-[#15594B] rounded border-[#E1E5DF] disabled:opacity-50"
+                          className="w-4 h-4 shrink-0 text-[#15594B] rounded border-[#E1E5DF] disabled:opacity-50"
                         />
                         <span className="font-bold text-[#182E2A]">
                           تعيين كجهة اتصال أساسية لهذا الملف <span aria-hidden="true">⭐</span>
@@ -3352,7 +3714,13 @@ export function MatterDetailClient({
                   />
                 </div>
 
-                <div className="flex justify-end gap-2 pt-2">
+                {!selectedPartyId && (
+                  <p id="link-party-submit-hint" className="text-xs text-[#586B65]">
+                    اختر طرفاً من نتائج البحث أو أضف طرفاً جديداً لتفعيل زر الربط.
+                  </p>
+                )}
+
+                <div className="flex flex-wrap justify-end gap-2 pt-2">
                   <button
                     type="button"
                     onClick={closePartyModal}
@@ -3361,10 +3729,12 @@ export function MatterDetailClient({
                     إلغاء
                   </button>
                   <button
+                    ref={partyLinkSubmitRef}
                     type="submit"
                     disabled={isSubmittingParty || !selectedPartyId}
+                    aria-describedby={!selectedPartyId ? 'link-party-submit-hint' : undefined}
                     data-testid="submit-link-party"
-                    className="px-5 py-2 bg-[#15594B] text-white font-bold rounded-[9px] disabled:opacity-50 min-h-[44px]"
+                    className="px-5 py-2 bg-[#15594B] text-white font-bold rounded-[9px] disabled:opacity-50 min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-1"
                   >
                     {isSubmittingParty ? 'جارٍ الربط...' : 'ربط الطرف'}
                   </button>
@@ -4667,31 +5037,31 @@ export function MatterDetailClient({
         <MatterSearchParamSync onParamsChange={handleMatterSearchParams} />
       </Suspense>
 
-      {scheduleProceedingId && (() => {
-        const chosenProc = activeProceedings.find((p) => p.id === scheduleProceedingId);
-        if (!chosenProc) return null;
-        return (
-          <ScheduleHearingModal
-            actorId={ownerId}
-            isOpen={Boolean(scheduleProceedingId)}
-            onClose={() => setScheduleProceedingId(null)}
-            proceedingId={chosenProc.id}
-            matterId={matter.id}
-            defaultCourtName={chosenProc.courtName}
-            defaultCircuit={chosenProc.circuit}
-            onSuccess={() => {
-              showToast('تمت جدولة الجلسة بنجاح');
-              router.refresh();
-            }}
-          />
-        );
-      })()}
+      {chosenScheduleProceeding && (
+        <ScheduleHearingModal
+          key={`${ownerId}:${matter.id}:${chosenScheduleProceeding.id}:${scheduleDialogEpoch}`}
+          actorId={ownerId}
+          isOpen={Boolean(scheduleProceedingId)}
+          onClose={closeScheduleModalAndRestoreFocus}
+          proceedingId={chosenScheduleProceeding.id}
+          matterId={matter.id}
+          formContext="matter"
+          instanceToken={scheduleDialogEpoch}
+          defaultCourtName={chosenScheduleProceeding.courtName}
+          defaultCircuit={chosenScheduleProceeding.circuit}
+          onSuccess={handleScheduleHearingSuccess}
+        />
+      )}
 
       <AccessibleDialog
         isOpen={showProceedingPicker}
-        onClose={() => setShowProceedingPicker(false)}
+        onClose={() => {
+          proceedingPickerShouldRestoreFocusRef.current = true;
+          setShowProceedingPicker(false);
+        }}
         ariaLabelledBy="matter-proceeding-picker-title"
         returnFocusRef={scheduleHearingTriggerRef}
+        shouldRestoreFocusRef={proceedingPickerShouldRestoreFocusRef}
         contentClassName="bg-white rounded-[12px] border border-[#DFE6DF] shadow-xl max-w-md p-5 space-y-4 text-right"
       >
         <div className="space-y-1 border-b border-[#E8EDE8] pb-3">
@@ -4709,7 +5079,9 @@ export function MatterDetailClient({
               type="button"
               data-testid={`pick-proceeding-${proc.id}`}
               onClick={() => {
+                proceedingPickerShouldRestoreFocusRef.current = false;
                 setShowProceedingPicker(false);
+                setScheduleDialogEpoch((ep) => ep + 1);
                 setScheduleProceedingId(proc.id);
               }}
               className="w-full text-right p-3 rounded-[10px] border border-[#DFE6DF] hover:bg-[#E9F3ED] hover:border-[#15594B] transition-colors min-h-[44px] space-y-0.5"
@@ -4729,7 +5101,10 @@ export function MatterDetailClient({
         <div className="flex justify-end">
           <button
             type="button"
-            onClick={() => setShowProceedingPicker(false)}
+            onClick={() => {
+              proceedingPickerShouldRestoreFocusRef.current = true;
+              setShowProceedingPicker(false);
+            }}
             className="px-4 py-2 rounded-[9px] border border-[#DFE6DF] text-xs font-semibold text-[#586E68] min-h-[44px]"
           >
             إلغاء
@@ -4804,6 +5179,35 @@ export function MatterDetailClient({
           else void startConfirmedUnlinkPoa(target.auth);
         }}
       />
+
+      {showInlineCreateParty && (
+        <InlinePartyCreateDialog
+          key={`${ownerId}:matter-inline-party:${matter.id}:${selectedPartyRole}:${inlineCreatePartyEpoch}`}
+          isOpen={showInlineCreateParty}
+          ownerId={ownerId}
+          matterId={matter.id}
+          roleContext={selectedPartyRole}
+          formContext="matter-detail"
+          initialName={partySearchQuery.trim()}
+          instanceToken={inlineCreatePartyEpoch}
+          returnFocusRef={inlinePartyTriggerRef}
+          shouldRestoreFocusRef={shouldRestoreInlinePartyFocusRef}
+          onClose={() => {
+            setShowInlineCreateParty(false);
+            if (shouldRestoreInlinePartyFocusRef.current) {
+              const trigger = inlinePartyTriggerRef.current;
+              requestAnimationFrame(() => {
+                if (trigger?.isConnected) {
+                  trigger.focus();
+                } else {
+                  document.getElementById('link-party-search-input')?.focus();
+                }
+              });
+            }
+          }}
+          onPartySelected={handleInlineMatterPartySelected}
+        />
+      )}
     </div>
   );
 }

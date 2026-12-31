@@ -29,6 +29,7 @@ import {
   generateClientRequestId,
   isAuthRecoveryCode,
 } from '../matters/matter-ui-types';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 interface PartyCapacityState {
   legalCapacity: ProceedingLegalCapacity | '';
@@ -1177,15 +1178,14 @@ export function ProceedingForm({
               <label htmlFor={`${formId}-filingDate`} className="block text-xs font-bold text-[#182E2A]">
                 تاريخ رفع الدعوى
               </label>
-              <input
+              <ArabicDateField
                 id={`${formId}-filingDate`}
-                type="date"
-                dir="ltr"
                 value={filingDate}
-                onChange={(e) => setFilingDate(e.target.value)}
-                data-testid="proceeding-filing-date-input"
-                {...fieldErrorProps('filingDate')}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                onChange={setFilingDate}
+                dataTestId="proceeding-filing-date-input"
+                ariaInvalid={Boolean(fieldErrors.filingDate)}
+                ariaDescribedBy={fieldErrors.filingDate ? `${formId}-filingDate-error` : undefined}
+                inputClassName="text-base sm:text-sm border-[#74877E] text-[#182E2A]"
               />
               {renderFieldError('filingDate')}
             </div>

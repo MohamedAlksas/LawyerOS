@@ -14,6 +14,7 @@ import type {
   UploadAttemptDTO,
 } from '@/modules/documents/document-types';
 import { formatCairoDateArabic } from '@/lib/cairo-date';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 import { generateClientRequestId, isAuthFailureResponse } from '@/components/matters/matter-ui-types';
 import { GuardedLink as Link, useLeaveGuard } from '@/components/navigation-guard';
 import { DiwanCheckmark, DiwanDetailsDisclosure } from '@/components/diwan-motion';
@@ -2150,20 +2151,18 @@ export function DocumentDetailView({
               >
                 تاريخ المستند (اختياري)
               </label>
-              <input
+              <ArabicDateField
                 ref={metadataDateInputRef}
                 id="metadata-date-input"
-                data-testid="metadata-date-input"
-                type="date"
-                dir="ltr"
+                dataTestId="metadata-date-input"
                 value={draft.documentDate}
                 disabled={metadataInputsDisabled}
-                aria-invalid={Boolean(metadataFieldErrors.documentDate)}
-                aria-describedby={
+                ariaInvalid={Boolean(metadataFieldErrors.documentDate)}
+                ariaDescribedBy={
                   metadataFieldErrors.documentDate ? 'metadata-date-error' : undefined
                 }
-                onChange={(e) => updateDraftField('documentDate', e.target.value)}
-                className={INPUT_CLASS}
+                onChange={(nextIso) => updateDraftField('documentDate', nextIso)}
+                inputClassName={INPUT_CLASS}
               />
               {metadataFieldErrors.documentDate && (
                 <p id="metadata-date-error" role="alert" className={FIELD_ERROR_CLASS}>

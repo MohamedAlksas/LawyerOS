@@ -12,6 +12,7 @@ import {
   resolveEffectiveRestoreMode,
   runRestic,
 } from './backup-lib.mjs';
+import { acquireGenerationFileLeaseSync } from './backup-replication/generation-publisher.mjs';
 
 const FORBIDDEN_RETENTION_SECRET_FLAGS = new Set([
   'restic-password',
@@ -32,6 +33,7 @@ const ALLOWED_RETENTION_VALUE_FLAGS = new Set([
   'set-name',
   'backup-host-id',
   'backup-set-id',
+  'lease-file',
 ]);
 const NUMERIC_RETENTION_FLAGS = new Set([
   'keep-daily',
@@ -164,6 +166,7 @@ export function parseRetentionCliArgs(argv, env = process.env) {
     setName: values['set-name'],
     backupHostId: values['backup-host-id'],
     backupSetId: values['backup-set-id'],
+    leaseFilePath: values['lease-file'],
   };
 }
 
@@ -306,8 +309,10 @@ export function runRetentionPolicy({
   setName,
   backupHostId,
   backupSetId,
+  leaseFilePath,
+  env = process.env,
 }) {
-  if (resolveEffectiveRestoreMode().effective) {
+  if (resolveEffectiveRestoreMode({ env }).effective) {
     throw new Error('RESTORE_MODE_ACTIVE: retention/prune is blocked while RESTORE_MODE is enabled');
   }
   if (typeof dryRun !== 'boolean') {
@@ -323,127 +328,140 @@ export function runRetentionPolicy({
     throw new Error(`INVALID_RETENTION_POLICY: keepMonthly must be a non-negative integer`);
   }
 
-  const identity = resolveBackupSetIdentity({
-    officeId,
-    environment,
-    setName,
-    hostId: backupHostId,
-    backupSetId,
-  });
+  const effectiveLeaseFilePath =
+    leaseFilePath ??
+    (env?.REPLICATION_LEASE_FILE && String(env.REPLICATION_LEASE_FILE).trim()
+      ? String(env.REPLICATION_LEASE_FILE).trim()
+      : null);
+  const fileLease = effectiveLeaseFilePath
+    ? acquireGenerationFileLeaseSync({ leaseFilePath: effectiveLeaseFilePath })
+    : null;
 
-  const preSnapshots = listAllSnapshots({
-    repo: resticRepo,
-    password: resticPassword,
-    envExtra: resticEnv,
-  });
-  const prePartition = partitionSnapshots(preSnapshots, identity);
+  try {
+    const identity = resolveBackupSetIdentity({
+      officeId,
+      environment,
+      setName,
+      hostId: backupHostId,
+      backupSetId,
+    });
 
-  const forgetArgs = [
-    'forget',
-    '--json',
-    '--host', identity.hostId,
-    '--tag', identity.backupSetTag,
-    '--group-by', 'host',
-    '--keep-daily', String(keepDaily),
-    '--keep-weekly', String(keepWeekly),
-    '--keep-monthly', String(keepMonthly),
-  ];
-  if (dryRun) {
-    forgetArgs.push('--dry-run');
-  } else {
-    forgetArgs.push('--prune');
-  }
-
-  const forgetRes = runRestic({
-    repo: resticRepo,
-    password: resticPassword,
-    envExtra: resticEnv,
-    args: forgetArgs,
-  });
-  const secretValues = collectCredentialSecrets([
-    resticPassword,
-    resticEnv?.AWS_SECRET_ACCESS_KEY,
-    resticEnv?.AWS_SESSION_TOKEN,
-    process.env.AWS_SECRET_ACCESS_KEY,
-    process.env.AWS_SESSION_TOKEN,
-  ]);
-  if (forgetRes.status !== 0) {
-    throw new Error(
-      `RESTIC_RETENTION_FAILED: ${redactSecretsInText(forgetRes.stderr || forgetRes.stdout, secretValues)}`
-    );
-  }
-
-  const { plannedKeepIds, plannedRemoveIds } = parseForgetOutput(forgetRes.stdout);
-
-  let checkOk = false;
-  let preservedSnapshotIds = prePartition.scopedSnapshotIds;
-  let removedSnapshotIds = [];
-
-  if (!dryRun) {
-    const checkArgs = checkReadData ? ['check', '--read-data'] : ['check'];
-    const checkRes = runRestic({
+    const preSnapshots = listAllSnapshots({
       repo: resticRepo,
       password: resticPassword,
       envExtra: resticEnv,
-      args: checkArgs,
     });
-    if (checkRes.status !== 0) {
+    const prePartition = partitionSnapshots(preSnapshots, identity);
+
+    const forgetArgs = [
+      'forget',
+      '--json',
+      '--host', identity.hostId,
+      '--tag', identity.backupSetTag,
+      '--group-by', 'host',
+      '--keep-daily', String(keepDaily),
+      '--keep-weekly', String(keepWeekly),
+      '--keep-monthly', String(keepMonthly),
+    ];
+    if (dryRun) {
+      forgetArgs.push('--dry-run');
+    } else {
+      forgetArgs.push('--prune');
+    }
+
+    const forgetRes = runRestic({
+      repo: resticRepo,
+      password: resticPassword,
+      envExtra: resticEnv,
+      args: forgetArgs,
+    });
+    const secretValues = collectCredentialSecrets([
+      resticPassword,
+      resticEnv?.AWS_SECRET_ACCESS_KEY,
+      resticEnv?.AWS_SESSION_TOKEN,
+      process.env.AWS_SECRET_ACCESS_KEY,
+      process.env.AWS_SESSION_TOKEN,
+    ]);
+    if (forgetRes.status !== 0) {
       throw new Error(
-        `RESTIC_CHECK_AFTER_PRUNE_FAILED: ${redactSecretsInText(checkRes.stderr || checkRes.stdout, secretValues)}`
+        `RESTIC_RETENTION_FAILED: ${redactSecretsInText(forgetRes.stderr || forgetRes.stdout, secretValues)}`
       );
     }
-    checkOk = true;
 
-    const postSnapshots = listAllSnapshots({
-      repo: resticRepo,
-      password: resticPassword,
-      envExtra: resticEnv,
+    const { plannedKeepIds, plannedRemoveIds } = parseForgetOutput(forgetRes.stdout);
+
+    let checkOk = false;
+    let preservedSnapshotIds = prePartition.scopedSnapshotIds;
+    let removedSnapshotIds = [];
+
+    if (!dryRun) {
+      const checkArgs = checkReadData ? ['check', '--read-data'] : ['check'];
+      const checkRes = runRestic({
+        repo: resticRepo,
+        password: resticPassword,
+        envExtra: resticEnv,
+        args: checkArgs,
+      });
+      if (checkRes.status !== 0) {
+        throw new Error(
+          `RESTIC_CHECK_AFTER_PRUNE_FAILED: ${redactSecretsInText(checkRes.stderr || checkRes.stdout, secretValues)}`
+        );
+      }
+      checkOk = true;
+
+      const postSnapshots = listAllSnapshots({
+        repo: resticRepo,
+        password: resticPassword,
+        envExtra: resticEnv,
+      });
+      const postAllIds = new Set(postSnapshots.map(snapshotIdOf).filter(Boolean));
+      for (const id of prePartition.unclassifiedSnapshotIds) {
+        if (!postAllIds.has(id)) {
+          throw new Error(`RETENTION_SAFETY_VIOLATION: unclassified snapshot "${id}" was removed`);
+        }
+      }
+      for (const id of prePartition.unrelatedSnapshotIds) {
+        if (!postAllIds.has(id)) {
+          throw new Error(`RETENTION_SAFETY_VIOLATION: unrelated snapshot "${id}" was removed`);
+        }
+      }
+      const postPartition = partitionSnapshots(postSnapshots, identity);
+      preservedSnapshotIds = postPartition.scopedSnapshotIds;
+      const postScopedSet = new Set(preservedSnapshotIds);
+      removedSnapshotIds = sortUnique(
+        prePartition.scopedSnapshotIds.filter((id) => !postScopedSet.has(id))
+      );
+    }
+
+    const projection = estimateR2StorageProjection({
+      currentBytes,
+      dailyRetained: keepDaily,
+      weeklyRetained: keepWeekly,
+      monthlyRetained: keepMonthly,
     });
-    const postAllIds = new Set(postSnapshots.map(snapshotIdOf).filter(Boolean));
-    for (const id of prePartition.unclassifiedSnapshotIds) {
-      if (!postAllIds.has(id)) {
-        throw new Error(`RETENTION_SAFETY_VIOLATION: unclassified snapshot "${id}" was removed`);
-      }
-    }
-    for (const id of prePartition.unrelatedSnapshotIds) {
-      if (!postAllIds.has(id)) {
-        throw new Error(`RETENTION_SAFETY_VIOLATION: unrelated snapshot "${id}" was removed`);
-      }
-    }
-    const postPartition = partitionSnapshots(postSnapshots, identity);
-    preservedSnapshotIds = postPartition.scopedSnapshotIds;
-    const postScopedSet = new Set(preservedSnapshotIds);
-    removedSnapshotIds = sortUnique(
-      prePartition.scopedSnapshotIds.filter((id) => !postScopedSet.has(id))
-    );
+
+    return {
+      ok: true,
+      dryRun,
+      backupSetId: identity.backupSetId,
+      backupHostId: identity.hostId,
+      policy: { keepDaily, keepWeekly, keepMonthly },
+      plannedKeepIds,
+      plannedRemoveIds,
+      removedSnapshotIds,
+      preservedSnapshotIds,
+      preservedSnapshotCount: preservedSnapshotIds.length,
+      unclassifiedSnapshotIds: prePartition.unclassifiedSnapshotIds,
+      unrelatedSnapshotIds: prePartition.unrelatedSnapshotIds,
+      legacyHostMismatchSnapshotIds: prePartition.legacyHostMismatchSnapshotIds,
+      otherSnapshotsPreservedCount:
+        prePartition.unclassifiedSnapshotIds.length + prePartition.unrelatedSnapshotIds.length,
+      checkAfterPruneOk: checkOk,
+      r2StorageProjection: projection,
+    };
+  } finally {
+    if (fileLease) fileLease.release();
   }
-
-  const projection = estimateR2StorageProjection({
-    currentBytes,
-    dailyRetained: keepDaily,
-    weeklyRetained: keepWeekly,
-    monthlyRetained: keepMonthly,
-  });
-
-  return {
-    ok: true,
-    dryRun,
-    backupSetId: identity.backupSetId,
-    backupHostId: identity.hostId,
-    policy: { keepDaily, keepWeekly, keepMonthly },
-    plannedKeepIds,
-    plannedRemoveIds,
-    removedSnapshotIds,
-    preservedSnapshotIds,
-    preservedSnapshotCount: preservedSnapshotIds.length,
-    unclassifiedSnapshotIds: prePartition.unclassifiedSnapshotIds,
-    unrelatedSnapshotIds: prePartition.unrelatedSnapshotIds,
-    legacyHostMismatchSnapshotIds: prePartition.legacyHostMismatchSnapshotIds,
-    otherSnapshotsPreservedCount:
-      prePartition.unclassifiedSnapshotIds.length + prePartition.unrelatedSnapshotIds.length,
-    checkAfterPruneOk: checkOk,
-    r2StorageProjection: projection,
-  };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
@@ -486,6 +504,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
       setName: parsed.setName,
       backupHostId: parsed.backupHostId,
       backupSetId: parsed.backupSetId,
+      leaseFilePath: parsed.leaseFilePath ?? process.env.REPLICATION_LEASE_FILE,
     });
     process.stdout.write(JSON.stringify(res, null, 2) + '\n');
   } catch (err) {

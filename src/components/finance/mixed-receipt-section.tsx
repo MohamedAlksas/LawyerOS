@@ -22,6 +22,7 @@ import {
   isUncertainMutationOutcome,
 } from '@/components/productivity/productivity-ui-types';
 import { IconCheck, IconPlus, IconRefresh, IconWarning } from '@/components/stitch-icons';
+import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
 function createClientIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -808,18 +809,17 @@ export function MixedReceiptSection({
             >
               تاريخ التحصيل
             </label>
-            <input
+            <ArabicDateField
               id="mixed-date"
-              data-testid="mixed-date-input"
-              type="date"
-              dir="ltr"
+              dataTestId="mixed-date-input"
+              required
               disabled={isSubmitting || frozenPayload !== null}
               value={transactionDate}
-              onChange={(e) => {
-                setTransactionDate(e.target.value);
+              onChange={(nextIso) => {
+                setTransactionDate(nextIso);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              inputClassName="border-[#74877E] text-base sm:text-sm text-[#182E2A] disabled:bg-[#F3F6F8]"
             />
           </div>
 
