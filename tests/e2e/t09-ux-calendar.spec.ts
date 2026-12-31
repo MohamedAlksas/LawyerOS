@@ -384,6 +384,7 @@ test.describe('T20 UX-C Shared Arabic Date Picker & Range Picker E2E', () => {
     const trigger = page.getByRole('button', { name: 'فتح التقويم' }).first();
     // Exercise the first DOM turn, before the portalled layer necessarily owns Escape.
     const handled = await trigger.evaluate((button) => new Promise<boolean>((resolve) => {
+      if (!(button instanceof HTMLButtonElement)) throw new Error('Expected a calendar button');
       const observer = new MutationObserver(() => {
         const id = button.getAttribute('aria-controls');
         if (!id || !document.getElementById(id)) return;
