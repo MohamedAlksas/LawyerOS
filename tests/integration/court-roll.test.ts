@@ -796,6 +796,31 @@ describe('Court Roll real PostgreSQL integration', () => {
     const todayHtml = renderCourtRollPrintHtml(todayRoll);
     const todayPdf = await renderHtmlToPdfBuffer(todayHtml, { displayHeaderFooter: false, margin: COURT_ROLL_PAGE_MARGIN });
     const todayExtracted = extractPdfText(todayPdf);
+    expect(todayRoll.officeHeading).toEqual({
+      officeName: `مكتب النور للمحاماة ${runId}`,
+      usedFallback: false,
+      fallbackNoticeAr: null,
+      settingsHref: '/settings/reference',
+    });
+    const officeHeadingJson = JSON.stringify(todayRoll.officeHeading);
+    for (const contactSecret of [
+      `الأستاذ طارق سالم ${runId}`,
+      '01012345678',
+      `office-${runId}@office.test`,
+      'القاهرة - شارع قصر النيل',
+    ]) {
+      expect(officeHeadingJson).not.toContain(contactSecret);
+      expect(todayHtml).not.toContain(contactSecret);
+      expect(todayExtracted.text).not.toContain(contactSecret);
+      expect(todayExtracted.normalizedText).not.toContain(contactSecret);
+    }
+    for (const nonActorContactSecret of [
+      '01012345678',
+      `office-${runId}@office.test`,
+      'القاهرة - شارع قصر النيل',
+    ]) {
+      expect(serializedDto).not.toContain(nonActorContactSecret);
+    }
     for (const secret of [SECRET_ROLL_TOKEN, SECRET_DECISION_TOKEN, SECRET_SUMMARY_TOKEN]) {
       expect(serializedDto).not.toContain(secret);
       expect(todayHtml).not.toContain(secret);

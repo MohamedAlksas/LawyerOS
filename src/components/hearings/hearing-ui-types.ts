@@ -104,8 +104,121 @@ export function formatHearingTimeDisplay(timeStr?: string | null): string {
 }
 
 /**
- * Returns literal pre-save summary in Arabic according to T08-TC-02 and T08-TC-07:
- * «هتسجل النتيجة، وتضيف جلسة بتاريخ…، و… مهام»
+ * Formats a positive task count in natural Egyptian/MSA Arabic (singular, dual, plural).
+ */
+export function formatArabicTaskCountLabel(count: number): string {
+  const n = Math.max(0, Math.trunc(count));
+  if (n === 1) return 'مهمة واحدة';
+  if (n === 2) return 'مهمتان';
+  const mod100 = n % 100;
+  if (mod100 >= 3 && mod100 <= 10) return `${n} مهام`;
+  if (mod100 >= 11 && mod100 <= 99) return `${n} مهمة`;
+  return `${n} مهمة`;
+}
+
+export type HearingOutcomeSummaryInput =
+  | {
+      mode: 'outcome';
+      decision: string;
+      nextDateDisposition: NextDateDisposition;
+      nextHearingDate: string;
+      nextHearingTime: string;
+      tasks: ReadonlyArray<{ id: string; title: string; dueDate?: string | null }>;
+    }
+  | {
+      mode: 'correction';
+      decision: string;
+      reason: string;
+    };
+
+export interface HearingOutcomeSummaryNextHearing {
+  dateRaw: string;
+  dateLabel: string;
+  timeLabel: string;
+  isTimeUnknown: boolean;
+}
+
+export interface HearingOutcomeSummaryTaskItem {
+  id: string;
+  title: string;
+  dueDateRaw: string | null;
+  dueDateLabel: string | null;
+}
+
+export type HearingOutcomeSummaryModel =
+  | {
+      mode: 'outcome';
+      decision: string | null;
+      nextHearing: HearingOutcomeSummaryNextHearing | null;
+      tasks: HearingOutcomeSummaryTaskItem[];
+      taskCountLabel: string | null;
+    }
+  | {
+      mode: 'correction';
+      decision: string | null;
+      reason: string | null;
+    };
+
+/**
+ * Builds the structured live preview model for either initial hearing result entry
+ * or result correction. Returns null when there is nothing meaningful to preview yet.
+ */
+export function buildHearingOutcomeSummaryModel(
+  input: HearingOutcomeSummaryInput
+): HearingOutcomeSummaryModel | null {
+  if (input.mode === 'correction') {
+    const decision = input.decision.trim();
+    const reason = input.reason.trim();
+    if (!decision && !reason) return null;
+    return {
+      mode: 'correction',
+      decision: decision || null,
+      reason: reason || null,
+    };
+  }
+
+  const decision = input.decision.trim();
+  const nextDateRaw =
+    input.nextDateDisposition === 'KNOWN' ? input.nextHearingDate.trim() : '';
+  const nextTimeRaw =
+    input.nextDateDisposition === 'KNOWN' ? input.nextHearingTime.trim() : '';
+  const tasks: HearingOutcomeSummaryTaskItem[] = input.tasks
+    .map((task) => {
+      const title = task.title.trim();
+      const dueDateRaw = task.dueDate?.trim() || null;
+      return {
+        id: task.id,
+        title,
+        dueDateRaw,
+        dueDateLabel: dueDateRaw ? formatHearingDateDisplay(dueDateRaw) : null,
+      };
+    })
+    .filter((task) => task.title.length > 0);
+
+  if (!decision && !nextDateRaw && tasks.length === 0) {
+    return null;
+  }
+
+  const nextHearing: HearingOutcomeSummaryNextHearing | null = nextDateRaw
+    ? {
+        dateRaw: nextDateRaw,
+        dateLabel: formatHearingDateDisplay(nextDateRaw),
+        timeLabel: formatHearingTimeDisplay(nextTimeRaw || null),
+        isTimeUnknown: !nextTimeRaw,
+      }
+    : null;
+
+  return {
+    mode: 'outcome',
+    decision: decision || null,
+    nextHearing,
+    tasks,
+    taskCountLabel: tasks.length > 0 ? formatArabicTaskCountLabel(tasks.length) : null,
+  };
+}
+
+/**
+ * Returns a concise Arabic pre-save summary string with natural Arabic task counts.
  */
 export function formatRecordResultSummary(params: {
   nextDate?: string | null;
@@ -113,16 +226,17 @@ export function formatRecordResultSummary(params: {
 }): string {
   const { nextDate, taskCount } = params;
   const hasNextDate = Boolean(nextDate && nextDate.trim());
+  const taskLabel = taskCount > 0 ? formatArabicTaskCountLabel(taskCount) : null;
 
   if (hasNextDate) {
-    if (taskCount > 0) {
-      return `هتسجل النتيجة، وتضيف جلسة بتاريخ ${nextDate}، و ${taskCount} مهام`;
+    if (taskLabel) {
+      return `ستُحفظ النتيجة، وتُضاف جلسة بتاريخ ${nextDate!.trim()}، و${taskLabel}`;
     }
-    return `هتسجل النتيجة، وتضيف جلسة بتاريخ ${nextDate}، وبدون مهام متابعة`;
+    return `ستُحفظ النتيجة، وتُضاف جلسة بتاريخ ${nextDate!.trim()}، بدون مهام متابعة`;
   }
 
-  if (taskCount > 0) {
-    return `هتسجل النتيجة بدون جلسة قادمة، و ${taskCount} مهام`;
+  if (taskLabel) {
+    return `ستُحفظ النتيجة بدون جلسة قادمة، و${taskLabel}`;
   }
-  return 'هتسجل النتيجة بدون جلسة قادمة، وبدون مهام متابعة';
+  return 'ستُحفظ النتيجة بدون جلسة قادمة، وبدون مهام متابعة';
 }

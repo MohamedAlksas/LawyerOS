@@ -1028,7 +1028,7 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
     await expect(page.locator('[role="alert"]').first()).toBeVisible();
     await expect(page.getByTestId('frozen-reason-notice')).toBeVisible();
     await expect(page.getByTestId('frozen-reason-notice')).toContainText(
-      'العملية مجمّدة بنفس مفتاح الطلب والسبب الأصلي لضمان عدم التكرار'
+      'الطلب معلق بنفس البيانات والسبب الأصلي لضمان عدم التكرار'
     );
 
     // Verify reason textarea is readOnly
@@ -1060,7 +1060,7 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
     // Verify page-level unresolved lifecycle banner is displayed with frozen key notice
     const unresolvedBanner = page.getByTestId('unresolved-lifecycle-banner');
     await expect(unresolvedBanner).toBeVisible();
-    await expect(unresolvedBanner).toContainText('العملية مجمّدة');
+    await expect(unresolvedBanner).toContainText('معلق');
 
     // The unresolved request remains reachable after leaving and returning to the detail.
     await page.getByTestId('desktop-nav').getByTestId('nav-link-agenda').click();

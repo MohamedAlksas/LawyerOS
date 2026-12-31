@@ -610,7 +610,7 @@ export function OpeningBalanceSection({
             className="p-3 rounded-[9px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
           >
             <p className="font-bold">
-              تنبيه: قد يكون الخادم قد سجّل هذا الرصيد الافتتاحي أثناء انقطاع الاتصال. تحقق من السجل المالي قبل إلغاء المحاولة وإصدار مفتاح جديد.
+              تنبيه: قد يكون هذا الرصيد الافتتاحي قد سُجّل أثناء انقطاع الاتصال. أعد المحاولة بنفس الطلب أولاً، وتحقق من السجل المالي قبل إلغاء المحاولة وبدء طلب جديد.
             </p>
             <div className="flex flex-wrap gap-2 justify-end">
               <button

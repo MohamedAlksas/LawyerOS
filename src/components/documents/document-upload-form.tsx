@@ -35,7 +35,6 @@ import {
   QUEUE_STATUS_META,
   SCAN_STATUS_BADGE_CLASSES,
   SENSITIVITY_OPTIONS,
-  UNSCANNED_POLICY_NOTICE_AR,
   clampTitle,
   classifyUploadFailure,
   formatFileSizeArabic,
@@ -43,6 +42,7 @@ import {
   isPreviewableImageFile,
   putFileWithProgress,
   resolveDeclaredMime,
+  shouldShowEverydayScanAlert,
   suggestTitleFromFilename,
   validateClientFile,
   type QueueUploadStatus,
@@ -498,7 +498,7 @@ export function DocumentUploadForm({
         const failure = classifyUploadFailure(
           response.status,
           body && !body.success ? body : null,
-          'تعذر إتمام التحقق من الملف على الخادم.'
+          'تعذر إتمام التحقق من الملف.'
         );
         updateQueueItem(queueId, {
           ...(failure.isConcurrencyConflict ? freshAttemptPatch() : {}),
@@ -669,7 +669,7 @@ export function DocumentUploadForm({
           const failure = classifyUploadFailure(
             putRes.status,
             putBody && !putBody.success ? putBody : null,
-            'تعذر رفع محتوى الملف إلى الحجر الخاص.'
+            'تعذر حفظ الملف مؤقتاً أثناء التحقق.'
           );
           updateQueueItem(queueId, {
             ...(failure.isConcurrencyConflict ? freshAttemptPatch() : {}),
@@ -736,7 +736,7 @@ export function DocumentUploadForm({
     const itemsToRun = pending.filter((item) => item.status !== 'DUPLICATE_WARNING');
     if (itemsToRun.length === 0) {
       setFormError(
-        'الملفات المتبقية تنتظر قرارك بشأن تطابق البصمة. أكّد رفع نسخة منفصلة أو ألغِ الملف أولاً.'
+        'الملفات المتبقية بانتظار قرارك بشأن الملف المطابق. أكّد حفظ نسخة منفصلة أو ألغِ الملف أولاً.'
       );
       return;
     }
@@ -892,10 +892,6 @@ export function DocumentUploadForm({
           <li>
             الصور المتعددة تُرفع كمستندات منفصلة (بدون دمج تلقائي في ملف واحد).
           </li>
-          <li>
-            حالة الفحص عند حفظ المستند:{' '}
-            <strong className="text-[#805C24]">{UNSCANNED_POLICY_NOTICE_AR}</strong>.
-          </li>
         </ul>
       </div>
 
@@ -1002,9 +998,7 @@ export function DocumentUploadForm({
               {savedCount > 0 && pendingQueue.length > 0 && <p>الملفات المحفوظة لا تحتاج إلى رفع مرة أخرى.</p>}
             </div>
             <div className="space-y-3">
-              {queue.map((item, idx) => ({ item, idx }))
-                .sort((a, b) => Number(isPending(b.item)) - Number(isPending(a.item)))
-                .map(({ item, idx }) => {
+              {queue.map((item, idx) => {
                 const statusMeta = QUEUE_STATUS_META[item.status];
                 const clientRejection = validateClientFile(item.file);
                 const replaceFirst = item.status === 'REJECTED' && (clientRejection || item.needsReplacement);
@@ -1079,28 +1073,30 @@ export function DocumentUploadForm({
                                 <IconWarning className="w-3.5 h-3.5" />
                               )}
                               <span>{statusMeta.label}</span>
-                              {item.status === 'UPLOADING' && typeof item.progressPct === 'number' && (
-                                <bdi dir="ltr" className="font-mono text-[11px]">
-                                  {item.progressPct}%
-                                </bdi>
-                              )}
                             </span>
-
-                            {item.status === 'READY' && item.createdDocument?.currentVersion && (
-                              <span
-                                data-testid={`queue-item-scan-badge-${idx}`}
-                                className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-[9px] border ${SCAN_STATUS_BADGE_CLASSES[item.createdDocument.currentVersion.scanStatus]}`}
-                              >
-                                {item.createdDocument.currentVersion.scanStatus === 'CLEAN' ? (
-                                  <IconCheck className="w-3.5 h-3.5" />
-                                ) : item.createdDocument.currentVersion.scanStatus === 'PENDING' ? (
-                                  <IconClock className="w-3.5 h-3.5" />
-                                ) : (
-                                  <IconWarning className="w-3.5 h-3.5" />
-                                )}
-                                <span>{item.createdDocument.currentVersion.scanStatusLabel}</span>
-                              </span>
+                            {item.status === 'UPLOADING' && typeof item.progressPct === 'number' && (
+                              <bdi dir="ltr" className="font-mono text-[11px] text-[#586E68]">
+                                {item.progressPct}%
+                              </bdi>
                             )}
+
+                            {item.status === 'READY' &&
+                              item.createdDocument?.currentVersion &&
+                              shouldShowEverydayScanAlert(item.createdDocument.currentVersion.scanStatus) && (
+                                <span
+                                  data-testid={`queue-item-scan-badge-${idx}`}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-[9px] border ${SCAN_STATUS_BADGE_CLASSES[item.createdDocument.currentVersion.scanStatus]}`}
+                                >
+                                  {item.createdDocument.currentVersion.scanStatus === 'CLEAN' ? (
+                                    <IconCheck className="w-3.5 h-3.5" />
+                                  ) : item.createdDocument.currentVersion.scanStatus === 'PENDING' ? (
+                                    <IconClock className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <IconWarning className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>{item.createdDocument.currentVersion.scanStatusLabel}</span>
+                                </span>
+                              )}
                           </div>
                           {(item.status === 'UPLOADING' || item.status === 'VALIDATING') && (
                             <div
@@ -1706,7 +1702,7 @@ export function DocumentUploadForm({
               data-testid="upload-duplicate-pending-note"
               className={`text-xs text-[#805C24] me-auto ${MESSAGE_CLASS}`}
             >
-              الملفات المتبقية بانتظار قرارك بشأن تطابق بصمة <bdi dir="ltr">SHA-256</bdi> أعلاه.
+              الملفات المتبقية بانتظار قرارك بشأن الملف المطابق أعلاه.
             </p>
           )}
           {isUploading && (

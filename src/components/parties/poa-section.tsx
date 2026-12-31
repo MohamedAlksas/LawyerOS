@@ -9,7 +9,10 @@ import { isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
 import { ConfirmModal } from '@/components/confirm-modal';
 import { DOCUMENT_TYPE_LABELS_AR } from '@/modules/documents/document-types';
-import { getLinkableDocumentScanBadgeClass } from '@/components/documents/document-ui-helpers';
+import {
+  getLinkableDocumentScanBadgeClass,
+  shouldShowEverydayScanAlert,
+} from '@/components/documents/document-ui-helpers';
 import {
   LinkableDocumentSummary,
   PoAType,
@@ -672,13 +675,14 @@ export function PoaSection({
                       <bdi className="[overflow-wrap:anywhere]">
                         {poa.linkedDocument?.title ?? 'عرض المستند المرتبط'}
                       </bdi>
-                      {poa.linkedDocument?.scanStatusLabel && (
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(poa.linkedDocument)}`}
-                        >
-                          {poa.linkedDocument.scanStatusLabel}
-                        </span>
-                      )}
+                      {poa.linkedDocument?.scanStatusLabel &&
+                        shouldShowEverydayScanAlert(poa.linkedDocument.scanStatus) && (
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(poa.linkedDocument)}`}
+                          >
+                            {poa.linkedDocument.scanStatusLabel}
+                          </span>
+                        )}
                     </Link>
                   </div>
                 )}

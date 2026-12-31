@@ -237,7 +237,7 @@ export function ScheduleHearingModal({
             className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-amber-900 space-y-2"
           >
             <p className="font-bold">انتهت صلاحية الجلسة أو يلزم استكمال التحقق</p>
-            <p>أُبقيت بيانات الجلسة ومفتاح الطلب مجمّدة لمنع التكرار. سجّل الدخول ثم أعد المحاولة.</p>
+            <p>أُبقيت البيانات في هذه الصفحة فقط ولم يتأكد حفظها بعد — لا تغلق الصفحة. سجّل الدخول ثم أعد المحاولة بنفس الطلب.</p>
             <div className="flex flex-wrap items-center gap-2">
               <a
                 href="/login"
@@ -268,10 +268,10 @@ export function ScheduleHearingModal({
             className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-amber-900 space-y-2"
           >
             <div className="flex items-center gap-1.5 font-bold">
-              <span>تعذر تأكيد حفظ الجلسة على الخادم</span>
+              <span>تعذّر تأكيد حفظ الجلسة</span>
             </div>
             <p>
-              تم الاحتفاظ بجميع مدخلاتك في الذاكرة لتفادي فقد البيانات. يمكنك مراجعة البيانات والضغط على &laquo;إعادة المحاولة&raquo; باستخدام نفس المفتاح التعريفي للطلب.
+              البيانات ما زالت في هذه الصفحة فقط ولم يتأكد حفظها بعد — لا تغلق الصفحة. أعد المحاولة بنفس الطلب، وتحقق من جدول الجلسات قبل بدء طلب جديد.
             </p>
             <div>
               <button
@@ -517,7 +517,7 @@ export function ScheduleHearingModal({
                 </>
               ) : isFrozenRetry ? (
                 <>
-                  <span>إعادة المحاولة</span>
+                  <span>إعادة المحاولة بنفس الطلب</span>
                 </>
               ) : (
                 <>

@@ -16,7 +16,10 @@ import {
   DOCUMENT_TYPE_LABELS_AR,
   type LinkableDocumentRow,
 } from '@/modules/documents/document-types';
-import { getLinkableDocumentScanBadgeClass } from '@/components/documents/document-ui-helpers';
+import {
+  getLinkableDocumentScanBadgeClass,
+  shouldShowEverydayScanAlert,
+} from '@/components/documents/document-ui-helpers';
 import { formatCairoDateOnly } from '@/components/matters/matter-ui-types';
 
 const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
@@ -245,7 +248,10 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
               <span>قرار المحكمة المسجل</span>
             </h2>
             <span className="text-xs text-[#586B65]">
-              المراجعة #{latestResult.revision} • سُجلت بتاريخ {formatCairoDateOnly(latestResult.recordedAt.toISOString())}
+              {latestResult.revision > 1
+                ? `مصححة (مراجعة ${latestResult.revision}) • `
+                : ''}
+              سُجلت بتاريخ {formatCairoDateOnly(latestResult.recordedAt.toISOString())}
             </span>
           </div>
 
@@ -272,13 +278,14 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
                     ({DOCUMENT_TYPE_LABELS_AR[latestDecisionDoc.documentType]})
                   </span>
                 )}
-                {latestDecisionDoc?.scanStatusLabel && (
-                  <span
-                    className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(latestDecisionDoc)}`}
-                  >
-                    {latestDecisionDoc.scanStatusLabel}
-                  </span>
-                )}
+                {latestDecisionDoc?.scanStatusLabel &&
+                  shouldShowEverydayScanAlert(latestDecisionDoc.scanStatus) && (
+                    <span
+                      className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(latestDecisionDoc)}`}
+                    >
+                      {latestDecisionDoc.scanStatusLabel}
+                    </span>
+                  )}
               </Link>
             </div>
           )}

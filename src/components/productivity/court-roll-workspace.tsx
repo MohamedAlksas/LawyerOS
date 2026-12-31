@@ -839,7 +839,9 @@ export function CourtRollWorkspace({
         {showPendingFilters && (
           <p id="court-roll-pending" role="status" data-testid="court-roll-pending"
             className="text-sm font-semibold text-[#714408]">
-            المعاينة لا تطابق الاختيارات الحالية. اضغط «عرض الفترة» قبل الطباعة أو تنزيل الملف.
+            {preset === 'CUSTOM'
+              ? 'المعاينة لا تطابق الاختيارات الحالية. اضغط «عرض الفترة» قبل الطباعة أو تنزيل الملف.'
+              : 'المعاينة لا تطابق الاختيارات الحالية. اضغط «تحديث المعاينة» قبل الطباعة أو تنزيل الملف.'}
           </p>
         )}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E8F2ED]">
@@ -990,7 +992,7 @@ export function CourtRollWorkspace({
             <IconInfo className="w-5 h-5 shrink-0 mt-0.5" />
             <p className="text-sm font-semibold">
               {roll.officeHeading.fallbackNoticeAr ||
-                'بيانات ترويسة المكتب افتراضية أو غير مكتملة.'}
+                'اسم المكتب في الترويسة افتراضي.'}
             </p>
           </div>
           <Link

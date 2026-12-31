@@ -360,7 +360,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     // 9. Verify concurrency conflict alert appears
     const conflictAlert = page.getByTestId('concurrency-conflict-alert');
     await expect(conflictAlert).toBeVisible();
-    await expect(conflictAlert).toContainText('تعارض في التعديل المتزامن');
+    await expect(conflictAlert).toContainText('البيانات اتعدلت من شاشة تانية');
 
     // 10. Verify in-memory form retention
     await expect(page.getByTestId('proceeding-number-input')).toHaveValue('9988');
@@ -565,7 +565,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     const recoveryAlert = page.getByTestId('session-expired-recovery-alert');
     await expect(recoveryAlert).toBeVisible();
     await expect(recoveryAlert).toContainText('انتهت صلاحية الجلسة أو تم إلغاؤها');
-    await expect(recoveryAlert).toContainText('تم الحفاظ على كافة البيانات والتعديلات المدخلة في ذاكرة الصفحة دون فقدان');
+    await expect(recoveryAlert).toContainText('البيانات ما زالت في هذه الصفحة فقط ولم يتأكد حفظها بعد');
 
     // 8. Verify in-memory inputs were NOT wiped or lost
     await expect(page.getByTestId('matter-title-input')).toHaveValue(testTitle);
@@ -1314,7 +1314,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
 
       const conflictBanner = tabA.getByTestId('office-conflict-banner');
       await expect(conflictBanner).toBeVisible();
-      await expect(conflictBanner).toContainText('تعارض في التعديل المتزامن');
+      await expect(conflictBanner).toContainText('البيانات اتعدلت من شاشة تانية');
 
       // Verify Tab A's dirty draft is preserved in the form input
       await expect(tabA.getByTestId('office-name-input')).toHaveValue('مكتب المحاماة المحلي المعدل');
@@ -1752,7 +1752,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
 
       const conflictAlert = pageB.getByTestId('concurrency-conflict-alert');
       await expect(conflictAlert).toBeVisible();
-      await expect(conflictAlert).toContainText('تعارض في التعديل المتزامن');
+      await expect(conflictAlert).toContainText('البيانات اتعدلت من شاشة تانية');
 
       // A's change remains intact; zero silent overwrite; zero extra audit event
       const afterStaleB = await prisma.matter.findUniqueOrThrow({ where: { id: matter.id } });

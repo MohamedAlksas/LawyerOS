@@ -168,9 +168,6 @@ function makeRollData(overrides: Partial<CourtRollDataDTO> = {}): CourtRollDataD
     generatedByName: 'الأستاذ أحمد المحامي',
     officeHeading: {
       officeName: 'مكتب العدالة للمحاماة',
-      lawyerName: 'الأستاذ أحمد المحامي',
-      contactLine: '01000000000 | office@example.test',
-      address: 'القاهرة - وسط البلد',
       usedFallback: false,
       fallbackNoticeAr: null,
       settingsHref: '/settings/reference',
@@ -835,7 +832,14 @@ describe('Court Roll unit contracts', () => {
         expect(tds[7]).toBe('<td class="court-roll-blank-cell"></td>');
       }
 
-      // Zero outcome/secret leakage
+      // Zero outcome/secret leakage and office-name-only heading
+      expect(html).toContain('<h1 class="court-roll-office">مكتب العدالة للمحاماة</h1>');
+      expect(html).not.toContain('court-roll-lawyer');
+      expect(html).not.toContain('court-roll-contact');
+      expect(html).not.toContain('الأستاذ أحمد المحامي');
+      expect(html).not.toContain('01000000000');
+      expect(html).not.toContain('office@example.test');
+      expect(html).not.toContain('القاهرة - وسط البلد');
       expect(html).not.toContain('ROLL-FORBIDDEN-999');
       expect(html).not.toContain('DECISION-FORBIDDEN-888');
       expect(html).not.toContain('PURPOSE-FORBIDDEN-777');

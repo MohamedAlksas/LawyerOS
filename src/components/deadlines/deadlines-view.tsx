@@ -34,7 +34,10 @@ import type {
   UpdateDeadlineDraftInput,
 } from '@/modules/scheduling/deadline-types';
 import { DOCUMENT_TYPE_LABELS_AR, type DocumentDTO } from '@/modules/documents/document-types';
-import { getLinkableDocumentScanBadgeClass } from '@/components/documents/document-ui-helpers';
+import {
+  getLinkableDocumentScanBadgeClass,
+  shouldShowEverydayScanAlert,
+} from '@/components/documents/document-ui-helpers';
 import type { SelectableMatterOptionDTO } from '@/modules/productivity/productivity-types';
 import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
 import { GuardedLink as Link, useCanLeavePage, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
@@ -133,17 +136,16 @@ function useReviewDrafts(owner: string, scopePath: string) {
 
 function buildReviewConflictMessage(
   reason: 'version_mismatch' | 'missing_base_version' | 'not_editable',
-  serverRecord: DeadlineDTO | null,
-  baseVersion: number | null
+  serverRecord: DeadlineDTO | null
 ): string {
   if (reason === 'not_editable') {
     const statusLabel = serverRecord ? DEADLINE_STATUS_LABELS[serverRecord.status] : 'غير متاح';
-    return `تم تعديل هذا الموعد أو تغيّرت حالته على الخادم (${statusLabel}) ولم يعد قابلاً للتعديل كمسودة. يمكنك مراجعة تعديلاتك المحلية المحفوظة مؤقتاً ثم تحديث البيانات وإغلاق النافذة.`;
+    return `تم تعديل هذا الموعد أو تغيّرت حالته (${statusLabel}) ولم يعد قابلاً للتعديل كمسودة. يمكنك مراجعة تعديلاتك غير المحفوظة في هذه الصفحة ثم تحديث البيانات وإغلاق النافذة.`;
   }
   if (reason === 'missing_base_version') {
-    return 'تعذر التحقق من رقم النسخة الأساسية للمسودة المحفوظة محلياً. يرجى تحميل أحدث نسخة من الخادم ومراجعتها قبل الحفظ.';
+    return 'تعذر التحقق من أحدث حالة للمسودة في هذه الصفحة. يرجى تحديث البيانات ومراجعتها قبل الحفظ.';
   }
-  return `تم تعديل البيانات من شاشة أخرى. النسخة الحالية على الخادم (${serverRecord?.version ?? 'غير معروفة'}) تختلف عن النسخة التي بدأت تعديلها (${baseVersion ?? 'غير معروفة'}). يرجى تحميل أحدث نسخة ومراجعتها قبل الحفظ.`;
+  return 'البيانات اتعدلت من شاشة تانية. يرجى تحديث البيانات ومراجعة أحدث حالة قبل الحفظ.';
 }
 
 function computeFallbackDeadlineCounts(list: DeadlineDTO[]): DeadlineTabCountsDTO {
@@ -520,15 +522,14 @@ export function DeadlinesView({
   const [draftSessionExpired, setDraftSessionExpired] = useState(false);
   const [draftFormError, setDraftFormError] = useState<string | null>(
     !initialDraftMissing && draftModalDraft.restored
-      ? 'تعذر تأكيد العملية السابقة على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.'
+      ? 'تعذّر تأكيد الحفظ. أعد المحاولة بنفس الطلب، وتحقق من المواعيد قبل بدء طلب جديد.'
       : null
   );
   const [draftConflictError, setDraftConflictError] = useState<string | null>(
     initialReviewConflict
       ? buildReviewConflictMessage(
           initialReviewConflict.reason,
-          initialReviewRecord,
-          initialReviewConflict.baseVersion
+          initialReviewRecord
         )
       : null
   );
@@ -590,7 +591,7 @@ export function DeadlinesView({
   const [dateChangeSessionExpired, setDateChangeSessionExpired] = useState(false);
   const [dateChangeError, setDateChangeError] = useState<string | null>(
     !initialChangeDateMissing && changeDateDraft.restored
-      ? 'تعذر تأكيد تعديل التاريخ على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.'
+      ? 'تعذّر تأكيد تعديل التاريخ. أعد المحاولة بنفس الطلب، وتحقق من المواعيد قبل بدء طلب جديد.'
       : null
   );
   const [dateChangeErrorField, setDateChangeErrorField] = useState<'dueDate' | 'dueTime' | 'reason' | null>(null);
@@ -618,7 +619,7 @@ export function DeadlinesView({
   const [completeSessionExpired, setCompleteSessionExpired] = useState(false);
   const [completeError, setCompleteError] = useState<string | null>(
     !initialCompleteMissing && completeDraft.restored
-      ? 'تعذر تأكيد تسجيل الإتمام على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.'
+      ? 'تعذّر تأكيد تسجيل الإتمام. أعد المحاولة بنفس الطلب، وتحقق من المواعيد قبل بدء طلب جديد.'
       : null
   );
   const [completeErrorField, setCompleteErrorField] = useState<'completionDate' | 'completionNotes' | null>(null);
@@ -1205,7 +1206,7 @@ export function DeadlinesView({
   ]);
 
   const FROZEN_OTHER_OP_NOTICE =
-    'توجد عملية مجمّدة لموعد آخر لم يتأكد حفظها بعد. استكمل إعادة المحاولة أو اختر «بدء طلب جديد» أولاً.';
+    'يوجد طلب معلق لموعد آخر لم يتأكد حفظه بعد. استكمل إعادة المحاولة أو اختر «بدء طلب جديد» أولاً.';
 
   const clearAllFrozenDeadlineOps = () => {
     pendingDraftOpRef.current = undefined;
@@ -1300,7 +1301,7 @@ export function DeadlinesView({
       setDraftConflictError(null);
       setDraftFieldErrors({});
       setDraftDateValidityError(null);
-      setDraftFormError((prev) => prev ?? 'توجد عملية مجمّدة لم تُحسم بعد. يمكنك إعادة المحاولة بنفس المفتاح أو بدء طلب جديد.');
+      setDraftFormError((prev) => prev ?? 'يوجد طلب معلق لم يتأكد حفظه بعد. أعد المحاولة بنفس الطلب أو اختر «بدء طلب جديد».');
       setIsDraftModalOpen(true);
       return;
     }
@@ -1509,7 +1510,7 @@ export function DeadlinesView({
       setDraftConflictError(null);
       setDraftFieldErrors({});
       setDraftDateValidityError(null);
-      setDraftFormError((prev) => prev ?? 'توجد عملية مجمّدة لم تُحسم بعد. يمكنك إعادة المحاولة بنفس المفتاح أو بدء طلب جديد.');
+      setDraftFormError((prev) => prev ?? 'يوجد طلب معلق لم يتأكد حفظه بعد. أعد المحاولة بنفس الطلب أو اختر «بدء طلب جديد».');
       setIsDraftModalOpen(true);
       return;
     }
@@ -1555,7 +1556,7 @@ export function DeadlinesView({
       setStaleConflictServerSnapshot(deadline);
       setPreservedLocalDraft(revalidated.draft);
       setDraftConflictError(
-        buildReviewConflictMessage(revalidated.reason, deadline, revalidated.baseVersion)
+        buildReviewConflictMessage(revalidated.reason, deadline)
       );
       setTitle(revalidated.draft.title);
       setMatterId(revalidated.draft.matterId);
@@ -1740,7 +1741,7 @@ export function DeadlinesView({
           setDraftSessionExpired(true);
           setIsFrozenDraftRetry(true);
           setFrozenDraftKind(activeOp.kind);
-          setDraftFormError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة بنفس المفتاح.');
+          setDraftFormError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقي الطلب معلقاً بنفس بياناته.');
           return;
         }
         const uncertain = isUncertainMutationOutcome(res.code);
@@ -1777,7 +1778,7 @@ export function DeadlinesView({
               upsertDeadline(latestRes.data);
               setStaleConflictReason('version_mismatch');
               setDraftConflictError(
-                buildReviewConflictMessage('version_mismatch', latestRes.data, draftBaseVersion)
+                buildReviewConflictMessage('version_mismatch', latestRes.data)
               );
             } else {
               const serverSnap = latestRes.success ? latestRes.data : null;
@@ -1788,14 +1789,14 @@ export function DeadlinesView({
               }
               setStaleConflictReason('not_editable');
               setDraftConflictError(
-                buildReviewConflictMessage('not_editable', serverSnap, draftBaseVersion)
+                buildReviewConflictMessage('not_editable', serverSnap)
               );
             }
             requestAnimationFrame(() => conflictPrimaryActionRef.current?.focus());
           } else {
             setDraftConflictError(
               createdDraftDuringCombined
-                ? 'تم حفظ الموعد كمسودة، لكن تعذر اعتماده بسبب تعارض متزامن. يرجى تحديث القائمة ومراجعة أحدث نسخة.'
+                ? 'تم حفظ الموعد كمسودة، لكن تعذر اعتماده لأن البيانات اتعدلت من شاشة تانية. يرجى تحديث القائمة ومراجعة أحدث نسخة.'
                 : 'تم تعديل البيانات من شاشة أخرى. يرجى تحديث القائمة ومراجعة أحدث نسخة قبل الحفظ.'
             );
           }
@@ -1892,7 +1893,7 @@ export function DeadlinesView({
       }
     } catch {
       setIsFrozenDraftRetry(true);
-      setDraftFormError('تعذر تأكيد الحفظ من الخادم. يمكنك إعادة المحاولة بنفس المفتاح.');
+      setDraftFormError('تعذّر تأكيد الحفظ. أعد المحاولة بنفس الطلب.');
     } finally {
       draftModalSubmittingRef.current = false;
       setIsSubmittingDraftModal(false);
@@ -1944,8 +1945,7 @@ export function DeadlinesView({
             prev ??
             buildReviewConflictMessage(
               staleConflictReason ?? 'version_mismatch',
-              staleConflictServerSnapshot ?? editingDeadline,
-              draftBaseVersion
+              staleConflictServerSnapshot ?? editingDeadline
             )
         );
         requestAnimationFrame(() => conflictPrimaryActionRef.current?.focus());
@@ -2049,8 +2049,7 @@ export function DeadlinesView({
             prev ??
             buildReviewConflictMessage(
               staleConflictReason ?? 'version_mismatch',
-              staleConflictServerSnapshot ?? editingDeadline,
-              draftBaseVersion
+              staleConflictServerSnapshot ?? editingDeadline
             )
         );
         requestAnimationFrame(() => conflictPrimaryActionRef.current?.focus());
@@ -2199,8 +2198,8 @@ export function DeadlinesView({
       setDateChangeReason(pendingDateOpRef.current.reason ?? '');
       setDateChangeError(
         dateChangeSessionExpired
-          ? 'انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب تعديل التاريخ مجمّداً بنفس المفتاح.'
-          : 'تعذر تأكيد تعديل التاريخ على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.'
+          ? 'انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب تعديل التاريخ معلقاً بنفس بياناته.'
+          : 'تعذّر تأكيد تعديل التاريخ. أعد المحاولة بنفس الطلب.'
       );
       setDateChangeErrorField(null);
       setDateChangeConflict(null);
@@ -2270,7 +2269,7 @@ export function DeadlinesView({
           }
           setDateChangeSessionExpired(true);
           setIsFrozenDateRetry(true);
-          setDateChangeError('انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب تعديل التاريخ مجمّداً بنفس المفتاح.');
+          setDateChangeError('انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب تعديل التاريخ معلقاً بنفس بياناته.');
           return;
         }
         const uncertain = isUncertainMutationOutcome(res.code);
@@ -2308,7 +2307,7 @@ export function DeadlinesView({
       }
     } catch {
       setIsFrozenDateRetry(true);
-      setDateChangeError('تعذر استلام تأكيد التعديل من الخادم. يمكنك إعادة المحاولة بنفس المفتاح.');
+      setDateChangeError('تعذّر تأكيد التعديل. أعد المحاولة بنفس الطلب.');
     } finally {
       dateChangeSubmittingRef.current = false;
       setIsSubmittingDateChange(false);
@@ -2329,8 +2328,8 @@ export function DeadlinesView({
       setCompletionNotes(pendingCompleteOpRef.current.completionDescription);
       setCompleteError(
         completeSessionExpired
-          ? 'انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب الإتمام مجمّداً بنفس المفتاح.'
-          : 'تعذر تأكيد تسجيل الإتمام على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.'
+          ? 'انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب الإتمام معلقاً بنفس بياناته.'
+          : 'تعذّر تأكيد تسجيل الإتمام. أعد المحاولة بنفس الطلب.'
       );
       setCompleteErrorField(null);
       setCompleteConflict(null);
@@ -2396,7 +2395,7 @@ export function DeadlinesView({
           }
           setCompleteSessionExpired(true);
           setIsFrozenCompleteRetry(true);
-          setCompleteError('انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب الإتمام مجمّداً بنفس المفتاح.');
+          setCompleteError('انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب الإتمام معلقاً بنفس بياناته.');
           return;
         }
         const uncertain = isUncertainMutationOutcome(res.code);
@@ -2437,7 +2436,7 @@ export function DeadlinesView({
       }
     } catch {
       setIsFrozenCompleteRetry(true);
-      setCompleteError('تعذر استلام تأكيد الإتمام من الخادم. يمكنك إعادة المحاولة بنفس المفتاح.');
+      setCompleteError('تعذّر تأكيد الإتمام. أعد المحاولة بنفس الطلب.');
     } finally {
       completeSubmittingRef.current = false;
       setIsSubmittingComplete(false);
@@ -2457,8 +2456,8 @@ export function DeadlinesView({
       setCancelReason(frozenCancelRequest.reason);
       setCancelError(
         cancelSessionExpired
-          ? 'انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب الإلغاء مجمّداً بنفس المفتاح.'
-          : 'تعذر تأكيد إلغاء الموعد على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.'
+          ? 'انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب الإلغاء معلقاً بنفس بياناته.'
+          : 'تعذّر تأكيد إلغاء الموعد. أعد المحاولة بنفس الطلب.'
       );
       setCancelConflict(null);
       return;
@@ -2508,7 +2507,7 @@ export function DeadlinesView({
           }
           setCancelSessionExpired(true);
           setFrozenCancelRequest(requestToSend);
-          setCancelError('انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب الإلغاء مجمّداً بنفس المفتاح.');
+          setCancelError('انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب الإلغاء معلقاً بنفس بياناته.');
           return;
         }
         const uncertain = isUncertainMutationOutcome(res.code);
@@ -2539,7 +2538,7 @@ export function DeadlinesView({
       }
     } catch {
       setFrozenCancelRequest(requestToSend);
-      setCancelError('تعذر تأكيد الإلغاء بسبب انقطاع الاتصال. يمكنك إعادة المحاولة بنفس المفتاح.');
+      setCancelError('تعذّر تأكيد الإلغاء بسبب انقطاع الاتصال. أعد المحاولة بنفس الطلب.');
     } finally {
       cancelSubmittingRef.current = false;
       setIsSubmittingCancel(false);
@@ -2629,13 +2628,14 @@ export function DeadlinesView({
                 ({DOCUMENT_TYPE_LABELS_AR[d.sourceDocument.documentType]})
               </span>
             )}
-            {d.sourceDocument?.scanStatusLabel && (
-              <span
-                className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-xs font-semibold border ${getLinkableDocumentScanBadgeClass(d.sourceDocument)}`}
-              >
-                {d.sourceDocument.scanStatusLabel}
-              </span>
-            )}
+            {d.sourceDocument?.scanStatusLabel &&
+              shouldShowEverydayScanAlert(d.sourceDocument.scanStatus) && (
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-xs font-semibold border ${getLinkableDocumentScanBadgeClass(d.sourceDocument)}`}
+                >
+                  {d.sourceDocument.scanStatusLabel}
+                </span>
+              )}
           </Link>
         </div>
       )}
@@ -2980,7 +2980,7 @@ export function DeadlinesView({
             className="p-3 bg-amber-50 border border-amber-300 text-[#805C24] rounded-[9px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden"
           >
             <span>
-              توجد عملية مجمّدة لموعد قانوني لم يُحسم حفظها بعد. يمكنك فتح نافذة الموعد لإعادة المحاولة أو بدء طلب جديد.
+              يوجد طلب معلق لموعد قانوني لم يتأكد حفظه بعد. يمكنك فتح نافذة الموعد لإعادة المحاولة أو بدء طلب جديد.
             </span>
             <button
               type="button"
@@ -3243,7 +3243,7 @@ export function DeadlinesView({
                   </div>
                   {(isFrozenDraftRetry || isSubmittingDraftModal) && (
                     <p className="text-xs font-medium text-[#805C24]">
-                      التبديل للملف المطلوب معطّل حالياً لحماية محاولة الحفظ المجمّدة أو الجارية من التكرار.
+                      التبديل للملف المطلوب معطّل حالياً حتى تُحسم محاولة الحفظ المعلقة أو الجارية.
                     </p>
                   )}
                 </div>
@@ -3282,8 +3282,7 @@ export function DeadlinesView({
                     {draftConflictError ??
                       buildReviewConflictMessage(
                         staleConflictReason ?? 'version_mismatch',
-                        conflictServerRecord,
-                        draftBaseVersion
+                        conflictServerRecord
                       )}
                   </p>
 
@@ -3295,7 +3294,7 @@ export function DeadlinesView({
                       >
                         <div className="p-2.5 bg-white border border-amber-200 rounded-[9px] space-y-1 text-[#182E2A]">
                           <p className="font-bold text-[#15594B]">
-                            أحدث نسخة محفوظة على الخادم
+                            أحدث بيانات محفوظة
                           </p>
                           {conflictServerRecord ? (
                             <>
@@ -3332,7 +3331,7 @@ export function DeadlinesView({
                               )}
                             </>
                           ) : (
-                            <p className="text-[#586B65]">السجل غير متاح على الخادم.</p>
+                            <p className="text-[#586B65]">السجل غير متاح حالياً.</p>
                           )}
                         </div>
 
@@ -3806,7 +3805,7 @@ export function DeadlinesView({
                           {isSubmittingDraftModal
                             ? 'جارٍ الحفظ...'
                             : isFrozenDraftSaveOp
-                            ? 'إعادة المحاولة بنفس المفتاح'
+                            ? 'إعادة المحاولة بنفس الطلب'
                             : 'حفظ كمسودة تحتاج مراجعة'}
                         </button>
                       )}
@@ -3822,7 +3821,7 @@ export function DeadlinesView({
                           {isSubmittingDraftModal
                             ? 'جارٍ الاعتماد...'
                             : isFrozenConfirmOp
-                            ? 'إعادة المحاولة بنفس المفتاح'
+                            ? 'إعادة المحاولة بنفس الطلب'
                             : 'راجعت الموعد واعتمدته'}
                         </button>
                       )}
@@ -4003,7 +4002,7 @@ export function DeadlinesView({
                     {isSubmittingDateChange
                       ? 'جارٍ الحفظ...'
                       : isFrozenDateRetry
-                      ? 'إعادة المحاولة بنفس المفتاح'
+                      ? 'إعادة المحاولة بنفس الطلب'
                       : 'حفظ تعديل التاريخ'}
                   </button>
                 </div>
@@ -4161,7 +4160,7 @@ export function DeadlinesView({
                     {isSubmittingComplete
                       ? 'جارٍ الحفظ...'
                       : isFrozenCompleteRetry
-                      ? 'إعادة المحاولة بنفس المفتاح'
+                      ? 'إعادة المحاولة بنفس الطلب'
                       : 'توثيق تمام الإجراء'}
                   </button>
                 </div>
@@ -4295,7 +4294,7 @@ export function DeadlinesView({
                     {isSubmittingCancel
                       ? 'جارٍ الإلغاء...'
                       : frozenCancelRequest
-                      ? 'إعادة المحاولة بنفس المفتاح'
+                      ? 'إعادة المحاولة بنفس الطلب'
                       : 'تأكيد إلغاء الموعد'}
                   </button>
                 </div>

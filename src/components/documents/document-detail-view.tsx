@@ -17,7 +17,7 @@ import { formatCairoDateArabic } from '@/lib/cairo-date';
 import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 import { generateClientRequestId, isAuthFailureResponse } from '@/components/matters/matter-ui-types';
 import { GuardedLink as Link, useLeaveGuard } from '@/components/navigation-guard';
-import { DiwanCheckmark } from '@/components/diwan-motion';
+import { DiwanCheckmark, DiwanDetailsDisclosure } from '@/components/diwan-motion';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
 import {
   consumeDocumentTransition,
@@ -49,7 +49,6 @@ import {
   SENSITIVITY_BADGE_CLASSES,
   SENSITIVITY_LABELS,
   SENSITIVITY_OPTIONS,
-  UNSCANNED_POLICY_NOTICE_AR,
   classifyUploadFailure,
   formatCairoInstantArabic,
   formatFileSizeArabic,
@@ -154,11 +153,6 @@ function makeFreshVersionKeys() {
     finalizeIdempotencyKey: generateClientRequestId('doc-ver-fin'),
     confirmDuplicateIdempotencyKey: generateClientRequestId('doc-ver-dup'),
   };
-}
-
-function formatShortSha256(sha256: string | null): string {
-  if (!sha256) return '—';
-  return sha256.length > 16 ? `${sha256.slice(0, 16)}…` : sha256;
 }
 
 export function DocumentDetailView({
@@ -611,7 +605,7 @@ export function DocumentDetailView({
         const failure = classifyUploadFailure(
           response.status,
           body && !body.success ? body : null,
-          'تعذر إتمام التحقق من الإصدار الجديد على الخادم.'
+          'تعذر إتمام التحقق من الإصدار الجديد.'
         );
         syncCandidate((prev) => {
           if (!prev) return null;
@@ -837,7 +831,7 @@ export function DocumentDetailView({
             const failure = classifyUploadFailure(
               putRes.status,
               putBody && !putBody.success ? putBody : null,
-              'تعذر رفع محتوى الإصدار إلى الحجر الخاص.'
+              'تعذر حفظ الملف مؤقتاً أثناء التحقق.'
             );
             syncCandidate((prev) => {
               if (!prev) return null;
@@ -1126,7 +1120,7 @@ export function DocumentDetailView({
                 الإصدار الحالي: {currentVersion.versionNumber}
               </span>
             )}
-            <span className="inline-flex items-center px-2.5 py-1 rounded-[9px] border text-xs font-semibold bg-[#E8F2ED] text-[#15594B] border-[#206452/20]">
+            <span className="inline-flex items-center px-2.5 py-1 rounded-[9px] border text-xs font-semibold bg-[#E8F2ED] text-[#15594B] border-[#206452]/20">
               {DOCUMENT_TYPE_LABELS_AR[docState.documentType]}
             </span>
             <span
@@ -1231,7 +1225,7 @@ export function DocumentDetailView({
             <div className="space-y-1 min-w-0">
               <p className="font-bold">{currentScanLabel}</p>
               <p className="text-xs sm:text-sm leading-relaxed break-words [overflow-wrap:anywhere]">
-                تم التحقق من صيغة الملف وتوقيعه وبصمته وحجمه، دون إجراء فحص فيروسات تلقائي.
+                تم التحقق من نوع الملف وحجمه فقط دون فحص فيروسات. افتح أو نزّل الملفات الموثوقة فقط.
               </p>
             </div>
           </div>
@@ -1244,7 +1238,7 @@ export function DocumentDetailView({
         className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-6 shadow-xs space-y-4"
       >
         <h2 id="document-metadata-heading" className="text-lg font-bold text-[#182E2A]">
-          البيانات القانونية والتقنية للمستند
+          بيانات المستند
         </h2>
 
         <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm min-w-0">
@@ -1330,16 +1324,9 @@ export function DocumentDetailView({
               </div>
 
               <div className="min-w-0 p-3 rounded-[9px] bg-[#F7F8F5] border border-[#E1E5DF] space-y-1">
-                <dt className="text-xs font-semibold text-[#586B65]">سياسة التحقق والفحص</dt>
+                <dt className="text-xs font-semibold text-[#586B65]">حالة الفحص</dt>
                 <dd className="font-medium text-[#182E2A] min-w-0">
                   <span>{currentScanLabel}</span>
-                  {currentVersion.scanPolicyCode && (
-                    <span className="block max-w-full break-all [overflow-wrap:anywhere] text-xs text-[#586B65] mt-1">
-                      <bdi dir="ltr">
-                        {currentVersion.scanPolicyCode} ({currentVersion.scanPolicyVersion ?? '—'})
-                      </bdi>
-                    </span>
-                  )}
                 </dd>
               </div>
 
@@ -1350,16 +1337,35 @@ export function DocumentDetailView({
                 </dd>
               </div>
 
-              <div className="sm:col-span-2 lg:col-span-3 min-w-0 p-3 rounded-[9px] bg-[#F7F8F5] border border-[#E1E5DF] space-y-1">
-                <dt className="text-xs font-semibold text-[#586B65]">
-                  البصمة الرقمية للسلامة (<bdi dir="ltr">SHA-256</bdi>)
-                </dt>
-                <dd
-                  data-testid="detail-sha256"
-                  className="font-mono text-xs text-[#182E2A] break-all select-all"
+              <div className="sm:col-span-2 lg:col-span-3 min-w-0">
+                <DiwanDetailsDisclosure
+                  summary="تفاصيل فنية للملف"
+                  className="rounded-[9px] bg-[#F7F8F5] border border-[#E1E5DF] px-3 py-1"
                 >
-                  <bdi dir="ltr">{currentVersion.sha256 ?? '—'}</bdi>
-                </dd>
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-2 pt-1 text-xs">
+                    {currentVersion.scanPolicyCode && (
+                      <div className="min-w-0 space-y-1">
+                        <dt className="font-semibold text-[#586B65]">سياسة الفحص المعتمدة</dt>
+                        <dd className="break-all [overflow-wrap:anywhere] text-[#182E2A]">
+                          <bdi dir="ltr">
+                            {currentVersion.scanPolicyCode} ({currentVersion.scanPolicyVersion ?? '—'})
+                          </bdi>
+                        </dd>
+                      </div>
+                    )}
+                    <div className="min-w-0 space-y-1 sm:col-span-2">
+                      <dt className="font-semibold text-[#586B65]">
+                        معرّف سلامة الملف (<bdi dir="ltr">SHA-256</bdi>)
+                      </dt>
+                      <dd
+                        data-testid="detail-sha256"
+                        className="font-mono text-xs text-[#182E2A] break-all select-all"
+                      >
+                        <bdi dir="ltr">{currentVersion.sha256 ?? '—'}</bdi>
+                      </dd>
+                    </div>
+                  </dl>
+                </DiwanDetailsDisclosure>
               </div>
             </>
           )}
@@ -1607,7 +1613,7 @@ export function DocumentDetailView({
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 min-w-0">
                     <div className="space-y-1.5 min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-[9px] border text-xs font-bold bg-[#E8F2ED] text-[#15594B] border-[#206452/20]">
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-[9px] border text-xs font-bold bg-[#E8F2ED] text-[#15594B] border-[#206452]/20">
                           الإصدار {ver.versionNumber}
                         </span>
                         {isCurrent && (
@@ -1639,13 +1645,6 @@ export function DocumentDetailView({
                           )}
                           <span>{ver.scanStatusLabel}</span>
                         </span>
-                        {ver.scanPolicyCode && (
-                          <span className="max-w-full break-all [overflow-wrap:anywhere] text-[11px] text-[#586B65] bg-[#F7F8F5] px-2 py-0.5 rounded border border-[#E1E5DF]">
-                            <bdi dir="ltr">
-                              {ver.scanPolicyCode} ({ver.scanPolicyVersion ?? '—'})
-                            </bdi>
-                          </span>
-                        )}
                       </div>
 
                       <p className="text-sm font-bold text-[#182E2A] break-all">
@@ -1659,14 +1658,31 @@ export function DocumentDetailView({
                         <span aria-hidden="true">•</span>
                         <span>{formatFileSizeArabic(ver.sizeBytes)}</span>
                         <span aria-hidden="true">•</span>
-                        <span>
-                          <bdi dir="ltr" className="font-mono" title={ver.sha256 ?? undefined}>
-                            SHA-256: {formatShortSha256(ver.sha256)}
-                          </bdi>
-                        </span>
-                        <span aria-hidden="true">•</span>
                         <span>{formatCairoInstantArabic(ver.createdAt)}</span>
                       </div>
+                      {(ver.scanPolicyCode || ver.sha256) && (
+                        <DiwanDetailsDisclosure
+                          summary="تفاصيل فنية للملف"
+                          className="text-xs pt-0.5"
+                        >
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pb-1 text-xs text-[#586B65]">
+                            {ver.scanPolicyCode && (
+                              <span className="max-w-full break-all [overflow-wrap:anywhere]">
+                                <bdi dir="ltr">
+                                  {ver.scanPolicyCode} ({ver.scanPolicyVersion ?? '—'})
+                                </bdi>
+                              </span>
+                            )}
+                            {ver.sha256 && (
+                              <span className="break-all select-all">
+                                <bdi dir="ltr" className="font-mono">
+                                  SHA-256: {ver.sha256}
+                                </bdi>
+                              </span>
+                            )}
+                          </div>
+                        </DiwanDetailsDisclosure>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1827,24 +1843,26 @@ export function DocumentDetailView({
                   <p className="text-xs text-[#586B65]">
                     الحجم: {formatFileSizeArabic(candidate.file.size)}
                   </p>
-                  <span
-                    data-testid="version-candidate-status"
-                    role="status"
-                    aria-live="polite"
-                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-[9px] border ${candidateStatusMeta.badgeClass}`}
-                  >
-                    {(candidate.status === 'REJECTED' ||
-                      candidate.status === 'INCOMPLETE' ||
-                      candidate.status === 'DUPLICATE_WARNING') && (
-                      <IconWarning className="w-3.5 h-3.5" />
-                    )}
-                    <span>{candidateStatusMeta.label}</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      data-testid="version-candidate-status"
+                      role="status"
+                      aria-live="polite"
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-[9px] border ${candidateStatusMeta.badgeClass}`}
+                    >
+                      {(candidate.status === 'REJECTED' ||
+                        candidate.status === 'INCOMPLETE' ||
+                        candidate.status === 'DUPLICATE_WARNING') && (
+                        <IconWarning className="w-3.5 h-3.5" />
+                      )}
+                      <span>{candidateStatusMeta.label}</span>
+                    </span>
                     {candidate.status === 'UPLOADING' && typeof candidate.progressPct === 'number' && (
-                      <bdi dir="ltr" className="font-mono text-[11px]">
+                      <bdi dir="ltr" className="font-mono text-[11px] text-[#586E68]">
                         {candidate.progressPct}%
                       </bdi>
                     )}
-                  </span>
+                  </div>
                   {(candidate.status === 'UPLOADING' || candidate.status === 'VALIDATING') && (
                     <div
                       role="progressbar"
@@ -2023,7 +2041,7 @@ export function DocumentDetailView({
             الأصل الورقي وبيانات المستند
           </h2>
           <p className="text-xs sm:text-sm text-[#586B65]">
-            تحديث حالة الأصل الورقي أو بيانات المستند لا يغيّر محتوى أو بصمة الإصدارات الرقمية المحفوظة.
+            تحديث حالة الأصل الورقي أو بيانات المستند لا يغيّر محتوى النسخ المحفوظة.
           </p>
         </div>
 

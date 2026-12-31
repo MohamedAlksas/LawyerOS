@@ -50,7 +50,7 @@ export const courtRollRequestSchema = z
     courtId: optionalUuidSchema,
     expectedSnapshotHash: z
       .string()
-      .regex(/^[a-f0-9]{64}$/, 'بصمة معاينة رول الجلسات غير صالحة.')
+      .regex(/^[a-f0-9]{64}$/, 'بيانات معاينة رول الجلسات غير صالحة.')
       .optional(),
   })
   .strict()
@@ -183,9 +183,6 @@ export interface CourtRollDayGroupDTO {
 
 export interface CourtRollOfficeHeadingDTO {
   officeName: string;
-  lawyerName: string | null;
-  contactLine: string | null;
-  address: string | null;
   usedFallback: boolean;
   fallbackNoticeAr: string | null;
   settingsHref: '/settings/reference';

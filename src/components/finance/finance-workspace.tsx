@@ -538,7 +538,7 @@ export function FinanceWorkspace({
           setLoadedStatement(null);
           setStatementClientKey('');
           setActivePartyId('');
-          setActionError('تعذر الاتصال بالخادم لتحديث كشف حساب الموكل.');
+          setActionError('تعذر الاتصال لتحديث كشف حساب الموكل.');
           return next;
         } finally {
           if (stmtGen === statementGenRef.current) {
@@ -549,7 +549,7 @@ export function FinanceWorkspace({
       return next;
     } catch {
       if (!controller.signal.aborted && gen === overviewGenRef.current) {
-        setActionError('تعذر الاتصال بالخادم لتحديث البيانات المالية.');
+        setActionError('تعذر الاتصال لتحديث البيانات المالية.');
       }
       return null;
     } finally {
@@ -1160,7 +1160,7 @@ export function FinanceWorkspace({
         setSessionExpired(true);
         setFrozenPaymentPayload(payload);
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
-        setActionError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس المفتاح.');
+        setActionError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس الطلب.');
         focusFrozenRetry('retry-payment-button', 'inline-retry-payment-button');
         return;
       }
@@ -1350,7 +1350,7 @@ export function FinanceWorkspace({
       setActiveReceipt(json.data as ReceiptDTO);
     } catch {
       if (!controller.signal.aborted && gen === receiptGenRef.current) {
-        setActionError('تعذر الاتصال بالخادم لعرض الإيصال.');
+        setActionError('تعذر الاتصال لعرض الإيصال.');
       }
     } finally {
       if (gen === receiptGenRef.current) {
@@ -2330,7 +2330,7 @@ export function FinanceWorkspace({
               className="p-3 bg-amber-50 border border-amber-200 text-[#805C24] rounded-[9px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2 print:hidden"
             >
               <span>
-                يوجد طلب اعتماد اتفاق أتعاب مجمّد لحمايته من التكرار. يمكنك إعادة المحاولة بنفس الطلب أو بدء طلب جديد.
+                يوجد طلب معلق لاعتماد اتفاق أتعاب لحمايته من التكرار. أعد المحاولة بنفس الطلب أولاً، وتحقق من كشف الحساب قبل بدء طلب جديد.
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -4340,7 +4340,7 @@ export function FinanceWorkspace({
               ? 'توجد تعديلات أو مسودات غير محفوظة. هل تريد متابعة تغيير الملف وتجاهل التعديلات الحالية؟'
               : promptModal.kind === 'confirmClearPartyScope'
               ? 'توجد تعديلات أو مسودات غير محفوظة. هل تريد إزالة نطاق الموكل وعرض كل القضايا مع تجاهل التعديلات الحالية؟'
-              : 'قد تكون الدفعة السابقة قيد المعالجة أو نُفذت على الخادم. هل تريد فعلاً إلغاء إعادة المحاولة وتعديل البيانات بمفتاح طلب جديد؟'}
+              : 'قد تكون الدفعة السابقة قيد المعالجة أو تم تسجيلها بالفعل. تحقّق من كشف الحساب أولاً قبل إلغاء إعادة المحاولة وبدء طلب جديد.'}
           </AccessibleDialogDescription>
               <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E8F2ED]">
                 {promptModal.kind === 'pendingOpAlert' ? (

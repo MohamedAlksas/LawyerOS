@@ -255,7 +255,7 @@ export function TasksView({
   const [createSessionExpired, setCreateSessionExpired] = useState(false);
   const [updateSessionExpired, setUpdateSessionExpired] = useState(false);
   const [createError, setCreateError] = useState<string | null>(
-    createDraft.restored ? 'تعذر تأكيد حفظ المهمة على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.' : null
+    createDraft.restored ? 'تعذّر تأكيد حفظ المهمة. أعد المحاولة بنفس الطلب.' : null
   );
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -502,7 +502,7 @@ export function TasksView({
         if (seq !== refreshSeqRef.current) return;
         if (!res.ok || !body || !body.success) {
           throw new LocalizedApiError(
-            body && !body.success ? body.error : 'تعذر تحميل قائمة المهام من الخادم.'
+            body && !body.success ? body.error : 'تعذر تحميل قائمة المهام.'
           );
         }
 
@@ -549,7 +549,7 @@ export function TasksView({
         setConflictNotice(null);
       } catch (err) {
         if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
-        setLoadError(toLocalizedErrorMessage(err, 'تعذر تحميل قائمة المهام من الخادم.'));
+        setLoadError(toLocalizedErrorMessage(err, 'تعذر تحميل قائمة المهام.'));
       } finally {
         if (refreshAbortRef.current === controller) {
           refreshAbortRef.current = null;
@@ -595,7 +595,7 @@ export function TasksView({
 
   const openNewTaskModal = () => {
     if (frozenUpdateTaskId) {
-      setActionError('يوجد تعديل مجمّد لمهمة أخرى لم يتأكد حفظه بعد. استكمل إعادة المحاولة أو اختر «بدء طلب جديد» أولاً.');
+      setActionError('يوجد تعديل معلق لمهمة أخرى لم يتأكد حفظه بعد. استكمل إعادة المحاولة أو اختر «بدء طلب جديد» أولاً.');
       return;
     }
     setActionError(null);
@@ -629,7 +629,7 @@ export function TasksView({
 
   const openEditTaskModal = (task: TaskItemDTO) => {
     if (frozenUpdateTaskId && frozenUpdateTaskId !== task.id) {
-      setActionError('يوجد تعديل مجمّد لمهمة أخرى لم يتأكد حفظه بعد. استكمل إعادة المحاولة أو اختر «بدء طلب جديد» أولاً.');
+      setActionError('يوجد تعديل معلق لمهمة أخرى لم يتأكد حفظه بعد. استكمل إعادة المحاولة أو اختر «بدء طلب جديد» أولاً.');
       return;
     }
     setActionError(null);
@@ -646,8 +646,8 @@ export function TasksView({
       setEditStatus(pendingUpdate.status === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'OPEN');
       setUpdateError(
         updateSessionExpired
-          ? 'انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت تعديلات المهمة مجمّدة؛ سجّل الدخول ثم أعد المحاولة.'
-          : 'تعذر استلام تأكيد التعديل من الخادم. يمكنك إعادة المحاولة بنفس المفتاح دون تكرار.'
+          ? 'انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت تعديلات المهمة في هذه الصفحة فقط ولم يتأكد حفظها بعد؛ سجّل الدخول ثم أعد المحاولة.'
+          : 'تعذّر تأكيد التعديل. أعد المحاولة بنفس الطلب دون تكرار.'
       );
       setFieldErrors({});
       setFrozenUpdateTaskId(task.id);
@@ -726,7 +726,7 @@ export function TasksView({
             }
             setUpdateSessionExpired(true);
             setFrozenUpdateTaskId(editingTask.id);
-            setUpdateError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت تعديلات المهمة مجمّدة؛ سجّل الدخول ثم أعد المحاولة.');
+            setUpdateError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت تعديلات المهمة في هذه الصفحة فقط ولم يتأكد حفظها بعد؛ سجّل الدخول ثم أعد المحاولة.');
             return;
           }
           const uncertain = isUncertainMutationOutcome(res.code);
@@ -771,7 +771,7 @@ export function TasksView({
         }
       } catch {
         setFrozenUpdateTaskId(editingTask.id);
-        setUpdateError('تعذر استلام تأكيد التعديل من الخادم. يمكنك إعادة المحاولة بنفس المفتاح دون تكرار.');
+        setUpdateError('تعذّر تأكيد التعديل. أعد المحاولة بنفس الطلب دون تكرار.');
       } finally {
         submitCreateOrUpdateRef.current = false;
         setIsSubmittingCreate(false);
@@ -840,7 +840,7 @@ export function TasksView({
           }
           setCreateSessionExpired(true);
           setIsFrozenCreateRetry(true);
-          setCreateError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت بيانات المهمة مجمّدة؛ سجّل الدخول ثم أعد المحاولة.');
+          setCreateError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت بيانات المهمة في هذه الصفحة فقط ولم يتأكد حفظها بعد؛ سجّل الدخول ثم أعد المحاولة.');
           return;
         }
         const uncertain = isUncertainMutationOutcome(res.code);
@@ -908,7 +908,7 @@ export function TasksView({
     } catch {
       if (!createDraft.isCurrent()) return;
       setIsFrozenCreateRetry(true);
-      setCreateError('تعذر استلام تأكيد الحفظ من الخادم. يمكنك إعادة المحاولة بنفس المفتاح دون تكرار.');
+      setCreateError('تعذّر تأكيد الحفظ. أعد المحاولة بنفس الطلب دون تكرار.');
     } finally {
       submitCreateOrUpdateRef.current = false;
       setIsSubmittingCreate(false);
@@ -966,7 +966,7 @@ export function TasksView({
       }
     } catch {
       setUncertainCompleteTaskIds((prev) => (prev.includes(task.id) ? prev : [...prev, task.id]));
-      setActionError('تعذر الاتصال بالخادم لتأكيد إتمام المهمة. يمكنك إعادة المحاولة بأمان.');
+      setActionError('تعذر الاتصال لتأكيد إتمام المهمة. يمكنك إعادة المحاولة بأمان.');
     } finally {
       mutatingTaskRef.current = false;
       setMutatingTaskId(null);
@@ -1024,7 +1024,7 @@ export function TasksView({
         router.refresh();
       }
     } catch {
-      setActionError('تعذر الاتصال بالخادم لإعادة فتح المهمة. يمكنك إعادة المحاولة.');
+      setActionError('تعذر الاتصال لإعادة فتح المهمة. يمكنك إعادة المحاولة.');
     } finally {
       mutatingTaskRef.current = false;
       setMutatingTaskId(null);
@@ -1061,7 +1061,7 @@ export function TasksView({
           }
           setFrozenCancelRequest(requestPayload);
           setCancelSessionExpired(true);
-          setCancelError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة بنفس المفتاح؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
+          setCancelError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقي الطلب معلقاً بنفس بياناته؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
           return;
         }
         if (isUncertainMutationOutcome(res.code)) {
@@ -1267,7 +1267,7 @@ export function TasksView({
           className="p-3 bg-amber-50 border border-amber-300 text-[#805C24] rounded-[9px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden"
         >
           <span>
-            توجد عملية مجمّدة لمهمة لم يُحسم حفظها بعد. يمكنك فتح المهمة لإعادة المحاولة أو بدء طلب جديد.
+            يوجد طلب معلق لمهمة لم يتأكد حفظه بعد. يمكنك فتح المهمة لإعادة المحاولة أو بدء طلب جديد.
           </span>
           <button
             type="button"
@@ -1674,7 +1674,7 @@ export function TasksView({
                   </div>
                   {(isFrozenCreateRetry || isSubmittingCreate) && (
                     <p className="text-xs font-medium text-[#805C24]">
-                      التبديل للملف المطلوب معطّل حالياً لحماية محاولة الحفظ المجمّدة أو الجارية من التكرار.
+                      التبديل للملف المطلوب معطّل حالياً حتى تُحسم محاولة الحفظ المعلقة أو الجارية.
                     </p>
                   )}
                 </div>
@@ -1948,7 +1948,7 @@ export function TasksView({
                     {isSubmittingCreate
                       ? 'جارٍ الحفظ...'
                       : isCurrentModalFrozen
-                      ? 'إعادة المحاولة بنفس المفتاح'
+                      ? 'إعادة المحاولة بنفس الطلب'
                       : editingTask
                       ? 'حفظ التعديلات'
                       : 'حفظ المهمة'}

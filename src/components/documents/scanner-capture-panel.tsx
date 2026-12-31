@@ -10,8 +10,6 @@ import React, {
 } from 'react';
 import {
   MAX_DOCUMENT_BYTES,
-  UNSCANNED_POLICY_DETAIL_AR,
-  UNSCANNED_POLICY_NOTICE_AR,
   type DocumentDTO,
   type DocumentOriginalPresence,
   type DocumentSensitivity,
@@ -399,7 +397,7 @@ export function ScannerCapturePanel({
             'انتهت جلستك الحالية. لم تُفقد الصفحات المعروضة هنا؛ يرجى إعادة تسجيل الدخول ثم المتابعة.',
           guidanceAr:
             operation === 'finalize'
-              ? 'احتفظنا بنفس مفتاح منع التكرار — بعد إعادة تسجيل الدخول اضغط إعادة المحاولة لمنع حفظ نسختين.'
+              ? 'بعد إعادة تسجيل الدخول اضغط إعادة المحاولة بنفس الطلب لمنع حفظ نسختين.'
               : 'بعد إعادة تسجيل الدخول اضغط تحديث الحالة أو إعادة المحاولة.',
           retryable: true,
           isAuthExpired: true,
@@ -538,7 +536,7 @@ export function ScannerCapturePanel({
             setActiveJob(null);
             setPanelError({
               code: 'NOT_FOUND',
-              messageAr: 'جلسة المسح لم تعد متاحة على الخادم (قد تكون أُلغيت أو انتهت مهلتها).',
+              messageAr: 'جلسة المسح لم تعد متاحة (قد تكون أُلغيت أو انتهت مهلتها).',
               retryable: false,
             });
           }
@@ -814,7 +812,7 @@ export function ScannerCapturePanel({
             setStatusBanner(null);
             setPanelError({
               code: 'NOT_FOUND',
-              messageAr: 'جلسة المسح لم تعد متاحة على الخادم (قد تكون أُلغيت أو انتهت مهلتها).',
+              messageAr: 'جلسة المسح لم تعد متاحة (قد تكون أُلغيت أو انتهت مهلتها).',
               retryable: false,
             });
             return;
@@ -1243,7 +1241,7 @@ export function ScannerCapturePanel({
         setStatusBanner(null);
         setPanelError({
           messageAr:
-            'تعذر تأكيد إلغاء جلسة المسح على الخادم. اضغط «تحديث الحالة» للتأكد.',
+            'تعذر تأكيد إلغاء جلسة المسح. اضغط «تحديث الحالة» للتأكد.',
           retryable: true,
           needsJobRefresh: true,
         });
@@ -1679,7 +1677,7 @@ export function ScannerCapturePanel({
           code: body.code,
           messageAr:
             body.error ??
-            'يوجد مستند مطابق بالفعل لنفس البصمة. تأكد قبل الحفظ كنسخة مستقلة.',
+            'هذا الملف موجود بالفعل. تأكد قبل الحفظ كنسخة منفصلة.',
           retryable: false,
           lastFailedOperation: 'finalize',
         });
@@ -1725,7 +1723,7 @@ export function ScannerCapturePanel({
         messageAr:
           'تعذر التأكد من إتمام الحفظ — اضغط إعادة المحاولة بنفس الطلب لمنع التكرار.',
         guidanceAr:
-          'البيانات والصفحات ما زالت محفوظة مؤقتاً في هذه الجلسة ومفتاح منع التكرار لم يتغير.',
+          'البيانات والصفحات ما زالت في هذه الصفحة فقط ولم يتأكد حفظها بعد — لا تغلق الصفحة، وأعد المحاولة بنفس الطلب.',
         retryable: true,
         isUncertainFinalize: true,
         lastFailedOperation: 'finalize',
@@ -2135,7 +2133,7 @@ export function ScannerCapturePanel({
                         {remoteOneTimePairingCode ? (
                           <div className="space-y-1.5">
                             <p className="text-xs text-[#586B65]">
-                              يُعرض هذا الرمز مرة واحدة فقط في ذاكرة الصفحة الحالية — لا يُحفظ في المتصفح:
+                              يُعرض هذا الرمز مرة واحدة فقط في هذه الصفحة الحالية — لا يُحفظ في المتصفح:
                             </p>
                             <div
                               data-testid="scanner-remote-pairing-code"
@@ -2441,8 +2439,6 @@ export function ScannerCapturePanel({
                   <p className="text-xs text-[#586B65]">
                     عدد الصفحات المحفوظة:{' '}
                     <strong>{toArabicDigits(sortedPages.length)}</strong>
-                    {' • '}
-                    <span>{UNSCANNED_POLICY_NOTICE_AR}</span>
                   </p>
                 </div>
               </div>
@@ -3133,9 +3129,6 @@ export function ScannerCapturePanel({
                     </div>
                   )}
                 </dl>
-                <p className="pt-2 border-t border-[#E1E5DF] text-[#805C24] font-semibold">
-                  ملاحظة: {UNSCANNED_POLICY_DETAIL_AR}
-                </p>
               </div>
 
               {/* Duplicate Checksum Warning */}
@@ -3146,7 +3139,7 @@ export function ScannerCapturePanel({
                   className="rounded-[10px] bg-[#FBF3DF] border border-[#EACA88] p-4 space-y-3 text-xs text-[#805C24]"
                 >
                   <p className="font-bold text-sm">
-                    تنبيه: تم العثور على مستندات مطابقة لنفس البصمة الرقمية
+                    تنبيه: تم العثور على مستندات مطابقة لهذا الملف
                   </p>
                   <ul className="space-y-1 list-disc pr-5">
                     {duplicateMatches.map((m) => (
@@ -3221,7 +3214,7 @@ export function ScannerCapturePanel({
                   <span>{isFinalizing ? 'جارٍ حفظ المستند...' : 'تأكيد وحفظ المستند'}</span>
                 </button>
                 <span className="text-xs text-[#586B65]">
-                  تُحفظ الصفحات المؤقتة في الذاكرة الخاصة للجلسة فقط ولا تُخزّن على المتصفح.
+                  الصفحات المؤقتة تبقى في هذه الصفحة فقط ولا تُحفظ في المتصفح — ستُفقد إذا أغلقت الصفحة.
                 </span>
               </div>
             </div>

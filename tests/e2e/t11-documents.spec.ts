@@ -262,9 +262,7 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
       await expect(page).toHaveURL(/\/documents$/);
       await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
       await expect(page.locator('html')).toHaveAttribute('lang', 'ar-EG');
-      await expect(page.getByTestId('documents-adr0003-banner')).toContainText(
-        UNSCANNED_POLICY_NOTICE_AR
-      );
+      await expect(page.getByTestId('documents-adr0003-banner')).toHaveCount(0);
 
       // Open upload form and verify pre-selection limits notice
       await page.getByTestId('open-upload-form-button').click();
@@ -291,10 +289,7 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
       await page.getByTestId('upload-submit-button').click();
 
       await expect(page.getByTestId('queue-item-status-0')).toHaveText('جاهز');
-      await expect(page.getByTestId('queue-item-scan-badge-0')).toContainText(
-        UNSCANNED_POLICY_NOTICE_AR
-      );
-      await expect(page.getByTestId('queue-item-scan-badge-0')).not.toContainText('سليم');
+      await expect(page.getByTestId('queue-item-scan-badge-0')).toHaveCount(0);
 
       // Open detail view for uploaded PDF and verify live iframe loading without frame blocking
       const frameConsoleErrors: string[] = [];
@@ -342,6 +337,7 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
       await expect(page.getByTestId('device-retention-notice')).toContainText(
         DOWNLOAD_DEVICE_RETENTION_NOTICE_AR
       );
+      await page.getByRole('button', { name: 'تفاصيل فنية للملف' }).first().click();
       await expect(page.getByTestId('detail-sha256')).toContainText(pdfHash);
 
       const previewIframe = page.getByTestId('document-preview-iframe');
@@ -435,9 +431,7 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
 
       await page.getByTestId('upload-submit-button').click();
       await expect(page.getByTestId('queue-item-status-0')).toHaveText('جاهز');
-      await expect(page.getByTestId('queue-item-scan-badge-0')).toContainText(
-        UNSCANNED_POLICY_NOTICE_AR
-      );
+      await expect(page.getByTestId('queue-item-scan-badge-0')).toHaveCount(0);
 
       await page.getByTestId('queue-ready-link-0').click();
       await expect(page).toHaveURL(/\/documents\/[0-9a-f-]+$/);
@@ -506,6 +500,7 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
       await expect(page).toHaveURL(/\/documents$/);
       await page.getByTestId('documents-party-filter').selectOption(testPartyId);
       await expect(page.getByTestId(`document-card-${pngDocId}`)).toBeVisible();
+      await expect(page.getByTestId('documents-safety-note')).toBeVisible();
       await expect(page.getByTestId(`document-card-${pdfDocId}`)).toHaveCount(0);
 
       await page.getByTestId('documents-matter-filter').selectOption(matter.id);
@@ -605,9 +600,7 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
       await page.getByTestId('queue-retry-0').click();
 
       await expect(page.getByTestId('queue-item-status-0')).toHaveText('جاهز');
-      await expect(page.getByTestId('queue-item-scan-badge-0')).toContainText(
-        UNSCANNED_POLICY_NOTICE_AR
-      );
+      await expect(page.getByTestId('queue-item-scan-badge-0')).toHaveCount(0);
 
       const countAfterRetry = await prisma.document.count({
         where: { matterId: matter.id, title: retryTitle },
@@ -945,6 +938,10 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
       await expect(page.getByTestId('upload-queue-item-0')).toBeVisible();
       await expect(page.getByTestId('upload-queue-item-1')).toBeVisible();
       await expect(page.getByTestId('upload-queue-item-2')).toBeVisible();
+      const selectionOrder = [`evidence_1_${tag}.png`, `evidence_2_${tag}.png`, `disguised_${tag}.jpg`];
+      const displayedNames = () => page.getByTestId('upload-queue-list').locator('[data-filename]')
+        .evaluateAll((rows) => rows.map((row) => row.getAttribute('data-filename')));
+      expect(await displayedNames()).toEqual(selectionOrder);
 
       // Verify legibility previews render for valid images before sending
       await expect
@@ -975,7 +972,7 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
       await expect(page.getByTestId('queue-item-error-2')).toContainText('محتوى الملف الفعلي');
       await expect(page.getByTestId('upload-batch-status')).toContainText('2 من 3');
       await expect(page.getByTestId('upload-batch-status')).toContainText('الملفات المرفوضة · 1');
-      await expect(page.getByTestId('upload-queue-list').locator('[data-filename]').first()).toHaveAttribute('data-filename', `disguised_${tag}.jpg`);
+      expect(await displayedNames()).toEqual(selectionOrder);
       await expect(page.getByTestId('queue-retry-2')).toHaveCount(0);
       await expect(page.getByTestId('upload-queue-item-2').getByRole('button', { name: /استبدال الملف/ })).toBeVisible();
 
@@ -988,9 +985,13 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
       // Verify exactly 2 separate Document rows in DB for this matter (not merged)
       const persistedDocs = await prisma.document.findMany({
         where: { matterId: matter.id },
-        select: { id: true, title: true },
+        select: { id: true, title: true, currentVersion: { select: { originalFilename: true } } },
       });
       expect(persistedDocs).toHaveLength(2);
+      for (const [index, href] of [readyLink0, readyLink1].entries()) {
+        const saved = persistedDocs.find((doc) => href === `/documents/${doc.id}`);
+        expect(saved?.currentVersion?.originalFilename).toBe(selectionOrder[index]);
+      }
 
       // Verify layout at normal scale and capture documents list + queue screenshot
       await expectNoPageOverflow(page);

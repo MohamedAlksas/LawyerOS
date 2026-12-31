@@ -107,9 +107,6 @@ function CourtRollRow({ row }: { row: CourtRollRowDTO }) {
 }
 
 export function CourtRollSheet({ roll }: { roll: CourtRollDataDTO }) {
-  const addressPart = roll.officeHeading.address?.trim() || '';
-  const contactPart = roll.officeHeading.contactLine?.trim() || '';
-
   return (
     <>
       <style>{COURT_ROLL_SHEET_CSS}</style>
@@ -121,16 +118,6 @@ export function CourtRollSheet({ roll }: { roll: CourtRollDataDTO }) {
       >
         <header className="court-roll-header">
           <h2 className="court-roll-office">{roll.officeHeading.officeName}</h2>
-          {roll.officeHeading.lawyerName && (
-            <p className="court-roll-lawyer">{roll.officeHeading.lawyerName}</p>
-          )}
-          {(addressPart || contactPart) && (
-            <p className="court-roll-contact">
-              {addressPart}
-              {addressPart && contactPart ? ' • ' : ''}
-              {contactPart && <bdi dir="ltr">{contactPart}</bdi>}
-            </p>
-          )}
           <p className="court-roll-period">{roll.periodTitleAr}</p>
           {roll.filters.courtName && (
             <p className="court-roll-court-filter">المحكمة: {roll.filters.courtName}</p>

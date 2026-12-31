@@ -60,14 +60,6 @@ export function renderCourtRollPrintHtml(data: CourtRollDataDTO): string {
   }
 
   const fontCss = getEmbeddedArabicFontFaceCss();
-  const addressPart = data.officeHeading.address?.trim() || '';
-  const contactPart = data.officeHeading.contactLine?.trim() || '';
-  const contactPartsHtml = [
-    addressPart ? escapeHtml(addressPart) : '',
-    contactPart ? `<bdi dir="ltr">${escapeHtml(contactPart)}</bdi>` : '',
-  ]
-    .filter(Boolean)
-    .join(' • ');
 
   const colgroupHtml = COURT_ROLL_COLUMNS.map(
     (col) => `<col style="width: ${col.width};" />`
@@ -90,12 +82,6 @@ export function renderCourtRollPrintHtml(data: CourtRollDataDTO): string {
     })
     .join('\n');
 
-  const contactLineHtml = contactPartsHtml
-    ? `<p class="court-roll-contact">${contactPartsHtml}</p>`
-    : '';
-  const lawyerLineHtml = data.officeHeading.lawyerName
-    ? `<p class="court-roll-lawyer">${escapeHtml(data.officeHeading.lawyerName)}</p>`
-    : '';
   const courtFilterHtml = data.filters.courtName
     ? `<p class="court-roll-court-filter">المحكمة: ${escapeHtml(data.filters.courtName)}</p>`
     : '';
@@ -123,8 +109,6 @@ ${COURT_ROLL_SHEET_CSS}</style>
   <section class="court-roll-sheet" lang="ar-EG" dir="rtl">
     <header class="court-roll-header">
       <h1 class="court-roll-office">${escapeHtml(data.officeHeading.officeName)}</h1>
-      ${lawyerLineHtml}
-      ${contactLineHtml}
       <p class="court-roll-period">${escapeHtml(data.periodTitleAr)}</p>
       ${courtFilterHtml}
     </header>

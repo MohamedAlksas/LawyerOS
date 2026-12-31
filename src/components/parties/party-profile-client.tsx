@@ -184,7 +184,7 @@ export function PartyProfileClient({
 
       setRevealedNumber(res.data.number);
     } catch {
-      setRevealError('حدث خطأ أثناء الاتصال بالخادم لكشف الهوية.');
+      setRevealError('حدث خطأ أثناء الاتصال لكشف الهوية.');
     } finally {
       revealMutexRef.current = false;
       setIsRevealing(false);
@@ -248,7 +248,7 @@ export function PartyProfileClient({
       {/* Read-Only Banner for Archived Party */}
       {isArchived && (
         <div
-          role="alert"
+          role="note"
           data-testid="party-archived-banner"
           className="p-4 bg-stone-100 border-2 border-stone-300 rounded-[9px] text-stone-900 space-y-1 shadow-xs"
         >
@@ -371,7 +371,7 @@ export function PartyProfileClient({
                   </div>
 
                   <p className="text-[11px] text-[#586B65]">
-                    مشفرة بتقنية <bdi dir="ltr">AES-256-GCM</bdi>. الرقم الكامل محجوب افتراضياً لحماية الخصوصية.
+                    البيانات محفوظة بشكل محمي ومشفّر. الرقم الكامل محجوب افتراضياً لحماية الخصوصية.
                   </p>
                 </div>
 

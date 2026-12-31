@@ -44,9 +44,9 @@ import {
   SCAN_STATUS_BADGE_CLASSES,
   SENSITIVITY_BADGE_CLASSES,
   SENSITIVITY_LABELS,
-  UNSCANNED_POLICY_NOTICE_AR,
   DOWNLOAD_DEVICE_RETENTION_NOTICE_AR,
   formatFileSizeArabic,
+  shouldShowEverydayScanAlert,
   type SelectablePartyOption,
 } from './document-ui-helpers';
 
@@ -461,8 +461,9 @@ export function DocumentsView({
     setIsUploadOpen((prev) => !prev);
   };
 
-  const selectedActiveMatter =
-    selectableMatters.find((m) => m.id === selectedMatterId && m.status !== 'ARCHIVED') ?? null;
+  const selectedMatter = selectableMatters.find((m) => m.id === selectedMatterId);
+  const selectedActiveMatter = selectedMatter && selectedMatter.status !== 'ARCHIVED' ? selectedMatter : null;
+  const selectedParty = selectableParties.find((p) => p.id === selectedPartyId);
 
   const handleToggleScanner = () => {
     if (isScannerOpen && !canLeavePage()) return;
@@ -532,17 +533,6 @@ export function DocumentsView({
         </div>
       </div>
 
-      {/* Truthful ADR 0003 workspace banner */}
-      <div
-        data-testid="documents-adr0003-banner"
-        className="rounded-[9px] bg-[#FBF3DF] border border-[#EACA88] px-4 py-3 text-sm text-[#805C24] flex items-start gap-2.5"
-      >
-        <IconWarning className="w-5 h-5 shrink-0 mt-0.5" />
-        <p className="leading-relaxed">
-          نتحقق من صيغة الملف وحجمه وتوقيعه فقط. <strong>«{UNSCANNED_POLICY_NOTICE_AR}»</strong>. افتح الملفات الموثوقة فقط.
-        </p>
-      </div>
-
       {/* Expandable Upload Form */}
       {canWriteDocuments && isUploadOpen && (
         <DocumentUploadForm
@@ -598,7 +588,7 @@ export function DocumentsView({
         data-testid="documents-filter-form"
         className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-3 min-w-0 max-w-full print:hidden"
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 min-w-0">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))] gap-3 min-w-0">
           <div className="min-w-0">
             <label
               htmlFor="documents-search-input"
@@ -612,7 +602,7 @@ export function DocumentsView({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="ابحث بعنوان المستند أو اسم الملف..."
+              placeholder="عنوان المستند أو اسم الملف"
               className="w-full max-w-full min-w-0 min-h-[44px] px-3 py-2 text-base bg-white text-[#182E2A] border border-[#6E828C] rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
             />
           </div>
@@ -720,7 +710,7 @@ export function DocumentsView({
             </select>
           </div>
 
-          <div className="flex items-end gap-2">
+          <div className="flex flex-wrap min-w-0 items-end gap-2">
             <button
               type="submit"
               data-testid="documents-filter-submit"
@@ -742,7 +732,17 @@ export function DocumentsView({
           </div>
         </div>
 
-        <div className="flex items-center justify-between text-xs text-[#586B65] pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#586B65] pt-1">
+          {selectedMatter && (
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+              القضية: <bdi dir="ltr">{selectedMatter.fileCode}</bdi> — <bdi>{selectedMatter.title}</bdi>
+            </span>
+          )}
+          {selectedParty && (
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+              الطرف: <bdi>{selectedParty.name}</bdi>
+            </span>
+          )}
           <span
             data-testid="documents-total-count"
             role="status"
@@ -803,12 +803,28 @@ export function DocumentsView({
 
       {!isLoading && !loadError && documents.length > 0 && (
         <div className="space-y-3" data-testid="documents-list">
+          <div className="space-y-1.5 px-1">
+            <p
+              data-testid="documents-safety-note"
+              className="text-sm text-[#586E68] leading-relaxed"
+            >
+              الملفات لا تُفحص ضد الفيروسات تلقائياً؛ تحقّق من مصدر الملف قبل تحميله أو فتحه (تفاصيل الحالة داخل صفحة المستند).
+            </p>
+            <p
+              role="note"
+              data-testid="documents-device-retention-note"
+              className="text-sm text-[#586E68] leading-relaxed"
+            >
+              {DOWNLOAD_DEVICE_RETENTION_NOTICE_AR}
+            </p>
+          </div>
           {documents.map((doc) => {
             const ver = doc.currentVersion;
+            const showScanAlert = shouldShowEverydayScanAlert(ver?.scanStatus);
             const scanBadgeClass = ver
               ? SCAN_STATUS_BADGE_CLASSES[ver.scanStatus]
               : SCAN_STATUS_BADGE_CLASSES.PENDING;
-            const scanLabel = ver?.scanStatusLabel ?? UNSCANNED_POLICY_NOTICE_AR;
+            const scanLabel = ver?.scanStatusLabel ?? 'غير جاهز';
 
             return (
               <article
@@ -836,7 +852,7 @@ export function DocumentsView({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-[9px] border bg-[#E8F2ED] text-[#15594B] border-[#206452/20] font-semibold">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-[9px] border bg-[#E8F2ED] text-[#15594B] border-[#206452]/20 font-semibold">
                         {DOCUMENT_TYPE_LABELS_AR[doc.documentType]}
                       </span>
                       <span
@@ -844,19 +860,21 @@ export function DocumentsView({
                       >
                         {SENSITIVITY_LABELS[doc.sensitivity]}
                       </span>
-                      <span
-                        data-testid={`document-scan-badge-${doc.id}`}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[9px] border font-semibold ${scanBadgeClass}`}
-                      >
-                        {ver?.scanStatus === 'CLEAN' ? (
-                          <IconCheck className="w-3.5 h-3.5 shrink-0" />
-                        ) : ver?.scanStatus === 'PENDING' ? (
-                          <IconClock className="w-3.5 h-3.5 shrink-0" />
-                        ) : (
-                          <IconWarning className="w-3.5 h-3.5 shrink-0" />
-                        )}
-                        <span>{scanLabel}</span>
-                      </span>
+                      {showScanAlert && (
+                        <span
+                          data-testid={`document-scan-badge-${doc.id}`}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[9px] border font-semibold ${scanBadgeClass}`}
+                        >
+                          {ver?.scanStatus === 'CLEAN' ? (
+                            <IconCheck className="w-3.5 h-3.5 shrink-0" />
+                          ) : ver?.scanStatus === 'PENDING' ? (
+                            <IconClock className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <IconWarning className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>{scanLabel}</span>
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -925,11 +943,13 @@ export function DocumentsView({
                   </div>
 
                   {ver && (
-                    <div className="min-w-0 break-all">
+                    <div className="min-w-0">
                       <span className="font-semibold text-[#182E2A]">الملف: </span>
-                      <bdi dir="ltr">{ver.originalFilename}</bdi>
-                      <span aria-hidden="true" className="mx-1">•</span>
-                      <span>{formatFileSizeArabic(ver.sizeBytes)}</span>
+                      <bdi dir="ltr" className="[overflow-wrap:anywhere]">{ver.originalFilename}</bdi>
+                      <span className="whitespace-nowrap">
+                        <span aria-hidden="true" className="mx-1">•</span>
+                        <span>{formatFileSizeArabic(ver.sizeBytes)}</span>
+                      </span>
                     </div>
                   )}
 
@@ -940,14 +960,6 @@ export function DocumentsView({
                     </span>
                   </div>
                 </div>
-
-                <p
-                  role="note"
-                  data-testid={`document-device-retention-notice-${doc.id}`}
-                  className="text-xs text-[#586B65] bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] p-2 leading-relaxed"
-                >
-                  {doc.downloadDeviceNotice || DOWNLOAD_DEVICE_RETENTION_NOTICE_AR}
-                </p>
               </article>
             );
           })}

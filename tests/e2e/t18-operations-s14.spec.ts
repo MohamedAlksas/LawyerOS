@@ -362,10 +362,14 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
     expect(finJson.data.currentVersion.uploadStatus).toBe('READY');
     expect(finJson.data.currentVersion.scanStatus).toBe('NOT_SCANNED_POLICY');
 
-    // Verify UI displays truthful unscanned label
+    // Everyday /documents list hides routine unscanned badge and points to document detail
     await page.goto(`/documents?matterId=${matter.id}`);
     await expect(page.getByText('مذكرة دفاع تجريبية T18')).toBeVisible();
-    await expect(page.getByText(/لم يُفحص ضد الفيروسات/).first()).toBeVisible();
+    await expect(page.getByTestId(`document-scan-badge-${createdDocumentId}`)).toHaveCount(0);
+    await expect(page.getByTestId('documents-safety-note')).toBeVisible();
+    // Document detail still displays truthful unscanned status
+    await page.goto(`/documents/${createdDocumentId}`);
+    await expect(page.getByTestId('detail-scan-status-badge')).toContainText('لم يُفحص ضد الفيروسات');
 
     // Unauthenticated & monitoring-header-only requests cannot retrieve document bytes or metadata
     expect(
