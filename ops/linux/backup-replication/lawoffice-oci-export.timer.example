@@ -1,0 +1,11 @@
+[Unit]
+Description=Run LawOffice OS OCI encrypted replication daily at 02:00 Africa/Cairo (disabled by default)
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 Africa/Cairo
+Persistent=true
+RandomizedDelaySec=300
+
+# Intentionally NOT enabled by default; owner must run `systemctl enable --now`.
+[Install]
+WantedBy=timers.target

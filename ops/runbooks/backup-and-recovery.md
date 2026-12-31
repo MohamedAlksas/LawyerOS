@@ -263,3 +263,112 @@ npm run ops:drill:t19 -- --report-url http://127.0.0.1:<port>
    Confirm `ok: true`, `rpoTargetMet: true`, `rtoTargetMet: true`, `identitiesVerifiedCount >= 2`, `oldSessionsRevoked: true`.
 4. **Recover after server loss:** Boot clean host → set `RESTORE_MODE=true` → decrypt escrow bundle → run `npm run ops:restore` → sign in with fresh password + TOTP/recovery code → verify hearing dates, balances, and PDFs → reconcile overdue jobs → disable `RESTORE_MODE` → run fresh `npm run ops:backup`.
 5. **Weekly offline safety:** Connect the rotating USB drive, sync the encrypted `restic` repository, disconnect, and swap drives off-site.
+
+---
+
+## 10. Home-Hosted Pilot Encrypted Backup Replication (ADR 0007 — OCI Object Storage Always Free)
+
+Status: Pilot architecture approved by owner on `2026-12-30` ([ADR 0007](../../docs/adr/0007-home-pilot-encrypted-backup-replication.md)). All live/cloud schedules remain **disabled by default**; this runbook does **not** authorize live provisioning, PAYG upgrades, R2 activation, real client data, or `T21`.
+
+### 10.1 Five-Tier Topology & Always Free Allowances
+
+| Tier | Role | Schedule (Default) | Quota / Constraint |
+|---|---|---|---|
+| 1. Home Linux server | Primary application, PostgreSQL, private files, local encrypted `restic` repo, generation publisher (`ops/scripts/backup-replication/generation-publisher.mjs`) | Every 6 hours local backup (00:00, 06:00, 12:00, 18:00 Africa/Cairo) | Local disk + 30% headroom |
+| 2. Father's Windows PC | Encrypted LAN replica pulled over restricted **read-only SFTP** (no deletion propagation, zero decryption keys) | Every 6 hours (**disabled by default**) | Local drive; pull-only |
+| 3. OCI Object Storage Always Free (`me-jeddah-1`, Saudi Arabia West Jeddah) | Private Standard bucket, S3-compatible API, append-only encrypted `restic` generations (**NO PAYG upgrade, NO compute VM required**) | Daily offsite (**disabled by default**) | **20 GB** combined storage (80% guard: `16 GB`), **50,000** API req/mo (80% guard: `40,000`), **10 TB/mo** egress (80% guard: `8 TB`) |
+| 4. Cloudflare Workers Free | Scheduled Cron Trigger cloud-side copier from OCI Object Storage → private Google Drive (no home relay, no n8n relay) | Daily (**disabled by default**) | `100k` req/day, `10 ms` CPU/invocation, `128 MB` RAM, `50` subrequests/invocation, `5` cron triggers/account, `1,000` KV writes/day |
+| 5. Private Google Drive | Independent cloud-to-cloud daily replica under a dedicated MFA-protected Google account (`drive.file` scope) | Daily (**disabled by default**) | **15 GB shared personal quota — SMALLER than OCI's 20 GB (tighter bottleneck!)** |
+
+**Immutable layout (zero overwrites, zero client/matter IDs):**
+- `repo/config`, `repo/keys/<64hex>`, `repo/snapshots/<64hex>`, `repo/index/<64hex>`, `repo/data/<2hex>/<64hex>` (strictly excludes `locks/*`, caches, plaintext dumps, escrow bundles, symlinks).
+- `generations/gen-YYYYMMDDTHHMMSSZ-<8hex>/manifest.json`
+- `generations/gen-YYYYMMDDTHHMMSSZ-<8hex>/COMPLETE.json` — written **strictly last** (optional `REPLICATION_MANIFEST_HMAC_KEY` non-decryption HMAC-SHA256 integrity signature).
+
+**Independent per-target status ledger:** `local`, `windows_lan`, `oci_object_storage`, and `google_drive` are tracked separately. Local backup success **never** marks any remote target `verifiedReadData: true`, delivered, or independently restored.
+
+### 10.2 Pilot Departure: No Disconnected USB Drive
+
+This pilot deliberately omits a rotating **disconnected USB drive**.
+
+- **Loss of offline/air-gapped protection:** Two continuously connected cloud services (OCI Object Storage and Google Drive) plus a LAN-connected Windows PC do **not** constitute an offline/air-gapped copy against coordinated ransomware or multi-account compromise.
+- **Compensating controls:** client-side `restic` encryption; zero decryption keys on Windows pull host, OCI, Worker, or Drive; append-only bucket-scoped OCI IAM omitting `OBJECT_DELETE` and `OBJECT_OVERWRITE`; evaluated unlocked time-bound OCI Retention Rules; MFA-protected dedicated Google account with `drive.file` scope; read-only LAN SFTP pull; and zero automatic delete propagation across replicas.
+- **Residual risk:** Accepted for the **synthetic/pilot phase only**. Add rotating disconnected USB media before requiring offline/air-gapped assurance.
+
+### 10.3 OCI IAM Separation & Zero Reservation Automation
+
+- **Daily backup writer IAM identity (`me-jeddah-1`):** Bucket-scoped policy allowing **only** `OBJECT_CREATE` and `OBJECT_INSPECT` (plus bucket inspect/read) on the dedicated private backup bucket. Strictly **omit** `OBJECT_READ`, `OBJECT_DELETE`, `OBJECT_OVERWRITE`, bucket management, IAM administration, and tenancy-wide permissions. Upload verification uses `Content-MD5`, provider receipt `ETag` / `x-amz-checksum-sha256`, and `HeadObject` (`OBJECT_INSPECT`) metadata checks — **never** `GetObject`.
+- **Administrative / operator identity:** Kept strictly separate and offline/unused by automated scripts. Never supply admin credentials or Customer Secret Keys to scheduled jobs, Git, CLI argv, or the Cloudflare Worker.
+- **Worker read-only OCI identity:** Separate bucket-scoped read-only Customer Secret Key allowing **only** listing/reading `generations/` and `repo/` objects.
+- **No reservation automation:** Do **not** deploy or run any automated OCI compute-instance reservation or retry scripts; this pilot requires **no** OCI compute instance and **no** PAYG upgrade.
+
+### 10.4 OCI Retention Rules (Unlocked Evaluation vs. Irreversible Lock Warning)
+
+- OCI Object Storage Retention Rules are **bucket-level only** (no prefix-scoped rules are supported). During pilot evaluation, test **unlocked, time-bound OCI Retention Rules** only (matching retention window review without prematurely locking synthetic test objects).
+- **WARNING — 14-day mandatory lock delay & irreversible lock:** OCI Retention Rules require a **14-day mandatory lock delay** before a locked rule becomes permanent and **irreversible**. Once permanently locked, objects cannot be deleted or overwritten by any user (including tenancy administrators) until the retention window expires, and locked rules cannot be shortened or unlocked. Never lock a retention rule during synthetic testing or without explicit owner approval after verifying quota impact against the **20 GB** Always Free combined storage limit.
+
+### 10.5 Windows LAN Pull Setup & Rollback (6-Hour Schedule, Disabled by Default)
+
+1. Provision a dedicated, non-admin SSH/SFTP account on the home Linux server `chroot`-jailed **read-only** to the published immutable staging export directory (`repo/` + `generations/`). Disable shell login, port forwarding, and write permissions.
+2. On Father's Windows PC, pull append-only using the restricted SSH key (never storing `RESTIC_PASSWORD`, `PARTY_IDENTITY_*`, `BETTER_AUTH_SECRET`, or the key escrow bundle on the pull host). Verify `COMPLETE.json` + `manifestSha256` + object SHA-256 checksums before updating the `windows_lan` target in the ledger.
+3. **Keep the Windows Scheduled Task disabled by default** until operator approval.
+4. **Rollback:** Disable/delete the Scheduled Task, revoke the restricted SFTP public key on the Linux server, and remove the read-only export mount. Never delete prior verified generations automatically.
+
+### 10.6 Cloudflare Workers Free Copier (OCI → Google Drive), Continuation Schedule & Google OAuth Consent
+
+- **Cloud-side only with Durable Object coordination:** No home relay and no n8n relay. Uses a single SQLite-backed Durable Object (`BackupSyncCoordinator`, Free tier: `100k` req/day, `5M` rows read/day, `100k` rows written/day, `5 GB` storage, `13,000` GB-s/day) to serialize continuation runs, persist checkpoint state strongly (no eventual-consistency KV race), verify resumable Drive uploads against metadata/checksums, detect remote drift on periodic recheck, and enforce bounded failure cooldown/recovery. Uses cursor-paginated listing and chunked streaming (`4 MB` default chunk ceiling) to respect `50` subrequests/invocation, `128 MB` RAM, and `5` cron triggers/account.
+- **Daily replication goal vs. continuation ticks (R1-03):** The replication goal is **daily**, executed via bounded continuation cron ticks: primary window **`*/5 0-3 * * *`** (`48` ticks/day across `00:00–03:59 UTC`, covering `03:00–05:59 Africa/Cairo` year-round across Cairo summer/winter DST changes) plus hourly catch-up **`15 4-23 * * *`** (`20` ticks/day; `68` scheduled ticks/day total). Idle ticks perform **0 OCI/Drive API calls and 0 KV writes**. Larger initial seeds or backlogs automatically spill cleanly into bounded catch-up ticks across subsequent hours/days without exceeding free-tier limits.
+- **CPU budget gate:** Workers Free enforces **`10 ms` CPU/invocation**. Benchmark streaming pass-through and integrity checks on the real Workers runtime before enabling any live schedule.
+- **Google OAuth scope & 7-day Testing expiry:** Use a dedicated MFA-protected Google account and least-privilege **`drive.file`** scope only. **Operational warning:** OAuth apps left in **Testing** publishing status issue refresh tokens that **expire after 7 days**, silently breaking scheduled copies until re-authorized. Before enabling continuous operation, either publish the OAuth consent screen appropriately (`In Production`, understanding Google verification requirements) or schedule explicit pre-expiry re-consent and alert monitoring.
+- **Zero Worker secret exposure:** `redactReplicationSecrets()` strips OCI Customer Secret Keys, OAuth `code`, `access_token`, `refresh_token`, `client_secret`, Drive upload session URLs (`upload_id=...`), Telegram bot tokens, `chat_id`, and `REPLICATION_MANIFEST_HMAC_KEY`.
+
+### 10.7 Telegram-Only Alerts (Disabled by Default)
+
+- Alerts are **disabled by default** and configured solely for Telegram (`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` supplied via secret store, never committed or logged).
+- Payloads carry **only** redacted status codes, target name (`local` | `windows_lan` | `oci_object_storage` | `google_drive`), opaque `generationId`, age hours, and budget guard status — **never** client names, case numbers, document filenames, tokens, or stack traces containing credentials.
+
+### 10.8 Independent Key Escrow & Recovery After Simultaneous Linux + Windows Loss
+
+- **Do NOT rely solely on Windows DPAPI** (DPAPI secrets become permanently unrecoverable if the Windows user profile/OS disk is lost alongside the home Linux server).
+- Store the `AES-256-GCM` + `scrypt` encrypted escrow bundle (`ops/scripts/key-escrow.mjs`) and its passphrase in **at least two independent, non-server locations** accessible to the office owner (e.g., owner password manager synced independently + sealed physical recovery copy in the office safe).
+- Retain **all historical `PARTY_IDENTITY_*` `keyId` entries** referenced by any retained generation on any target (no automatic delete propagation means old generations can remain readable long after key rotation).
+- **Clean recovery from any target** (`windows_lan`, `oci_object_storage`, or `google_drive`): use `ops/scripts/backup-replication/reconstruct-and-restore.mjs` (`reconstructRepositoryFromTarget` + `restoreFromReplicatedTarget`) under `RESTORE_MODE=true`. The module verifies `COMPLETE.json` (plus optional HMAC), `manifestSha256`, exact byte size and SHA-256 of every object, runs `restic check --read-data`, restores into a clean empty PostgreSQL database and empty storage root via `runCleanRestore`, and records `lastIndependentlyRestoredAt`, `lastKnownGoodGenerationId`, `currentHealth: "HEALTHY"`, and `verifiedReadData: true` **only** for the exact target restored.
+- **Independent Google Drive recovery when BOTH home server and OCI are lost (R1-04):**
+  - Run `npm run ops:backup:restore:drive` (`ops/scripts/backup-replication/drive-recovery-adapter.mjs`) with `RESTORE_MODE=true`, `RESTORE_DATABASE_URL`/`_FILE`, `RESTORE_STORAGE_ROOT`, `RESTIC_PASSWORD`/`_FILE`, `KEY_ESCROW_PASSPHRASE`/`_FILE`, and either the encrypted OAuth token bundle (`GOOGLE_OAUTH_BUNDLE_PATH` + passphrase) or env/file credentials (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `GOOGLE_DRIVE_ROOT_FOLDER_ID`). Secrets on CLI argv are strictly rejected.
+  - **Why `drive.file` works for recovery:** Using the **same OAuth client ID** that the Worker used to create the backup files grants full read-only access to those files and their private `appProperties` (`diwanRepoPath`, `diwanSha256`) without broadening scope to the entire Drive.
+  - **Read-only guarantees:** Validates root folder ownership/non-trashed folder MIME type, rejects unauthorized parents and conflicting duplicates, uses `redirect: 'manual'` (never forwarding `Authorization: Bearer` cross-origin), verifies byte length + `sha256Checksum` + `diwanSha256`, performs at most one automatic `refresh_token` exchange on `401`, and fails closed with `DRIVE_AUTH_REVOKED` if revoked or expired (`Testing` mode expires tokens after 7 days; reauthorize via `google-oauth-bootstrap.mjs`).
+
+### 10.8a Scheduled Local Backup & Atomic Publish (`R1-02`)
+
+- **Coordinated entrypoint:** `ops/scripts/backup-replication/run-local-backup-and-publish.mjs` chains `runCoordinatedBackup` (`repositoryTarget: 'LOCAL'`, mandatory `verifyReadData: true` — `--skip-read-data` is rejected) directly into `publishLocalGeneration` using the **exact fresh snapshot metadata** returned by the verified backup (no guessing newest files, no stale snapshot publication).
+- **Guards & ordering:** Checks `RESTORE_MODE` first (before lockfile/DB/restic), rejects secrets on CLI argv, holds an exclusive run lockfile (`--lock-file /var/lib/lawoffice/ops/.local-backup-publish.lock`, throwing `LOCAL_BACKUP_ALREADY_RUNNING`), coordinates generation/retention mutual exclusion via shared lease (`--lease-file /var/lib/lawoffice/ops/.replication-lease.lock`, also honored by `run-retention.mjs` via `REPLICATION_LEASE_FILE`), enforces DST-safe `getCairoScheduleSlot(snapshotConsistentAt, 'local_6h').slotId`, and chains `previousGenerationId` from the latest completed generation in `exportDir`.
+- **Systemd hardening, exact directory provisioning & Cairo timer ordering:**
+  - Service user/group: `lawoffice-backup:lawoffice-backup`.
+  - `/var/lib/lawoffice/ops` (`0750`, `lawoffice-backup:lawoffice-backup`): writable for `replication-status.json`, `backup-status.json`, `oci-inventory-cache.json`, `oci-budget-ledger.json`, `.local-backup-publish.lock`, and `.replication-lease.lock`.
+  - `/var/backups/lawoffice/restic-repo` (`0750`, `lawoffice-backup:lawoffice-backup`): writable for encrypted restic repository (**parent `/var/backups/lawoffice` remains read-only**).
+  - `/srv/lawoffice-backup-export` (`0750`, `lawoffice-backup:lawoffice-backup`, read-only chroot for LAN SFTP pull user): writable for append-only `repo/` + `generations/`.
+  - `CacheDirectory=lawoffice-backup` with `RESTIC_CACHE_DIR=%C/lawoffice-backup` (keeps restic cache inside systemd-managed writable dir under `ProtectSystem=strict` + `PrivateTmp=true`).
+  - Staggered timers ensure local 6h backup completes before Windows LAN pull (`00:00, 06:00, 12:00, 18:00 Africa/Cairo`) and daily OCI export runs afterward.
+
+### 10.8b Live OCI Verification, Pre-Dispatch Budget Ledger & Future Authorized Synthetic Pilot (`R1-01`, `R1-06`, `R2-05`, `R2-06`)
+
+- **Live metadata & receipt verification (R1-01, R2-05):** OCI exports discover remote state via live `ListObjectsV2` pagination, send `Content-MD5` + `x-amz-meta-sha256` + domain-separated `x-amz-meta-integrity-sig` on every `PUT` (including `manifest.json` and `COMPLETE.json`), and **never** substitute local digests when a provider receipt is missing or ambiguous. Ambiguous/412/network-uncertain uploads are verified strictly via `HeadObject` (`OBJECT_INSPECT` only — never `GetObject`); missing objects throw `REMOTE_UPLOAD_UNVERIFIED` / `REMOTE_MARKER_UNVERIFIED`, and `403` on `HeadObject` throws `REMOTE_VERIFICATION_FORBIDDEN`. Any integrity failure prunes the stale cache key, never writes `COMPLETE.json`, sets `currentHealth: "INTEGRITY_BLOCKED"` / `verifiedReadData: false` / `lastIntegrityCheckedAt: null`, and preserves `lastKnownGoodGenerationId`, `lastDeliveredAt`, and `lastIndependentlyRestoredAt`.
+- **Pre-dispatch atomic budget enforcement (R1-06, R2-06):** Zero-I/O local preflight runs before creating `s3Client`. Every physical wire request (including retries, `HEAD`, `LIST`, and `PUT`) executes a locked `consumeBudgetIncrement()` check (or `createInMemoryRunBudgetGuard()` when ledger-less) **right before dispatch**, blocking request `N+1` with `BUDGET_OCI_API_EXCEEDED` / `BUDGET_OCI_STORAGE_EXCEEDED` / `BUDGET_OCI_EGRESS_EXCEEDED` / `BUDGET_DRIVE_QUOTA_EXCEEDED` without touching the network. Stale `PENDING` reservations remain counted conservatively until settled or superseded by a newer `usageSnapshot`.
+- **Later owner-authorized synthetic pilot checklist (NOT executed here):**
+  1. Confirm immutable `me-jeddah-1` tenancy, zero PAYG upgrade, bucket-scoped append-only writer IAM, and separate read-only Worker IAM.
+  2. Run `usage-estimator.mjs` against measured synthetic PDF sizes and verify Google Drive `15 GB` headroom.
+  3. Enable unlocked time-bound Retention Rule for evaluation only (do **not** lock during synthetic pilot).
+  4. Execute one end-to-end synthetic backup → LAN pull → OCI export → Worker cron copy → independent `npm run ops:backup:restore:drive` restore drill into a clean empty DB/storage root, recording real timings and `NOT RUN` gaps.
+
+### 10.9 Costed Periodic Full Restore Drill & Usage Estimation
+
+Run the zero-dependency estimator before onboarding data or changing retention/chunking:
+
+```bash
+node ops/scripts/backup-replication/usage-estimator.mjs
+node ops/scripts/backup-replication/usage-estimator.mjs --json --input initialScannedPdfCount=300 --input homeUploadMbps=10
+```
+
+- Compares initial seed + 30-day cumulative growth (including `15%` retry overhead) against **OCI 20 GB / 50,000 API req/mo / 10 TB/mo egress**, **Google Drive 15 GB** (`driveIsTighterBottleneck`), **Workers Free** limits, and **home WAN upload/download durations**.
+- Quantifies **cached-inventory API calls** vs naive `HEAD`-all-packs so growing archives stay safely under OCI's `50,000` API requests/month cap.
+- Models **monthly full restore drills**: OCI egress cost (`$0` within `10 TB/mo`), API requests (`GET` all packs + metadata), home download duration at actual broadband speed, and local disposable compute (zero cloud VM cost).

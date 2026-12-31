@@ -17,7 +17,7 @@ One `Modular Monolith`, one repository, and one PostgreSQL database. Desktop and
 | Printing | HTML print layouts + server-side Playwright PDF generation | Consistent Arabic CSS and a local font; queueing and resource limits for large reports |
 | Deployment | Docker Compose (`linux/arm64` / `x86_64`) for app/worker/PostgreSQL/`cloudflared` on Oracle Cloud Always Free Ampere A1 (PAYG within free limits) + HTTPS private access via Cloudflare Tunnel and Cloudflare Access (Zero Trust) with Bypass Cache and private host administration (Tailscale or restricted SSH), per [ADR 0006](adr/0006-oracle-cloud-cloudflare-hosting.md); ClamAV deferred initially under [ADR 0003](adr/0003-initial-malware-scan-deferral.md); Tailscale Serve and Caddy remain non-default alternatives | Document the selected Home Region and access choice before production; database/documents and any later scanner remain internal |
 | Tests | Vitest + integration tests with real PostgreSQL + Playwright E2E | Verify financial rules, persistence, and transactions, then actual user journeys |
-| Backup | PostgreSQL dump + immutable file snapshot + client-side encrypted `restic` offsite copy on Cloudflare R2 + weekly disconnected USB drive ([ADR 0006](adr/0006-oracle-cloud-cloudflare-hosting.md)) | Consistent off-device, cross-provider recovery rather than copying a live volume or keeping backups on the same cloud account |
+| Backup | PostgreSQL dump + immutable file snapshot + client-side encrypted `restic` offsite copy on Cloudflare R2 + weekly disconnected USB drive ([ADR 0006](adr/0006-oracle-cloud-cloudflare-hosting.md)); home-hosted pilot variant uses Windows LAN 6h pull + OCI Object Storage Always Free (`me-jeddah-1`, no PAYG) + Cloudflare Workers Free copier + private Google Drive with no disconnected USB drive ([ADR 0007](adr/0007-home-pilot-encrypted-backup-replication.md)) | Consistent off-device, cross-provider recovery rather than copying a live volume or keeping backups on the same cloud account |
 
 **Compatibility constraint checked on November 10, 2026:** Better Auth's Prisma adapter documentation stated support for Prisma 7 and no support for the Prisma 8 interface at review time. M0 therefore pins compatible CLI, Client, and driver adapter major versions rather than blindly using `latest`. Source: [Better Auth Prisma adapter](https://better-auth.com/docs/adapters/prisma). If support changes before implementation, Codex reviews the evidence and updates the decision; Gemini does not independently replace the stack.
 
@@ -36,7 +36,7 @@ flowchart TD
     Worker --> Modules
     Backups[Coordinated backup job] --> PG
     Backups --> Files
-    Backups --> Offsite["Encrypted offsite (Cloudflare R2) + offline USB copy"]
+    Backups --> Offsite["Encrypted offsite (ADR 0006: R2 + USB; ADR 0007 pilot: LAN + OCI Obj + Drive)"]
 ```
 
 Screens do not call Prisma directly. Each Module's Interface is the surface used by callers and tests and hides implementation details. Data access runs server-side only and returns limited DTOs. Every mutation verifies the session and authorization even when its page is protected. This follows [Next.js data security](https://nextjs.org/docs/app/guides/data-security).
