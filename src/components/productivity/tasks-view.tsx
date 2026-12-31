@@ -1,5 +1,6 @@
 'use client';
 
+import { RecoveryControl } from '@/components/recovery/control';
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
 
 import React, { Suspense, useState, useRef, useCallback, useEffect } from 'react';
@@ -1519,6 +1520,7 @@ export function TasksView({
                       >
                         تعديل
                       </button>
+                      {task.status==="OPEN" && !mutatingTaskId && !frozenCancelRequest && !frozenUpdateTaskId && <RecoveryControl kind="Task" title={task.title} id={task.id} version={task.version} afterSave={()=>void refreshTasks({filterMode:filterModeRef.current,page:pageRef.current,clampPage:true})}/>}
                       <button
                         type="button"
                         data-testid={`cancel-task-button-${task.id}`}

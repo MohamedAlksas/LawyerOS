@@ -1,5 +1,6 @@
 'use client';
 
+import { RecoveryControl } from '@/components/recovery/control';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { GuardedLink as Link, useHasFormDraft } from '@/components/navigation-guard';
@@ -455,7 +456,7 @@ export function HearingList({
                 )}
 
                 {/* Action Buttons */}
-                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E8F2ED]">
+                <div id={"hearing-actions-"+hearing.id} tabIndex={-1} className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E8F2ED]">
                   <Link
                     href={`/hearings/${hearing.id}`}
                     data-testid={`view-hearing-detail-${hearing.id}`}
@@ -465,6 +466,7 @@ export function HearingList({
                   </Link>
                   {!isReadOnly && (
                     <>
+                      {isScheduled && <RecoveryControl kind="Hearing" title={hearing.hearingDate} id={hearing.id} version={hearing.version}/>}
                       {isScheduled && (
                         <Link
                           href={`/hearings/${hearing.id}/result`}

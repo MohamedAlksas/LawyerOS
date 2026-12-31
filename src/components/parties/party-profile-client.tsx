@@ -1,5 +1,6 @@
 'use client';
 
+import { RecoveryControl } from '@/components/recovery/control';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { GuardedLink as Link } from '@/components/navigation-guard';
 import { revealPartyIdentityAction } from '@/modules/parties/actions';
@@ -227,6 +228,7 @@ export function PartyProfileClient({
         </div>
 
         <div className="flex items-center gap-2">
+          {!isArchived && <RecoveryControl kind="Party" title={party.name} id={party.id} version={party.version} returnTo="/parties"/>}
           {!isArchived ? (
             <Link
               href={`/parties/${party.id}/edit`}

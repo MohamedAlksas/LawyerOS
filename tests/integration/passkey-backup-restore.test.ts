@@ -293,7 +293,7 @@ async function getAuthEndpoint(pathname: string, cookie?: string) {
   );
 }
 
-describe('Passkey backup & clean restore compatibility (55 migrations)', () => {
+describe('Passkey backup & clean restore compatibility (56 migrations)', () => {
   const savedEnv: Record<string, string | undefined> = {};
   const ownedEnvKeys = [
     'TEST_DATABASE_URL',
@@ -366,14 +366,15 @@ describe('Passkey backup & clean restore compatibility (55 migrations)', () => {
     srcDb = await createDedicatedTestDatabase();
     runPrismaMigrateDeploy(srcDb.url);
 
-    // Confirm all 55 migrations applied cleanly via prisma migrate deploy
+    // Confirm all 56 migrations applied cleanly via prisma migrate deploy
     const migCountRes = await srcDb.pool.query(
       `SELECT COUNT(*)::int AS cnt FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL AND "rolled_back_at" IS NULL`
     );
-    expect(migCountRes.rows[0]?.cnt).toBe(55);
+    expect(migCountRes.rows[0]?.cnt).toBe(56);
 
     const srcPrisma = new PrismaClient({ adapter: createPrismaPgAdapter(srcDb.url) });
     const ownerId = randomUUID();
+    const retainedTaskId = randomUUID();
     const partyId = randomUUID();
     const matterId = randomUUID();
     const docId = randomUUID();
@@ -421,6 +422,13 @@ describe('Passkey backup & clean restore compatibility (55 migrations)', () => {
         identificationType: 'NATIONAL_ID',
         keyId,
         overrideKey: keyHex,
+      });
+      await srcPrisma.task.create({
+        data: {
+          id: retainedTaskId, title: 'اختبار استعادة سجل', createdById: ownerId,
+          updatedById: ownerId, trashedAt: new Date(), trashedById: ownerId,
+          trashReason: 'اختبار', version: 2,
+        },
       });
       await srcPrisma.party.create({
         data: {
@@ -609,9 +617,9 @@ describe('Passkey backup & clean restore compatibility (55 migrations)', () => {
         drillId: `drill-passkey-${suffix}`,
       })) as Record<string, unknown>;
       expect(rstRes.ok).toBe(true);
-      expect(rstRes.originalSchemaMigrationCount).toBe(55);
-      expect(rstRes.destinationSchemaMigrationCount).toBe(55);
-      expect(rstRes.destinationLatestMigrationName).toBe('20261229000000_add_remembered_browser');
+      expect(rstRes.originalSchemaMigrationCount).toBe(56);
+      expect(rstRes.destinationSchemaMigrationCount).toBe(56);
+      expect(rstRes.destinationLatestMigrationName).toBe('20261230000000_t20_reversible_entries');
       expect(rstRes.revokedRememberedBrowsersCount).toBe(1);
     } finally {
       if (prevRestoreMode === undefined) delete process.env.RESTORE_MODE;
@@ -622,6 +630,12 @@ describe('Passkey backup & clean restore compatibility (55 migrations)', () => {
     const dstClient = new Client({ connectionString: restoreDbUrl });
     await dstClient.connect();
     try {
+      const retained = await dstClient.query(
+        'SELECT version, trashed_at IS NOT NULL AS hidden, trashed_by_id, trash_reason FROM task WHERE id = $1',
+        [retainedTaskId]
+      );
+      expect(retained.rows).toEqual([{version: 2, hidden: true, trashed_by_id: ownerId, trash_reason: 'اختبار'}]);
+
       const dstPkRes = await dstClient.query(
         `SELECT "id", "userId", "credentialID", "publicKey", "name", "counter", "deviceType", "backedUp"
          FROM "passkey" WHERE "userId" = $1`,

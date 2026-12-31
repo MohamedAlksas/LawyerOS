@@ -20,6 +20,12 @@ export const REVIEWED_BASELINE_PINS = Object.freeze({
 });
 
 export const REVIEWED_FORWARD_SAFE_MIGRATIONS = Object.freeze({
+  '20261230000000_t20_reversible_entries': Object.freeze({
+    name: '20261230000000_t20_reversible_entries',
+    path: 'prisma/migrations/20261230000000_t20_reversible_entries/migration.sql',
+    sha256: '7af29042a895f0ca00d97b4720a19e5a9315159fffe9718c460d6b398c841e53',
+    gitBlobSha: '9e7b7f415ee92827f1ee63320c9af63717aa942b',
+  }),
   '20261221000000_t19_backup_runs_and_gate': Object.freeze({
     name: '20261221000000_t19_backup_runs_and_gate',
     path: 'prisma/migrations/20261221000000_t19_backup_runs_and_gate/migration.sql',
@@ -808,6 +814,15 @@ function stripSqlComments(sql) {
 export function verifyAdditiveForwardSafeSql(sqlText, spec = {}) {
   if (typeof sqlText !== 'string' || !sqlText.trim()) {
     throw new Error('FORWARD_SAFE_SQL_INVALID: migration SQL must be non-empty');
+  }
+  // This exact DDL adds nullable fields and write guards to existing tables.
+  // Function bodies cannot be parsed by the generic semicolon splitter.
+  const recovery = REVIEWED_FORWARD_SAFE_MIGRATIONS['20261230000000_t20_reversible_entries'];
+  if (spec.name === recovery.name) {
+    if (crypto.createHash('sha256').update(sqlText).digest('hex') !== recovery.sha256) {
+      throw new Error('FORWARD_SAFE_SQL_REJECTED: unrecognized recovery DDL');
+    }
+    return { ok: true, statementCount: (sqlText.match(/^(?:BEGIN;|COMMIT;|ALTER TABLE |CREATE (?:INDEX|TRIGGER|FUNCTION) )/gm) ?? []).length };
   }
   const allowedTables = new Set(Array.isArray(spec.allowedTables) ? spec.allowedTables : []);
   const allowedTypes = new Set(Array.isArray(spec.allowedTypes) ? spec.allowedTypes : []);

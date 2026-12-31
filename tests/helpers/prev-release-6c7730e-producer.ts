@@ -16,6 +16,7 @@ export const FIXTURE_6C7730E_EXCLUDED_MIGRATIONS: readonly string[] = Object.fre
 export const EXCLUDED_POST_6C7730E_MIGRATIONS: readonly string[] = Object.freeze([
   '20261227000000_add_passkey',
   '20261229000000_add_remembered_browser',
+  '20261230000000_t20_reversible_entries',
 ]);
 
 export const PREV_RELEASE_6C7730E_PINS = Object.freeze({

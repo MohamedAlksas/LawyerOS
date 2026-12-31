@@ -1,3 +1,4 @@
+import { visibleClient } from './visible-entries';
 import { betterAuth } from 'better-auth';
 import { prismaAdapter } from '@better-auth/prisma-adapter';
 import { passkey } from '@better-auth/passkey';
@@ -33,7 +34,19 @@ if (!globalThis.__lawoffice_auth_close_hook_registered || !globalThis.__lawoffic
  * Returns a singleton PrismaClient configured with PrismaPg driver adapter
  * over the shared database pool.
  */
+const scopedClients = new WeakMap<PrismaClient, PrismaClient>();
 export function getPrismaClient(): PrismaClient {
+  const raw = getRecoveryPrisma();
+  let scoped = scopedClients.get(raw);
+  if (!scoped) {
+    scoped = visibleClient(raw);
+    scopedClients.set(raw, scoped);
+  }
+  return scoped;
+}
+
+// Used only by the authorized recovery module to see retained records.
+export function getRecoveryPrisma(): PrismaClient {
   if (typeof window !== 'undefined') {
     throw new Error('PrismaClient cannot be instantiated in client-side code.');
   }

@@ -1,5 +1,6 @@
 'use client';
 
+import { RecoveryControl } from '@/components/recovery/control';
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
 import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
@@ -2720,6 +2721,7 @@ export function DeadlinesView({
             </button>
           )}
 
+          {d.status==="DRAFT" && <RecoveryControl kind="Deadline" title={d.title} id={d.id} version={d.version} afterSave={()=>void refreshDeadlines({tab:activeTabRef.current,page:pageRef.current,clampPage:true})}/>}
           <button
             type="button"
             data-testid={`change-deadline-date-button-${d.id}`}

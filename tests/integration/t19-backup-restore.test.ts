@@ -237,6 +237,7 @@ const T19_MIG_1 = '20261221000000_t19_backup_runs_and_gate';
 const T19_MIG_2 = '20261221010000_t19_restore_drill_evidence';
 const T19_MIG_3 = '20261222000000_t19_restore_stage_metrics';
 const PASSKEY_MIG = '20261227000000_add_passkey';
+const RECOVERY_MIG = '20261230000000_t20_reversible_entries';
 const REMEMBERED_BROWSER_MIG = '20261229000000_add_remembered_browser';
 
 interface ExpectedRetentionInput {
@@ -947,21 +948,21 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     }
   }, 60_000);
 
-  it('Migration upgrade: upgrades T18 (50->55) & T19 R1 (52->55) preserving rows & pins, and verifies fresh 55 schema', async () => {
+  it('Migration upgrade: upgrades T18 (50->56) & T19 R1 (52->56) preserving rows & pins, and verifies fresh 56 schema', async () => {
     const upgUrl = await createEmptySiblingDb(baseTestDbUrl, upgradeDbName);
     const migRoot = path.resolve(REPO_ROOT, 'prisma/migrations');
     const allMigDirs = fs.readdirSync(migRoot, { withFileTypes: true })
       .filter((d) => d.isDirectory())
       .map((d) => d.name)
       .sort();
-    expect(allMigDirs.length).toBe(55);
+    expect(allMigDirs.length).toBe(56);
     const preT19 = allMigDirs.filter(
       (n) =>
         n !== T19_MIG_1 &&
         n !== T19_MIG_2 &&
         n !== T19_MIG_3 &&
         n !== PASSKEY_MIG &&
-        n !== REMEMBERED_BROWSER_MIG
+        n !== REMEMBERED_BROWSER_MIG && n !== RECOVERY_MIG
     );
     expect(preT19.length).toBe(50);
 
@@ -1019,7 +1020,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       runPrismaMigrateDeploy(upgUrl);
 
       const migCountRes = await client.query(`SELECT COUNT(*)::int AS cnt FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL`);
-      expect(migCountRes.rows[0].cnt).toBe(55);
+      expect(migCountRes.rows[0].cnt).toBe(56);
 
       const upgPasskeyTblRes = await client.query(`SELECT to_regclass('public.passkey') AS passkey_tbl`);
       expect(upgPasskeyTblRes.rows[0].passkey_tbl).toBeTruthy();
@@ -1037,7 +1038,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       );
       expect(idxRes.rowCount).toBe(4);
 
-      // Verify upgrade from T19 R1 (52 -> 55) preserving existing restore_verification_record & restore_drill_evidence
+      // Verify upgrade from T19 R1 (52 -> 56) preserving existing restore_verification_record & restore_drill_evidence
       const r1DbName = `lawoffice_t19_r1upg_${process.pid}_${Date.now()}`;
       createdExtraDbNames.push(r1DbName);
       const r1Url = await createEmptySiblingDb(baseTestDbUrl, r1DbName);
@@ -1057,7 +1058,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           )
         `);
         const preR2 = allMigDirs.filter(
-          (n) => n !== T19_MIG_3 && n !== PASSKEY_MIG && n !== REMEMBERED_BROWSER_MIG
+          (n) => n !== T19_MIG_3 && n !== PASSKEY_MIG && n !== REMEMBERED_BROWSER_MIG && n !== RECOVERY_MIG
         );
         expect(preR2.length).toBe(52);
         for (const name of preR2) {
@@ -1088,7 +1089,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         runPrismaMigrateDeploy(r1Url);
         expect(
           (await r1Client.query(`SELECT COUNT(*)::int AS cnt FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL`)).rows[0].cnt
-        ).toBe(55);
+        ).toBe(56);
         expect(
           (await r1Client.query(`SELECT to_regclass('public.passkey') AS passkey_tbl`)).rows[0].passkey_tbl
         ).toBeTruthy();
@@ -1114,12 +1115,12 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         await r1Client.end().catch(() => {});
       }
 
-      // Verify fresh DB also has all 55 migrations, passkey & remembered_browser tables, and restore_drill_stage_timing constraints
+      // Verify fresh DB also has all 56 migrations, passkey & remembered_browser tables, and restore_drill_stage_timing constraints
       const freshClient = new Client({ connectionString: srcDbUrl });
       await freshClient.connect();
       try {
         const fMig = await freshClient.query(`SELECT COUNT(*)::int AS cnt FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL`);
-        expect(fMig.rows[0].cnt).toBe(55);
+        expect(fMig.rows[0].cnt).toBe(56);
         const fPasskey = await freshClient.query(`SELECT to_regclass('public.passkey') AS passkey_tbl`);
         expect(fPasskey.rows[0].passkey_tbl).toBeTruthy();
         const fIdx = await freshClient.query(
@@ -5717,7 +5718,9 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           { id: crypto.randomUUID(), partyId: p2Id, identificationType: 'NATIONAL_ID', ciphertext: encCur.ciphertext, iv: encCur.iv, authTag: encCur.authTag, keyId: encCur.keyId, encryptionVersion: encCur.encryptionVersion, lastFour: encCur.lastFour, createdById: uId },
         ],
       });
+      // Legacy source schemas predate recovery columns. Return only the stable primary key.
       await src52Prisma.matter.create({
+        select: { id: true },
         data: { id: mId, fileCode: `R303-${suffix.slice(-5)}`, title: 'قضية أرشيفية R3-03', kind: 'LITIGATION', status: 'ACTIVE', createdById: uId, updatedById: uId },
       });
       await src52Prisma.matterParty.create({
@@ -5727,9 +5730,11 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         data: { id: cId, name: 'محكمة الجيزة الابتدائية', nameNormalized: 'محكمه الجيزه الابتدائيه', createdById: uId, updatedById: uId },
       });
       await src52Prisma.proceeding.create({
+        select: { id: true },
         data: { id: prId, matterId: mId, courtId: cId, instance: 'FIRST_INSTANCE', status: 'ACTIVE', createdById: uId, updatedById: uId },
       });
       await src52Prisma.hearing.create({
+        select: { id: true },
         data: { id: hId, proceedingId: prId, hearingDate: new Date('2026-11-15T00:00:00.000Z'), status: 'SCHEDULED', createdById: uId, updatedById: uId },
       });
 
@@ -5858,6 +5863,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
 
       // Add a post-snapshot sentinel to source DB to prove restore comes strictly from the snapshot
       await src52Prisma.party.create({
+        select: { id: true },
         data: { id: pPostSentinelId, kind: 'PERSON', name: 'POST_SNAPSHOT_SENTINEL_R303', nameNormalized: 'post_snapshot_sentinel_r303', createdById: uId, updatedById: uId },
       });
 
@@ -5936,13 +5942,14 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       expect(resA.resticSnapshotId).toBe(bkpOut.resticSnapshotId);
       expect(resA.originalSchemaMigrationCount).toBe(52);
       expect(resA.originalLatestMigrationName).toBe(LEGACY_C6A7495_LATEST_MIGRATION);
-      expect(resA.destinationSchemaMigrationCount).toBe(55);
-      expect(resA.destinationLatestMigrationName).toBe('20261229000000_add_remembered_browser');
+      expect(resA.destinationSchemaMigrationCount).toBe(56);
+      expect(resA.destinationLatestMigrationName).toBe('20261230000000_t20_reversible_entries');
       expect(resA.destinationSchemaUpgraded).toBe(true);
       expect(resA.destinationAppliedMigrations).toEqual([
         T19_MIG_3,
         '20261227000000_add_passkey',
         '20261229000000_add_remembered_browser',
+        '20261230000000_t20_reversible_entries',
       ]);
       expect(resA.appReleaseVersion).toBeNull();
       expect(resA.gitRevision).toBeNull();
@@ -6040,7 +6047,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       const cliOut = JSON.parse(cliOk.stdout) as Record<string, unknown>;
       expect(cliOut.recoveryMode).toBe('ARCHIVAL_LEGACY_INSPECTION');
       expect(cliOut.originalSchemaMigrationCount).toBe(52);
-      expect(cliOut.destinationSchemaMigrationCount).toBe(55);
+      expect(cliOut.destinationSchemaMigrationCount).toBe(56);
       expect(cliOut.legacyReleaseMetadataWaived).toBe(true);
 
       // NEGATIVE 2 (Target B): Ordinary Stage 2 certification MUST refuse waived snapshot (NOT ReferenceError!)

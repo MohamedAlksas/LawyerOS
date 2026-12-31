@@ -332,7 +332,7 @@ async function lockTaskMatterForUpdate(
   const [matter] = await tx.$queryRaw<Array<{ id: string; status: string; archivedAt: Date | null }>>`
     SELECT "id", "status", "archivedAt"
     FROM "matter"
-    WHERE "id" = ${matterId}
+    WHERE "trashed_at" IS NULL AND "id" = ${matterId}
     FOR UPDATE
   `;
   if (!matter) {
@@ -351,7 +351,7 @@ async function lockTaskProceedingAndAssertUnarchived(
     const rows = await tx.$queryRaw<Array<{ id: string; matterId: string; archivedAt: Date | null }>>`
       SELECT "id", "matterId", "archivedAt"
       FROM "proceeding"
-      WHERE "id" = ${proceedingId}
+      WHERE "trashed_at" IS NULL AND "id" = ${proceedingId}
       FOR UPDATE
     `;
     proceeding = rows[0];
@@ -408,7 +408,7 @@ async function lockTaskForMutation(
     >`
       SELECT "id", "proceeding_id", "deadline_id", "hearing_id"
       FROM "task"
-      WHERE "id" = ${taskId}
+      WHERE "trashed_at" IS NULL AND "id" = ${taskId}
     `;
     if (!authoritative) {
       throw new NotFoundError('المهمة المطلوبة غير موجودة.');
@@ -439,7 +439,7 @@ async function lockTaskForMutation(
       const rows = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
         SELECT "id", "archivedAt"
         FROM "proceeding"
-        WHERE "id" = ${linkedProceedingId}
+        WHERE "trashed_at" IS NULL AND "id" = ${linkedProceedingId}
         FOR UPDATE
       `;
       if (rows[0] && rows[0].archivedAt !== null) {
@@ -462,7 +462,7 @@ async function lockTaskForMutation(
   >`
     SELECT "id", "matter_id", "proceeding_id", "deadline_id", "status", "version", "due_date", "due_time"
     FROM "task"
-    WHERE "id" = ${taskId}
+    WHERE "trashed_at" IS NULL AND "id" = ${taskId}
     FOR UPDATE
   `;
   if (!locked) {

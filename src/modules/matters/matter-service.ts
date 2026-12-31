@@ -390,7 +390,7 @@ async function querySimilarProceedingRows(tx: Prisma.TransactionClient, params: 
     FROM "proceeding" p
     JOIN "matter" m ON m."id" = p."matterId"
     JOIN "court" c ON c."id" = p."courtId"
-    WHERE p."courtId" = ${params.courtId}
+    WHERE p.trashed_at IS NULL AND m.trashed_at IS NULL AND p."courtId" = ${params.courtId}
       AND p."archivedAt" IS NULL
       AND m."archivedAt" IS NULL
       AND m."status" <> 'ARCHIVED'
@@ -802,7 +802,7 @@ export async function openMatter(
       // 3. Validate initial client if provided
       if (input.initialClientId) {
         const clientRows = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
-          SELECT "id", "archivedAt" FROM "party" WHERE "id" = ${input.initialClientId} FOR NO KEY UPDATE;
+          SELECT "id", "archivedAt" FROM "party" WHERE "trashed_at" IS NULL AND "id" = ${input.initialClientId} FOR NO KEY UPDATE;
         `;
         const party = clientRows[0];
         if (!party || party.archivedAt !== null) {
@@ -1016,7 +1016,7 @@ export async function updateMatter(
       }>>`
         SELECT "id", "version", "status", "archivedAt", "practiceAreaId", "paperLocationId", "openingDate", "closingDate", "notes", "updatedAt", "updatedById"
         FROM "matter"
-        WHERE "id" = ${input.id}
+        WHERE "trashed_at" IS NULL AND "id" = ${input.id}
         FOR UPDATE;
       `;
 
@@ -1232,7 +1232,7 @@ export async function linkMatterParty(
 
       // Lock parent matter row
       const [matter] = await tx.$queryRaw<Array<{ id: string; version: number; status: string; archivedAt: Date | null }>>`
-        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "id" = ${input.matterId} FOR UPDATE;
+        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "trashed_at" IS NULL AND "id" = ${input.matterId} FOR UPDATE;
       `;
       if (!matter) throw new NotFoundError('ملف القضية غير موجود.');
 
@@ -1241,7 +1241,7 @@ export async function linkMatterParty(
       }
 
       const partyRows = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
-        SELECT "id", "archivedAt" FROM "party" WHERE "id" = ${input.partyId} FOR NO KEY UPDATE;
+        SELECT "id", "archivedAt" FROM "party" WHERE "trashed_at" IS NULL AND "id" = ${input.partyId} FOR NO KEY UPDATE;
       `;
       const party = partyRows[0];
       if (!party) throw new NotFoundError('الطرف غير موجود.');
@@ -1453,7 +1453,7 @@ export async function updateMatterParty(
 
       // Lock parent matter row
       const [matter] = await tx.$queryRaw<Array<{ id: string; version: number; status: string; archivedAt: Date | null }>>`
-        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "id" = ${input.matterId} FOR UPDATE;
+        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "trashed_at" IS NULL AND "id" = ${input.matterId} FOR UPDATE;
       `;
       if (!matter) throw new NotFoundError('ملف القضية غير موجود.');
 
@@ -1497,7 +1497,7 @@ export async function updateMatterParty(
       if (input.role !== existing.role) {
         if (input.role === 'CLIENT') {
           const [linkedParty] = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
-            SELECT "id", "archivedAt" FROM "party" WHERE "id" = ${existing.partyId} FOR NO KEY UPDATE;
+            SELECT "id", "archivedAt" FROM "party" WHERE "trashed_at" IS NULL AND "id" = ${existing.partyId} FOR NO KEY UPDATE;
           `;
           if (!linkedParty || linkedParty.archivedAt !== null) {
             throw new MatterValidationError('لا يمكن ترقية طرف مؤرشف إلى صفة موكل بالملف.');
@@ -1704,7 +1704,7 @@ export async function unlinkMatterParty(
       }
 
       const [matter] = await tx.$queryRaw<Array<{ id: string; version: number; status: string; archivedAt: Date | null }>>`
-        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "id" = ${input.matterId} FOR UPDATE;
+        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "trashed_at" IS NULL AND "id" = ${input.matterId} FOR UPDATE;
       `;
       if (!matter) throw new NotFoundError('ملف القضية غير موجود.');
 
@@ -1803,7 +1803,7 @@ export async function unlinkMatterParty(
         }>>`
           SELECT "id", "version", "archivedAt"
           FROM "proceeding"
-          WHERE "id" IN (${Prisma.join(affectedProceedingIds)})
+          WHERE "trashed_at" IS NULL AND "id" IN (${Prisma.join(affectedProceedingIds)})
           ORDER BY "id" ASC
           FOR UPDATE;
         `;
@@ -1924,7 +1924,7 @@ export async function addProceeding(
 
       // Lock parent matter row
       const [matter] = await tx.$queryRaw<Array<{ id: string; version: number; status: string; archivedAt: Date | null }>>`
-        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "id" = ${input.matterId} FOR UPDATE;
+        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "trashed_at" IS NULL AND "id" = ${input.matterId} FOR UPDATE;
       `;
       if (!matter) throw new NotFoundError('ملف القضية غير موجود.');
 
@@ -2024,7 +2024,7 @@ export async function addProceeding(
             ? await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
                 SELECT "id", "archivedAt"
                 FROM "party"
-                WHERE "id" IN (${Prisma.join(sortedPartyIds)})
+                WHERE "trashed_at" IS NULL AND "id" IN (${Prisma.join(sortedPartyIds)})
                 ORDER BY "id" ASC
                 FOR NO KEY UPDATE;
               `
@@ -2193,7 +2193,7 @@ export async function updateProceeding(
 
       // Lock parent matter row
       const [matter] = await tx.$queryRaw<Array<{ id: string; version: number; status: string; archivedAt: Date | null }>>`
-        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "id" = ${input.matterId} FOR UPDATE;
+        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "trashed_at" IS NULL AND "id" = ${input.matterId} FOR UPDATE;
       `;
       if (!matter) throw new NotFoundError('ملف القضية غير موجود.');
 
@@ -2217,7 +2217,7 @@ export async function updateProceeding(
       }>>`
         SELECT "id", "matterId", "courtId", "parentProceedingId", "registerType", "circuit", "numberText", "yearLabel", "version", "status", "archivedAt"
         FROM "proceeding"
-        WHERE "id" = ${input.id}
+        WHERE "trashed_at" IS NULL AND "id" = ${input.id}
           AND "matterId" = ${input.matterId}
         FOR UPDATE;
       `;
@@ -2374,7 +2374,7 @@ export async function updateProceeding(
             ? await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
                 SELECT "id", "archivedAt"
                 FROM "party"
-                WHERE "id" IN (${Prisma.join(sortedPartyIds)})
+                WHERE "trashed_at" IS NULL AND "id" IN (${Prisma.join(sortedPartyIds)})
                 ORDER BY "id" ASC
                 FOR NO KEY UPDATE;
               `
@@ -2572,7 +2572,7 @@ export async function linkProceedingParty(
 
       // 2. Lock parent matter row FIRST
       const [matter] = await tx.$queryRaw<Array<{ id: string; version: number; status: string; archivedAt: Date | null }>>`
-        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "id" = ${procRef.matterId} FOR UPDATE;
+        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "trashed_at" IS NULL AND "id" = ${procRef.matterId} FOR UPDATE;
       `;
       if (!matter) throw new NotFoundError('ملف القضية غير موجود.');
 
@@ -2582,7 +2582,7 @@ export async function linkProceedingParty(
 
       // 3. Lock proceeding row SECOND
       const [proceeding] = await tx.$queryRaw<Array<{ id: string; matterId: string; version: number; archivedAt: Date | null }>>`
-        SELECT "id", "matterId", "version", "archivedAt" FROM "proceeding" WHERE "id" = ${input.proceedingId} FOR UPDATE;
+        SELECT "id", "matterId", "version", "archivedAt" FROM "proceeding" WHERE "trashed_at" IS NULL AND "id" = ${input.proceedingId} FOR UPDATE;
       `;
       if (!proceeding || proceeding.matterId !== procRef.matterId) {
         throw new NotFoundError('القيد القضائي غير موجود.');
@@ -2608,7 +2608,7 @@ export async function linkProceedingParty(
       }
 
       const [lockedParty] = await tx.$queryRaw<Array<{ id: string; name: string; archivedAt: Date | null }>>`
-        SELECT "id", "name", "archivedAt" FROM "party" WHERE "id" = ${matterParty.partyId} FOR NO KEY UPDATE;
+        SELECT "id", "name", "archivedAt" FROM "party" WHERE "trashed_at" IS NULL AND "id" = ${matterParty.partyId} FOR NO KEY UPDATE;
       `;
       if (!lockedParty || lockedParty.archivedAt !== null) {
         throw new MatterValidationError('الطرف المحدد مؤرشف ولا يمكن ربطه بالقيد القضائي.');
@@ -2766,7 +2766,7 @@ export async function unlinkProceedingParty(
 
       // 2. Lock parent matter row FIRST
       const [matter] = await tx.$queryRaw<Array<{ id: string; version: number; status: string; archivedAt: Date | null }>>`
-        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "id" = ${procRef.matterId} FOR UPDATE;
+        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "trashed_at" IS NULL AND "id" = ${procRef.matterId} FOR UPDATE;
       `;
       if (!matter) throw new NotFoundError('ملف القضية غير موجود.');
 
@@ -2776,7 +2776,7 @@ export async function unlinkProceedingParty(
 
       // 3. Lock proceeding row SECOND
       const [proceeding] = await tx.$queryRaw<Array<{ id: string; matterId: string; version: number; archivedAt: Date | null }>>`
-        SELECT "id", "matterId", "version", "archivedAt" FROM "proceeding" WHERE "id" = ${input.proceedingId} FOR UPDATE;
+        SELECT "id", "matterId", "version", "archivedAt" FROM "proceeding" WHERE "trashed_at" IS NULL AND "id" = ${input.proceedingId} FOR UPDATE;
       `;
       if (!proceeding || proceeding.matterId !== procRef.matterId) {
         throw new NotFoundError('القيد القضائي غير موجود.');
@@ -2898,7 +2898,7 @@ export async function linkMatterAuthorization(
 
       // Lock parent matter row
       const [matter] = await tx.$queryRaw<Array<{ id: string; version: number; status: string; archivedAt: Date | null }>>`
-        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "id" = ${input.matterId} FOR UPDATE;
+        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "trashed_at" IS NULL AND "id" = ${input.matterId} FOR UPDATE;
       `;
       if (!matter) throw new NotFoundError('ملف القضية غير موجود.');
 
@@ -2914,7 +2914,7 @@ export async function linkMatterAuthorization(
 
       // Lock party FOR NO KEY UPDATE, then power_of_attorney FOR SHARE in canonical order
       const [lockedParty] = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
-        SELECT "id", "archivedAt" FROM "party" WHERE "id" = ${poaLookup.partyId} FOR NO KEY UPDATE;
+        SELECT "id", "archivedAt" FROM "party" WHERE "trashed_at" IS NULL AND "id" = ${poaLookup.partyId} FOR NO KEY UPDATE;
       `;
       if (!lockedParty) throw new NotFoundError('طرف سند التوكيل غير موجود.');
 
@@ -3074,7 +3074,7 @@ export async function unlinkMatterAuthorization(
       if (claim.isReplay) return;
 
       const [matter] = await tx.$queryRaw<Array<{ id: string; version: number; status: string; archivedAt: Date | null }>>`
-        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "id" = ${input.matterId} FOR UPDATE;
+        SELECT "id", "version", "status", "archivedAt" FROM "matter" WHERE "trashed_at" IS NULL AND "id" = ${input.matterId} FOR UPDATE;
       `;
       if (!matter) throw new NotFoundError('ملف القضية غير موجود.');
 
@@ -3540,7 +3540,7 @@ export async function searchMatterClients(
         const additionalMatches = await prisma.$queryRaw<Array<{ id: string }>>`
           SELECT p."id"
           FROM "party" p
-          WHERE (${includeArchived} OR p."archivedAt" IS NULL)
+          WHERE p.trashed_at IS NULL AND (${includeArchived} OR p."archivedAt" IS NULL)
             AND EXISTS (
               SELECT 1
               FROM "matter_party" mp
@@ -3759,7 +3759,7 @@ export async function archiveMatter(
       }>>`
         SELECT "id", "version", "status", "archivedAt"
         FROM "matter"
-        WHERE "id" = ${input.matterId}
+        WHERE "trashed_at" IS NULL AND "id" = ${input.matterId}
         FOR UPDATE;
       `;
       if (!matter) throw new NotFoundError('ملف القضية غير موجود.');
@@ -3954,7 +3954,7 @@ export async function reopenMatter(
       }>>`
         SELECT "id", "version", "status", "archivedAt"
         FROM "matter"
-        WHERE "id" = ${input.matterId}
+        WHERE "trashed_at" IS NULL AND "id" = ${input.matterId}
         FOR UPDATE;
       `;
       if (!matter) throw new NotFoundError('ملف القضية غير موجود.');
@@ -4179,7 +4179,7 @@ export async function archiveProceeding(
       }>>`
         SELECT "id", "version", "status", "archivedAt"
         FROM "matter"
-        WHERE "id" = ${input.matterId}
+        WHERE "trashed_at" IS NULL AND "id" = ${input.matterId}
         FOR UPDATE;
       `;
       if (!matter) throw new NotFoundError('ملف القضية غير موجود.');
@@ -4198,7 +4198,7 @@ export async function archiveProceeding(
       }>>`
         SELECT "id", "matterId", "version", "status", "archivedAt"
         FROM "proceeding"
-        WHERE "id" = ${input.proceedingId}
+        WHERE "trashed_at" IS NULL AND "id" = ${input.proceedingId}
           AND "matterId" = ${input.matterId}
         FOR UPDATE;
       `;
@@ -4399,7 +4399,7 @@ export async function reopenProceeding(
       }>>`
         SELECT "id", "version", "status", "archivedAt"
         FROM "matter"
-        WHERE "id" = ${input.matterId}
+        WHERE "trashed_at" IS NULL AND "id" = ${input.matterId}
         FOR UPDATE;
       `;
       if (!matter) throw new NotFoundError('ملف القضية غير موجود.');
@@ -4418,7 +4418,7 @@ export async function reopenProceeding(
       }>>`
         SELECT "id", "matterId", "version", "status", "archivedAt"
         FROM "proceeding"
-        WHERE "id" = ${input.proceedingId}
+        WHERE "trashed_at" IS NULL AND "id" = ${input.proceedingId}
           AND "matterId" = ${input.matterId}
         FOR UPDATE;
       `;
@@ -4908,7 +4908,7 @@ export async function unifiedSearch(
             const additionalMatches = await db.$queryRaw<Array<{ id: string }>>`
               SELECT p."id"
               FROM "party" p
-              WHERE EXISTS (
+              WHERE p.trashed_at IS NULL AND EXISTS (
                 SELECT 1
                 FROM unnest(p."additionalPhonesNormalized") AS ap
                 WHERE ap LIKE ${escapedPhoneLike} ESCAPE '!'

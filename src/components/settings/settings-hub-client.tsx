@@ -197,6 +197,17 @@ export function SettingsHubClient({ role, actorName }: SettingsHubClientProps) {
         </Link>
 
         {isOwner && (
+          <Link href="/settings/recovery" data-testid="settings-link-recovery"
+            className="flex min-h-[68px] items-center gap-3.5 rounded-xl py-4 hover:bg-[#F5F9F6]">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#E9F3ED] text-[#15594B]">
+              <svg width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" fill="none" aria-hidden="true">
+                <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+              </svg>
+            </span>
+            <span><strong className="block">سلة المحذوفات</strong><span className="text-sm text-[#526860]">استعادة السجلات المنقولة بالخطأ</span></span>
+          </Link>
+        )}
+        {isOwner && (
           <Link
             href="/imports"
             data-testid="settings-link-imports"

@@ -11,6 +11,7 @@ export const EXCLUDED_LATER_MIGRATIONS: readonly string[] = Object.freeze([
   EXCLUDED_LATER_MIGRATION,
   '20261227000000_add_passkey',
   '20261229000000_add_remembered_browser',
+  '20261230000000_t20_reversible_entries',
 ]);
 
 export const LEGACY_C6A7495_PINS = Object.freeze({

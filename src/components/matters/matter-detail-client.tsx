@@ -1,5 +1,6 @@
 'use client';
 
+import { RecoveryControl } from '@/components/recovery/control';
 import { toLocalizedErrorMessage } from '@/lib/localized-error';
 import { formatEgpPiastres } from '@/lib/egp-money';
 import { formatCairoDateArabic, formatCairoInstantArabic, formatTimeOrUnspecified } from '@/lib/cairo-date';
@@ -2503,6 +2504,7 @@ export function MatterDetailClient({
           <div className="flex flex-wrap items-center gap-2">
             {!isMatterArchived ? (
               <>
+                {canWriteClientData && !pendingLifecycleOp && <RecoveryControl kind="Matter" id={matter.id} title={matter.title} version={matter.version} returnTo="/matters" />}
                 {canWriteClientData && (
                   <button
                     type="button"
@@ -3440,6 +3442,7 @@ export function MatterDetailClient({
                   )}
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {canWriteClientData && !isMatterArchived && h.status === "SCHEDULED" && <RecoveryControl kind="Hearing" id={h.id} title={h.courtName+" · "+h.hearingDate} version={h.version} manageHref={"/matters/"+matter.id+"/proceedings/"+h.proceedingId+"#hearing-actions-"+h.id} />}
                     <Link
                       href={`/hearings/${h.id}/result?returnTo=${encodeURIComponent(`/matters/${matter.id}?tab=hearings`)}`}
                       className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] bg-[#E9F3ED] hover:bg-[#D5EBDF] text-[#145C4A] text-xs font-bold diwan-pressable"
@@ -4028,6 +4031,7 @@ export function MatterDetailClient({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {canWriteClientData && !isMatterArchived && !proc.archivedAt && proc.status==="DRAFT" && <RecoveryControl kind="Proceeding" id={proc.id} title={proc.courtName} version={proc.version} />}
                         <Link
                           href={`/matters/${matter.id}/proceedings/${proc.id}`}
                           data-testid={`view-proceeding-${proc.id}`}
