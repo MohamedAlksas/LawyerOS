@@ -17,6 +17,6 @@ Project skills read under `.agents/skills/` were `lawoffice-delivery/SKILL.md`, 
 
 Local `npm ci --prefer-offline --no-audit --no-fund`, `npm run typecheck`, `git diff --check` and the single-worker Today helpers suite passed (22 tests). The GitHub checks for the exact PR head are the authority for full quality, integration, browser, release, recovery and planning results. See the PR for run URLs and terminal outcomes.
 
-- `tests/integration/t20-d-today-read.test.ts` uses synthetic PostgreSQL records for permission checks, 200/201 boundaries, 204 deadlines, 305 tasks, 120 history entries and deterministic pagination.
+- `tests/integration/diwan2-read-composition.test.ts` uses synthetic PostgreSQL records for permission checks, 200/201 boundaries, 204 deadlines, 305 tasks, 120 history entries and deterministic pagination. The initial CI discovery gate rejected a 64th integration file. This case now runs inside the existing read suite without altering partition rules.
 - `tests/e2e/t09-t20-d-today-agenda.spec.ts` covers the calendar, disclosure, filters, history round trip and overflow navigation. It uses the T09 matrix with narrow and enlarged text checks.
 - Manual lawyer acceptance, real databases, live deployment, hardware and manual assistive-technology checks were NOT RUN. No migration or configuration change. Revert the scoped code change through normal review if needed. No merge, deployment or T21 authorization.
