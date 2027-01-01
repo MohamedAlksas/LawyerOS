@@ -19,6 +19,7 @@ import {
   parseWrapperCliArgs,
   runRecoveryDrill,
   sanitizeDrillEnvironment,
+  snapshotDockerContainerIds,
   validateT19Report,
   validateT20Report,
   verifyBuildArtifactIdentity,
@@ -340,7 +341,7 @@ test('positive T19 run produces allowlisted summary, scrubs env, and cleans scop
   });
 });
 
-test('positive T20 run forces withAppVerify=true, adminDatabaseUrl=null, and accepts boolean or object proofs', async () => {
+test('positive T20 run forces withAppVerify=true, adminDatabaseUrl=null, and requires structured object proofs', async () => {
   await withTempDirAsync(async (root) => {
     const appDir = path.join(root, 'app');
     createFakeBuildApp(appDir, FAKE_MERGE_SHA);
@@ -380,16 +381,6 @@ test('positive T20 run forces withAppVerify=true, adminDatabaseUrl=null, and acc
     assert.equal(result.summary.counts.generationsVerified, 3);
     assert.equal(result.summary.counts.independentRestoreTargetsVerified, 5);
     assert.equal(assertNoSensitiveOutput(result.summaryJson), true);
-
-    const boolReport = makeValidT20Report();
-    boolReport.stage2AppVerify.preBackupSessionRejected = true;
-    boolReport.stage2AppVerify.workerBlockedVerified = true;
-    assert.equal(validateT20Report(boolReport, {
-      appReleaseVersion: '1.0.0-synth',
-      gitRevision: FAKE_MERGE_SHA,
-      nextBuildId: 'build-synth-0001',
-      buildArtifactSha256: 'a'.repeat(64),
-    }).checks.workerBlockedVerified, true);
   });
 });
 
@@ -596,6 +587,8 @@ test('T20 proof validator rejects skipped stage2, bad status, missing restores, 
     ['stage2 ok false', (r) => { r.stage2AppVerify.ok = false; }],
     ['stage2 certifiedStatus STARTED', (r) => { r.stage2AppVerify.certifiedStatus = 'STARTED'; }],
     ['preBackupSession 200', (r) => { r.stage2AppVerify.preBackupSessionRejected = { status: 200 }; }],
+    ['preBackupSession bare true', (r) => { r.stage2AppVerify.preBackupSessionRejected = true; }],
+    ['workerBlocked bare true', (r) => { r.stage2AppVerify.workerBlockedVerified = true; }],
     ['workerBlocked reminderClaimed 1', (r) => { r.stage2AppVerify.workerBlockedVerified.reminderClaimed = 1; }],
     ['workerBlocked backup not blocked', (r) => { r.stage2AppVerify.workerBlockedVerified.backupBlockedRestoreMode = false; }],
     ['rpoTargetMet false', (r) => { r.rpoTargetMet = false; }],
@@ -717,10 +710,32 @@ test('environment sanitizer scrubs target/cloud vars and preserves CI image sele
     TELEGRAM_BOT_TOKEN: 'tg',
     CLOUDFLARE_API_TOKEN: 'cf',
     R2_BUCKET: 'rb',
+    ADMIN_DATABASE_URL: 'postgresql://u:p@host/admin',
+    LAWOFFICE_OPS_DIR: '/etc/lawoffice/ops',
+    BACKUP_OFFICE_ID: 'office-1',
+    BACKUP_ENV: 'prod',
+    BACKUP_SET_NAME: 'primary',
+    BACKUP_SET_ID: 'office-1:prod:primary',
+    BACKUP_HOST_ID: 'lawoffice-prod',
+    REMINDER_DISPATCH_DISABLED: 'true',
+    PGHOST: 'db.internal',
+    PGPORT: '5432',
+    PGUSER: 'app',
+    PGPASSWORD: 'pg_secret_value',
+    PGPASSFILE: '/etc/pgpass',
+    PGSERVICE: 'prod_service',
+    PGSERVICEFILE: '/etc/pg_service.conf',
+    PGDATABASE: 'lawoffice_prod',
+    PGSSLMODE: 'require',
+    PGSSLCERT: '/etc/client.crt',
+    PGSSLKEY: '/etc/client.key',
+    PGSSLROOTCERT: '/etc/root.crt',
+    PGSSLCOMPRESSION: '0',
+    PGCONNECT_TIMEOUT: '10',
     PATH: '/usr/bin',
   };
   const guard = sanitizeDrillEnvironment(env);
-  assert.equal(guard.scrubbedCount, 13);
+  assert.equal(guard.scrubbedCount, 35);
   assert.doesNotThrow(() => assertNoUnsafeTargetEnv(env));
   assert.equal(env.GITHUB_ACTIONS, 'true');
   assert.equal(env.DIWAN_CI_POSTGRES_SOURCE, 'hub');
@@ -758,6 +773,17 @@ test('dependency preflight enforces digest pins and local postgres image presenc
   });
   assert.equal(cleanupNewScopedContainers(new Set(['111']), docker.fn), 2);
   assert.deepEqual(docker.removed, ['222', '333']);
+
+  const seenPsArgs = [];
+  const failingPsDocker = (args) => {
+    seenPsArgs.push(args);
+    return { status: 1, stdout: '', stderr: 'daemon unavailable' };
+  };
+  assert.throws(
+    () => snapshotDockerContainerIds(failingPsDocker),
+    (err) => getErrorCode(err) === 'DOCKER_UNAVAILABLE'
+  );
+  assert.deepEqual(seenPsArgs, [['ps', '-a', '--no-trunc', '--format', '{{.ID}}\t{{.Names}}']]);
 });
 
 test('assertNoSensitiveOutput rejects URLs, paths, cookies, recovery codes, and secret field names', () => {

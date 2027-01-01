@@ -41,6 +41,7 @@ export const SCRUB_EXACT_ENV_KEYS = Object.freeze([
   'TEST_DATABASE_URL',
   'RESTORE_DATABASE_URL',
   'SOURCE_DATABASE_URL',
+  'ADMIN_DATABASE_URL',
   'DATABASE_URL_FILE',
   'RESTORE_DATABASE_URL_FILE',
   'SOURCE_DATABASE_URL_FILE',
@@ -61,6 +62,13 @@ export const SCRUB_EXACT_ENV_KEYS = Object.freeze([
   'LAWOFFICE_RESTORE_MODE_HOST_FILE',
   'LAWOFFICE_ENV_FILE',
   'LAWOFFICE_SECRETS_DIR',
+  'LAWOFFICE_OPS_DIR',
+  'BACKUP_OFFICE_ID',
+  'BACKUP_ENV',
+  'BACKUP_SET_NAME',
+  'BACKUP_SET_ID',
+  'BACKUP_HOST_ID',
+  'REMINDER_DISPATCH_DISABLED',
   'BETTER_AUTH_SECRET',
   'BETTER_AUTH_URL',
   'PARTY_IDENTITY_ENCRYPTION_KEY',
@@ -70,11 +78,24 @@ export const SCRUB_EXACT_ENV_KEYS = Object.freeze([
   'DOCUMENTS_STORAGE_ROOT',
   'T11_E2E_STORAGE_ROOT',
   'LAWOFFICE_E2E_STORAGE_ROOT',
+  'PGHOST',
+  'PGPORT',
+  'PGUSER',
+  'PGPASSWORD',
+  'PGPASSFILE',
+  'PGSERVICE',
+  'PGSERVICEFILE',
+  'PGDATABASE',
+  'PGSSLMODE',
+  'PGSSLCERT',
+  'PGSSLKEY',
+  'PGSSLROOTCERT',
+  'PGCONNECT_TIMEOUT',
 ]);
 
 const SCRUB_EXACT_ENV_KEYS_UPPER = new Set(SCRUB_EXACT_ENV_KEYS.map((k) => k.toUpperCase()));
 
-export const UNSAFE_ENV_PREFIX_RE = /^(?:AWS_|OCI_|GOOGLE_|DRIVE_|TELEGRAM_|CLOUDFLARE_|R2_)/i;
+export const UNSAFE_ENV_PREFIX_RE = /^(?:AWS_|OCI_|GOOGLE_|DRIVE_|TELEGRAM_|CLOUDFLARE_|R2_|PGSSL)/i;
 
 const UNSAFE_CLI_FLAGS = new Set([
   'report-url',
@@ -557,9 +578,15 @@ export function verifyRecoveryDependencies(options = {}) {
   };
 }
 
-export function listScopedDockerContainers(dockerExecFn = defaultDockerExec) {
-  const res = dockerExecFn(['ps', '-a', '--format', '{{.ID}}\t{{.Names}}']);
+export function listScopedDockerContainers(
+  dockerExecFn = defaultDockerExec,
+  { failClosed = false } = {}
+) {
+  const res = dockerExecFn(['ps', '-a', '--no-trunc', '--format', '{{.ID}}\t{{.Names}}']);
   if (!res || res.status !== 0) {
+    if (failClosed) {
+      throw codedError('DOCKER_UNAVAILABLE', 'unable to snapshot docker containers');
+    }
     return [];
   }
   const rows = [];
@@ -578,7 +605,7 @@ export function listScopedDockerContainers(dockerExecFn = defaultDockerExec) {
 }
 
 export function snapshotDockerContainerIds(dockerExecFn = defaultDockerExec) {
-  return new Set(listScopedDockerContainers(dockerExecFn).map((row) => row.id));
+  return new Set(listScopedDockerContainers(dockerExecFn, { failClosed: true }).map((row) => row.id));
 }
 
 export function cleanupNewScopedContainers(beforeIds, dockerExecFn = defaultDockerExec) {
@@ -801,21 +828,19 @@ export function validateT20Report(report, buildIdentity) {
     throw codedError('INVALID_DRILL_PROOF', 'T20 stage2AppVerify must be executed, ok=true, and VERIFIED');
   }
   const preBackupOk =
-    stage2.preBackupSessionRejected === true ||
-    (isPlainObject(stage2.preBackupSessionRejected) &&
-      stage2.preBackupSessionRejected.status === 401);
+    isPlainObject(stage2.preBackupSessionRejected) &&
+    stage2.preBackupSessionRejected.status === 401;
   if (!preBackupOk) {
     throw codedError('INVALID_DRILL_PROOF', 'T20 preBackupSessionRejected proof invalid');
   }
   const workerBlockedOk =
-    stage2.workerBlockedVerified === true ||
-    (isPlainObject(stage2.workerBlockedVerified) &&
-      stage2.workerBlockedVerified.reminderClaimed === 0 &&
-      stage2.workerBlockedVerified.reminderDelivered === 0 &&
-      stage2.workerBlockedVerified.exportClaimed === 0 &&
-      stage2.workerBlockedVerified.cleanupDeleted === 0 &&
-      stage2.workerBlockedVerified.backupBlockedRestoreMode === true &&
-      stage2.workerBlockedVerified.retentionBlockedRestoreMode === true);
+    isPlainObject(stage2.workerBlockedVerified) &&
+    stage2.workerBlockedVerified.reminderClaimed === 0 &&
+    stage2.workerBlockedVerified.reminderDelivered === 0 &&
+    stage2.workerBlockedVerified.exportClaimed === 0 &&
+    stage2.workerBlockedVerified.cleanupDeleted === 0 &&
+    stage2.workerBlockedVerified.backupBlockedRestoreMode === true &&
+    stage2.workerBlockedVerified.retentionBlockedRestoreMode === true;
   if (!workerBlockedOk) {
     throw codedError('INVALID_DRILL_PROOF', 'T20 workerBlockedVerified proof invalid');
   }
