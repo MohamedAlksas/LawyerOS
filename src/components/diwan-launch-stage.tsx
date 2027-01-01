@@ -20,6 +20,7 @@ import {
   type DiwanLaunchDecision,
 } from '@/lib/diwan-launch-lifecycle';
 import { FLIGHT_START, startHomeHandoff } from './diwan-home-handoff';
+import { AppearanceToggle } from './appearance';
 import { DiwanCompactLockup } from './diwan-artwork';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
@@ -1513,6 +1514,7 @@ function DiwanAuthStageInner({ playIntro = true, children }: DiwanAuthStageProps
         className="diwan-launch-card relative z-10 w-full max-w-[408px] bg-[#FFFDF7] text-[#102F2B] rounded-[18px] shadow-[0_18px_52px_rgba(0,28,23,0.4)] ring-1 ring-inset ring-[#E3C88F] px-[18px] sm:px-[36px] pt-6 pb-7"
       >
         {content}
+        <AppearanceToggle />
       </div>
     </div>
   );
@@ -1543,9 +1545,10 @@ export function DiwanAuthStage(props: DiwanAuthStageProps) {
           </div>
           <div
             data-testid="diwan-auth-card"
-            className="diwan-launch-card w-full max-w-[408px] bg-[#FFFDF7] text-[#102F2B] rounded-[18px] shadow-[0_18px_52px_rgba(0,28,23,0.4)] ring-1 ring-inset ring-[#E3C88F] px-[18px] sm:px-[36px] pt-6 pb-7"
+            className="diwan-launch-card relative w-full max-w-[408px] bg-[#FFFDF7] text-[#102F2B] rounded-[18px] shadow-[0_18px_52px_rgba(0,28,23,0.4)] ring-1 ring-inset ring-[#E3C88F] px-[18px] sm:px-[36px] pt-6 pb-7"
           >
             <SettledAuthContent>{props.children}</SettledAuthContent>
+            <AppearanceToggle />
           </div>
         </div>
       }

@@ -6,6 +6,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import type { UserRole } from '@/modules/identity/types';
 import { useAppShellViewLocked } from './app-shell';
 import { GuardedLink as Link } from './navigation-guard';
+import { AppearanceToggle } from './appearance';
 import { HeaderNotificationsMenu } from './reminders/header-notifications-menu';
 import { DiwanCompactLockup, DiwanSmallEmblem } from './diwan-artwork';
 import { useDiwanPreferences } from './diwan-preferences';
@@ -318,6 +319,7 @@ export function AppHeader({
       </div>
 
       <div className="flex flex-wrap min-[740px]:flex-nowrap items-center justify-end gap-[4px] min-[740px]:gap-[6px] max-w-full min-w-0 shrink-0 ms-auto">
+        <AppearanceToggle />
         {isOwner && (
           <button
             type="button"

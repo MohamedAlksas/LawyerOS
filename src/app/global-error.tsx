@@ -2,6 +2,8 @@
 
 import React, { useEffect } from 'react';
 import './globals.css';
+import './appearance.css';
+import { appearanceBootstrap } from '@/lib/appearance';
 
 export default function GlobalError({
   error,
@@ -23,7 +25,10 @@ export default function GlobalError({
   }, [error]);
 
   return (
-    <html lang="ar-EG" dir="rtl">
+    <html lang="ar-EG" dir="rtl" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: appearanceBootstrap }} />
+      </head>
       <body className="min-h-screen bg-[#F7F8F5] text-[#182E2A] antialiased flex items-center justify-center p-4">
         <main
           role="main"

@@ -1,4 +1,5 @@
 ﻿// LawOffice OS Service Worker — Strict Public Assets Only Allowlist (T04)
+// Refresh the public offline shell on installation of the two-mode interface.
 const CACHE_NAME = "lawoffice-public-v3";
 
 const STATIC_ALLOWLIST = [

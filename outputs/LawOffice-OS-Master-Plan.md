@@ -499,6 +499,14 @@ Source: `DESIGN.md`
 
 Version: Diwan 2.0 visual and interaction system (owner-approved prototype `Diwan-2.html`, SHA-256 `321e2707ba1ec7925ef22c83a57f86824c00a7935f47f4ba6db9d1cd46087976`, continuing `feature/diwan-ui` / PR #38), preserving all established LawOffice OS product rules, Arabic RTL/Cairo locale behavior, privacy boundaries, and accessibility baselines.
 
+## Per-browser appearance (T20)
+
+The office can choose **فاتح** or **داكن** from the header, sign-in card or settings. Light is the initial and invalid-value fallback, regardless of OS color scheme. Only the literal appearance value is stored under `diwan_theme` in localStorage for this browser profile and origin. It survives sign-out and reload, is shared across tabs and contains no account or office identifiers. Unavailable storage must leave the current page usable. This exception does not change the session-only privacy, motion and large-text preferences. No new cache entries or authenticated offline content.
+
+The dark canvas uses charcoal pine (#0D1416), elevated paper (#162123), ivory text (#F4F4ED), mint actions (#72D7B8) and the existing gold accent. Reuse semantic tokens. The PostCSS utility adapter maps existing color literals by declaration role and preserves their light fallbacks. Night variables are screen-only. Keep printed pages, court rolls, PDF output and scanned document pixels unchanged.
+
+A user-triggered switch reveals the destination from the button in 560 ms (465 ms at up to 620 px), with a rotating sun/moon. Use an instant change for reduced motion, unsupported browsers, launch and cross-tab updates. Never remount the form, restart the launch sequence or modify unsaved data to switch palette.
+
 ## Experience direction
 
 The interface is a daily working tool for an Egyptian lawyer working alone. Success means the project owner's father can identify his hearings, find the file, and record what happened without learning a complicated system. The usage mode is `Operate`: clarity, readability, and familiar controls take priority over display. No marketing page, courthouse photography, phone emulator, demo reset button, or static prototype fixtures are shipped. The owner-approved official Diwan visual identity uses «ديوان» and «نظام إدارة مكاتب المحاماة» across app chrome, PWA icons, browser metadata (`<title>`, `application-name`, `apple-mobile-web-app-title`), `public/manifest.webmanifest` (`theme_color` and `background_color: #102F2B`), and `public/sw.js` (`lawoffice-public-v3`, exact 12-path public static allowlist), using deep pine `#102F2B`, gold `#EFCE89`, warm ivory `#FCF7EA` / `#FFFDF7`, and emerald action `#11574B` / `#15594B`, while keeping internal domain/code identifiers (`LawOffice OS`), database schema, and TOTP authenticator issuer unchanged for compatibility.

@@ -1,5 +1,8 @@
 ﻿import type { Metadata, Viewport } from 'next';
 import './globals.css';
+import './appearance.css';
+import { appearanceBootstrap } from '@/lib/appearance';
+import { AppearanceSync } from '@/components/appearance';
 import { AppShell } from '@/components/app-shell';
 
 export const metadata: Metadata = {
@@ -47,9 +50,11 @@ export default function RootLayout({
   return (
     <html lang="ar-EG" dir="rtl" suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: appearanceBootstrap }} />
         <script dangerouslySetInnerHTML={{ __html: PRE_HYDRATION_LAUNCH_SCRIPT }} />
       </head>
       <body className="min-h-screen bg-[#F7F8F5] text-[#182E2A] antialiased">
+        <AppearanceSync />
         <AppShell>
           {children}
         </AppShell>

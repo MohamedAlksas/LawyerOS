@@ -188,10 +188,13 @@ test.describe('T20 Court Roll Printing E2E', () => {
     });
     hTomorrowAId = hTomA.id;
 
+    // On Fridays, tomorrow is also the first day of next week. Two unlinked
+    // hearings on that date would correctly suppress the previous result.
+    const nextWeekHearing = addCairoDays(nextWeekStart, 1);
     const hNextA = await prisma.hearing.create({
       data: {
         proceedingId: procA.id,
-        hearingDate: new Date(`${nextWeekStart}T00:00:00.000Z`),
+        hearingDate: new Date(`${nextWeekHearing}T00:00:00.000Z`),
         hearingTime: '11:00',
         status: 'SCHEDULED',
         createdById: owner.id,
@@ -475,6 +478,7 @@ test.describe('T20 Court Roll Printing E2E', () => {
     await page.getByTestId('court-roll-preset-tomorrow').click();
     await expect(page.getByTestId('court-roll-preset-tomorrow')).toHaveAttribute('aria-pressed', 'true');
     await assertTomorrowRowIsolation();
+    await expect(page.getByTestId(`court-roll-row-${hNextWeekAId}`)).toHaveCount(0);
     await expect(page.getByTestId(`court-roll-row-${hTodayAId}`)).toHaveCount(0);
 
     await page.getByTestId('court-roll-preset-this-week').click();

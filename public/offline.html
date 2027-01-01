@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#102F2B">
   <title>انقطع الاتصال — ديوان</title>
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <script>try{if(localStorage.getItem('diwan_theme')==='dark')document.documentElement.dataset.diwanTheme='dark'}catch{}</script>
   <style>
     @font-face {
       font-family: "Noto Sans Arabic";
@@ -92,6 +93,15 @@
       outline: none;
       box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 4px #15594B;
     }
+    .retry-link.home {background-color:#F7F8F5;color:#182E2A;border:1px solid #E1E5DF}
+    @media screen {
+      html[data-diwan-theme="dark"] {color-scheme:dark}
+      [data-diwan-theme="dark"] body, [data-diwan-theme="dark"] .retry-link.home {background:#0d1416;color:#f4f4ed;border-color:#425554}
+      [data-diwan-theme="dark"] .card {background:#162123;border-color:#283739}
+      [data-diwan-theme="dark"] h1 {color:#f4f4ed}
+      [data-diwan-theme="dark"] p {color:#bfcecb}
+      [data-diwan-theme="dark"] .icon, [data-diwan-theme="dark"] .alert-banner {color:#efc277;background:#3a3225;border-color:#836639}
+    }
   </style>
 </head>
 <body>
@@ -115,7 +125,7 @@
       <a class="retry-link" href="">
         إعادة المحاولة
       </a>
-      <a class="retry-link" href="/" style="background-color:#F7F8F5;color:#182E2A;border:1px solid #E1E5DF;">
+      <a class="retry-link home" href="/">
         العودة إلى الصفحة الرئيسية
       </a>
     </div>

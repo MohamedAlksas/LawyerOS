@@ -64,8 +64,8 @@ interface CompactLockupProps {
 }
 
 export function DiwanCompactLockup({ variant, className = '' }: CompactLockupProps) {
-  const wordmarkFill = variant === 'reversed' ? '#fcf7ea' : '#102f2b';
-  const accentFill = variant === 'reversed' ? '#efce89' : '#996d29';
+  const wordmarkFill = variant === 'reversed' ? '#fcf7ea' : 'var(--night-ink, #102f2b)';
+  const accentFill = variant === 'reversed' ? '#efce89' : 'var(--night-amber, #996d29)';
 
   return (
     <svg
