@@ -975,21 +975,21 @@ html[data-diwan-launch="pending"] body {
   min-height: 44px;
   padding: 0 10px;
   border-radius: 10px;
-  border: 1px solid #74877e;
-  background: #f5f6f2;
-  color: #162e2a;
+  border: 1px solid var(--night-control, #74877e);
+  background: var(--bg);
+  color: var(--ink);
   font-size: 0.9375rem;
   font-weight: 700;
   white-space: nowrap;
 }
 
 .diwan-rdp-dropdown:hover + .diwan-rdp-caption-label {
-  background: #e9f3ed;
-  border-color: #b6c7bf;
+  background: var(--soft);
+  border-color: var(--diwan-input-border);
 }
 
 .diwan-rdp-dropdown:focus-visible + .diwan-rdp-caption-label {
-  outline: 3px solid #b67a21;
+  outline: 3px solid var(--diwan-focus-light);
   outline-offset: 2px;
 }
 
@@ -1000,16 +1000,16 @@ html[data-diwan-launch="pending"] body {
   min-width: 44px;
   min-height: 44px;
   border-radius: 10px;
-  border: 1px solid #74877e;
-  background: #ffffff;
-  color: #15594b;
+  border: 1px solid var(--night-control, #74877e);
+  background: var(--diwan-paper);
+  color: var(--pine);
   cursor: pointer;
   transition: background-color 150ms var(--ease), border-color 150ms var(--ease);
 }
 
 .diwan-rdp-nav-btn:hover:not([aria-disabled="true"]) {
-  background: #e9f3ed;
-  border-color: #b6c7bf;
+  background: var(--soft);
+  border-color: var(--diwan-input-border);
 }
 
 .diwan-rdp-nav-btn[aria-disabled="true"] {
@@ -1030,7 +1030,7 @@ html[data-diwan-launch="pending"] body {
   text-align: center;
   font-size: 0.875rem;
   font-weight: 700;
-  color: #586e68;
+  color: var(--mut);
 }
 
 /* Keep the seven columns in view when text is enlarged. Each header
@@ -1071,7 +1071,7 @@ html[data-diwan-launch="pending"] body {
   border-radius: 10px;
   border: 1px solid transparent;
   background: transparent;
-  color: #162e2a;
+  color: var(--ink);
   font-size: 0.9375rem;
   font-weight: 500;
   cursor: pointer;
@@ -1079,27 +1079,27 @@ html[data-diwan-launch="pending"] body {
 }
 
 .diwan-rdp-day-btn:hover:not(:disabled):not([aria-disabled="true"]) {
-  background: #e9f3ed;
-  color: #102f2b;
+  background: var(--soft);
+  color: var(--night-ink, #102f2b);
 }
 
 .diwan-rdp-day-btn:focus-visible {
-  outline: 3px solid #b67a21;
+  outline: 3px solid var(--diwan-focus-light);
   outline-offset: 1px;
   z-index: 2;
 }
 
 .diwan-rdp-outside .diwan-rdp-day-btn {
-  color: #586e68;
+  color: var(--mut);
   font-weight: 400;
   border-style: dotted;
-  border-color: #74877e;
+  border-color: var(--night-control, #74877e);
 }
 
 .diwan-rdp-today .diwan-rdp-day-btn {
-  background: #f5f9f6;
-  border-color: #15594b;
-  box-shadow: inset 0 0 0 1px #15594b;
+  background: var(--night-subtle, #f5f9f6);
+  border-color: var(--pine);
+  box-shadow: inset 0 0 0 1px var(--pine);
   font-weight: 700;
 }
 
@@ -1109,23 +1109,23 @@ html[data-diwan-launch="pending"] body {
   width: 4px;
   height: 4px;
   border-radius: 9999px;
-  background: #15594b;
+  background: var(--pine);
 }
 
 .diwan-rdp-range-middle .diwan-rdp-day-btn {
-  background: #e9f3ed;
-  color: #102f2b;
+  background: var(--soft);
+  color: var(--night-ink, #102f2b);
   border-radius: 0;
-  border-top: 1px dashed #15594b;
-  border-bottom: 1px dashed #15594b;
+  border-top: 1px dashed var(--pine);
+  border-bottom: 1px dashed var(--pine);
 }
 
 .diwan-rdp-selected .diwan-rdp-day-btn,
 .diwan-rdp-range-start .diwan-rdp-day-btn,
 .diwan-rdp-range-end .diwan-rdp-day-btn {
-  background: #15594b;
+  background: var(--diwan-action);
   color: #ffffff;
-  border-color: #102f2b;
+  border-color: var(--night-ink, #102f2b);
   font-weight: 700;
   opacity: 1;
 }
@@ -1139,7 +1139,7 @@ html[data-diwan-launch="pending"] body {
 .diwan-rdp-selected .diwan-rdp-day-btn:hover:not(:disabled),
 .diwan-rdp-range-start .diwan-rdp-day-btn:hover:not(:disabled),
 .diwan-rdp-range-end .diwan-rdp-day-btn:hover:not(:disabled) {
-  background: #0d473b;
+  background: var(--diwan-action-hover);
   color: #ffffff;
 }
 
@@ -1164,7 +1164,7 @@ html[data-diwan-launch="pending"] body {
 .diwan-rdp-disabled .diwan-rdp-day-btn,
 .diwan-rdp-day-btn:disabled,
 .diwan-rdp-day-btn[aria-disabled="true"] {
-  color: #8b9a94;
+  color: var(--night-muted, #8b9a94);
   text-decoration: line-through;
   cursor: not-allowed;
   opacity: 0.55;

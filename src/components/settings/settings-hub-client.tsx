@@ -4,6 +4,7 @@ import React from 'react';
 import Link from 'next/link';
 import type { UserRole } from '@/modules/identity/types';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
+import { AppearanceSetting } from '@/components/appearance';
 import { DiwanSwitchVisual } from '@/components/diwan-motion';
 import {
   IconChevronLeft,
@@ -75,6 +76,8 @@ export function SettingsHubClient({ role, actorName }: SettingsHubClientProps) {
             <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
           </Link>
         )}
+
+        <AppearanceSetting />
 
         <div className="flex flex-wrap items-center justify-between gap-3 py-4">
           <div className="flex items-center gap-3.5 min-w-0 flex-1 basis-[14rem]">

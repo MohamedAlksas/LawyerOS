@@ -1,0 +1,147 @@
+/* Screen-only palette. Print, court rolls and PDFs retain their paper colors. */
+@media screen {
+  html[data-diwan-theme="dark"] {
+    color-scheme: dark;
+    --night-canvas: #0d1416;
+    --night-paper: #162123;
+    --night-subtle: #1d2b2d;
+    --night-line: #2c3d3e;
+    --night-control: #788f8e;
+    --night-ink: #f4f4ed;
+    --night-text: #dce6e3;
+    --night-muted: #a9bdbb;
+    --night-green: #72d7b8;
+    --night-mint: #1c3d36;
+    --night-action: #19745f;
+    --night-hover: #1b7b65;
+    --night-warning: #3a3225;
+    --night-amber: #efc277;
+    --night-danger: #452829;
+    --night-red: #ffaaa2;
+    --night-info: #193443;
+    --night-blue: #93d8f5;
+    --night-violet: #302944;
+    --night-purple: #d4bcff;
+
+    --bg: var(--night-canvas);
+    --background: var(--bg);
+    --diwan-canvas: var(--bg);
+    --diwan-paper: var(--night-paper);
+    --surface: var(--night-paper);
+    --ink: var(--night-ink);
+    --diwan-ink: var(--ink);
+    --foreground: var(--ink);
+    --mut: var(--night-muted);
+    --diwan-muted: var(--mut);
+    --muted: var(--mut);
+    --line: var(--night-line);
+    --diwan-divider: var(--line);
+    --border: var(--line);
+    --soft: var(--night-mint);
+    --pine: var(--night-green);
+    --diwan-action: var(--night-action);
+    --diwan-action-hover: var(--night-hover);
+    --primary: var(--night-action);
+    --primary-hover: var(--night-hover);
+    --diwan-input-border: var(--night-control);
+    --diwan-focus-light: var(--gold);
+    --diwan-positive: var(--night-green);
+    --diwan-positive-bg: var(--night-mint);
+    --diwan-review: var(--night-red);
+    --diwan-review-bg: var(--night-danger);
+    --diwan-pending: var(--night-amber);
+    --diwan-pending-bg: var(--night-warning);
+    --diwan-danger: var(--night-red);
+    --diwan-danger-bg: var(--night-danger);
+    --danger: var(--night-red);
+    --warning: var(--night-amber);
+    --success: var(--night-green);
+  }
+
+  [data-diwan-theme="dark"] :focus-visible { outline-color: var(--gold); }
+  [data-diwan-theme="dark"] ::selection { background: #35594e; color: white; }
+  [data-diwan-theme="dark"] :is(input,textarea)::placeholder { color: #9db0ad; opacity: 1; }
+  [data-diwan-theme="dark"] :is(input:not([type=checkbox],[type=radio]),select,textarea):not(:disabled):not([aria-invalid="true"]) {
+    --night-line: var(--night-control);
+  }
+  [data-diwan-theme="dark"] .diwan-switch-track { background: #667d78; }
+  [data-diwan-theme="dark"] .diwan-switch-track.is-on { background: var(--night-action); }
+  [data-diwan-theme="dark"] .diwan-tool-toggle { border-color: var(--night-control); }
+  [data-diwan-theme="dark"] .diwan-hero {
+    background: radial-gradient(ellipse at 20% 74%, #1c5f50, transparent 62%), linear-gradient(125deg, #0f3835, #10493f);
+  }
+  [data-diwan-theme="dark"] .diwan-hero::before { background: none; }
+  [data-diwan-theme="dark"] [data-testid="diwan-auth-card"] { --night-amber: #efce89; }
+  [data-diwan-theme="dark"] .diwan-mode-toggle { color: var(--gold); background: var(--night-warning); }
+  [data-diwan-theme="dark"] .diwan-mode-toggle:hover { background: #4f432e; }
+  [data-diwan-theme="dark"] .diwan-mode-options button[aria-pressed="true"] { background: var(--night-action); }
+  @media (min-width: 740px) {
+    [data-diwan-theme="dark"] header:has(.diwan-mode-toggle) { background-color: #111b1d; }
+  }
+}
+@media screen {
+  .diwan-mode-toggle, .diwan-mode-options button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    min-width: 44px;
+    border-radius: 11px;
+    color: var(--pine);
+    cursor: pointer;
+  }
+  .diwan-mode-toggle:hover { background-color: var(--soft); }
+  .diwan-mode-options { display: flex; gap: 4px; flex-wrap: wrap; }
+  .diwan-mode-options button { padding: 6px 14px; gap: 8px; font-weight: 650; }
+  .diwan-mode-options button[aria-pressed="true"] { background: var(--diwan-action); color: white; }
+  [data-testid="diwan-auth-card"] > .diwan-mode-toggle {
+    position: absolute;
+    inset-inline-end: 10px;
+    top: 10px;
+  }
+  [data-testid="diwan-auth-card"] h1 { padding-inline: 32px; }
+  @media (max-width: 739px) {
+    header .diwan-mode-toggle { color: var(--gold); background: #ffffff12; }
+    header .diwan-mode-toggle:hover { background: #ffffff21; }
+  }
+}
+
+@media screen and (prefers-reduced-motion: no-preference) {
+  html[data-changing-appearance] { --mode-duration: 560ms; }
+  @media (max-width: 620px) {
+    html[data-changing-appearance] { --mode-duration: 465ms; }
+  }
+  [data-changing-appearance] [data-appearance-origin] { view-transition-name: diwan-mode; }
+  [data-changing-appearance] *, [data-changing-appearance] { transition: none !important; }
+  [data-changing-appearance]::view-transition { pointer-events: none; }
+  [data-changing-appearance]::view-transition-group(root),
+  [data-changing-appearance]::view-transition-group(diwan-mode) { animation: none; }
+  [data-changing-appearance]::view-transition-group(diwan-mode) { z-index: 2; }
+  [data-changing-appearance]::view-transition-old(root),
+  [data-changing-appearance]::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+  [data-changing-appearance]::view-transition-new(root) {
+    animation: diwan-reveal var(--mode-duration) cubic-bezier(.32,.08,.23,1) both;
+  }
+  [data-changing-appearance]::view-transition-old(diwan-mode) {
+    animation: diwan-mode-out 154ms ease-in both;
+    mix-blend-mode: normal;
+  }
+  [data-changing-appearance]::view-transition-new(diwan-mode) {
+    animation: diwan-mode-in 312ms 92ms cubic-bezier(.18,.76,.22,1) both;
+    mix-blend-mode: normal;
+  }
+}
+
+@keyframes diwan-reveal {
+  from { clip-path: circle(0px at var(--mode-x) var(--mode-y)); }
+  to { clip-path: circle(var(--mode-radius) at var(--mode-x) var(--mode-y)); }
+}
+@keyframes diwan-mode-out {
+  from { transform: scale(1); opacity: 1; }
+  to { transform: scale(.65) rotate(var(--mode-spin)); opacity: 0; }
+}
+@keyframes diwan-mode-in {
+  0% { transform: scale(.6) rotate(calc(-1 * var(--mode-spin))); opacity: 0; }
+  70% { transform: scale(1.04); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
