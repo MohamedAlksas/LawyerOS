@@ -36,6 +36,7 @@ test('publishing is manual, owner-only on main, independent of read-only PR jobs
   assert.ok(mirror.includes("github.ref == 'refs/heads/main' && github.actor == github.repository_owner"));
   assert.doesNotMatch(mirror, /pull_request|checkout@|^  push:/m);
   assert.doesNotMatch(ci, /packages: write|write-all|pull_request_target/);
-  assert.equal(ci.match(/packages: read/g)?.length, 4);
-  assert.equal(ci.match(/prepare-ci-images\.sh /g)?.length, 4);
+  assert.equal(ci.match(/packages: read/g)?.length, 6);
+  assert.equal(ci.match(/prepare-ci-images\.sh /g)?.length, 6);
+  assert.equal(ci.match(/prepare-ci-images\.sh recovery\b/g)?.length, 2);
 });
