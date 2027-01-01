@@ -925,7 +925,7 @@ export function AgendaView({
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <Link
               href={`/matters/${h.matterId}`}
-              className="text-base font-bold text-[#182E2A] hover:text-[#15594B] hover:underline [overflow-wrap:anywhere]"
+              className="inline-flex flex-wrap items-center min-h-[44px] min-w-[44px] max-w-full gap-x-1 focus-visible:ring-2 text-base font-bold text-[#182E2A] hover:text-[#15594B] hover:underline [overflow-wrap:anywhere]"
             >
               {h.matterTitle}
             </Link>
@@ -988,12 +988,12 @@ export function AgendaView({
           </div>
 
           <div className="text-sm text-[#586B65] flex flex-wrap items-center gap-2">
-            <Link href={`/matters/${d.matterId}`} className="text-[#15594B] font-semibold hover:underline">
+            <Link href={`/matters/${d.matterId}`} className="inline-flex flex-wrap items-center min-h-[44px] min-w-[44px] max-w-full gap-x-1 focus-visible:ring-2 text-[#15594B] font-semibold hover:underline">
               ملف <bdi dir="ltr">{d.matterFileCode}</bdi> — {d.matterTitle}
             </Link>
             {d.dueDate && (
               <span>
-                • {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>)
+                • {formatCairoDateArabic(d.dueDate)}
               </span>
             )}
             {d.source && <span>• المصدر: {d.source}</span>}
@@ -1037,7 +1037,7 @@ export function AgendaView({
 
         <div className="text-sm text-[#586B65] flex flex-wrap items-center gap-2">
           {t.matterId && t.matterTitle ? (
-            <Link href={`/matters/${t.matterId}`} className="text-[#15594B] font-semibold hover:underline">
+            <Link href={`/matters/${t.matterId}`} className="inline-flex flex-wrap items-center min-h-[44px] min-w-[44px] max-w-full gap-x-1 focus-visible:ring-2 text-[#15594B] font-semibold hover:underline">
               ملف <bdi dir="ltr">{t.matterFileCode}</bdi> — {t.matterTitle}
             </Link>
           ) : (
@@ -1045,7 +1045,7 @@ export function AgendaView({
           )}
           {t.dueDate && (
             <span>
-              • {formatCairoDateArabic(t.dueDate)} (<bdi dir="ltr">{t.dueDate}</bdi>)
+              • {formatCairoDateArabic(t.dueDate)}
             </span>
           )}
         </div>
@@ -2023,18 +2023,46 @@ function AgendaResultsSection({
   return (
     <div className="space-y-6">
       {agenda.sameDayCourtConflicts.length > 0 && (
-        <div className="space-y-2" role="region" aria-label="تعارضات المحاكم">
-          {agenda.sameDayCourtConflicts.map((c) => (
-            <div
-              key={`${c.date}-${c.courtIds.join(',')}`}
-              role="alert"
-              className="p-3.5 bg-[#FBF3DF] border border-[#EACA88] text-[#805C24] rounded-[9px] text-sm font-semibold flex items-center gap-2"
-            >
-              <IconWarning className="w-4 h-4 shrink-0" />
-              <span>{c.message}</span>
-            </div>
-          ))}
-        </div>
+        <details
+          key={agenda.view + agenda.anchorDate}
+          className="rounded-xl border border-[#EACA88] bg-[#FBF3DF] text-[#805C24] text-sm"
+          data-testid="multi-court-days"
+        >
+          <summary className="cursor-pointer min-h-[44px] px-4 py-3 font-bold focus-visible:ring-2 rounded-xl">
+            جلسات في أكثر من محكمة · عدد الأيام {agenda.sameDayCourtConflicts.length.toLocaleString('ar-EG')}
+          </summary>
+          <ul className="divide-y divide-[#EACA88] px-4">
+            {agenda.sameDayCourtConflicts.map(day => {
+              const ids = new Set(day.hearingIds);
+              const hearings = agenda.hearings.filter(h => ids.has(h.id));
+              const byTime = new Map<string, Set<string>>();
+              for (const h of hearings) {
+                if (!h.hearingTime) continue;
+                const courts = byTime.get(h.hearingTime) ?? new Set<string>();
+                courts.add(h.courtId);
+                byTime.set(h.hearingTime, courts);
+              }
+              return (
+                <li key={day.date} className="py-2">
+                  <h3 className="font-bold">{formatCairoDateArabic(day.date)}</h3>
+                  <ul className="flex flex-wrap gap-x-4">
+                    {hearings.map(h => (
+                      <li key={h.id} className="min-w-0">
+                        <Link href={`/hearings/${h.id}`} prefetch={false}
+                          className="inline-flex min-h-[44px] max-w-full items-center gap-1 flex-wrap underline focus-visible:ring-2 [overflow-wrap:anywhere]">
+                          {h.courtName} · <bdi dir="ltr">{h.matterFileCode}</bdi> · {h.hearingTime ? renderArabicTimeLabel(h.timeLabel) : h.timeLabel}
+                          {h.hearingTime && (byTime.get(h.hearingTime)?.size ?? 0) > 1 && (
+                            <strong>نفس وقت جلسة في محكمة أخرى</strong>
+                          )}
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              );
+            })}
+          </ul>
+        </details>
       )}
 
       {agenda.truncated && (

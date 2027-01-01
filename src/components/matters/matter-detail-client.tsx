@@ -311,6 +311,7 @@ export function MatterDetailClient({
   const [matterHearings, setMatterHearings] = useState<MatterDetailHearingDTO[]>(
     () => initialExtras?.hearings ?? []
   );
+  const hearingCount = Math.max(matterHearings.length, initialExtras?.hearingCount ?? 0);
   const [hearingsRefreshError, setHearingsRefreshError] = useState<string | null>(null);
   const [isRefreshingHearings, setIsRefreshingHearings] = useState(false);
   const hearingsRefreshGenRef = useRef(0);
@@ -2930,7 +2931,7 @@ export function MatterDetailClient({
               <option value="overview">نظرة عامة</option>
               <option value="parties">الأطراف ({parties.length})</option>
               <option value="proceedings">القيود القضائية ({proceedings.length})</option>
-              <option value="hearings">الجلسات والقرارات ({matterHearings.length})</option>
+              <option value="hearings">الجلسات والقرارات ({hearingCount})</option>
               <option value="authorizations">المستندات والتوكيلات ({(matterDocuments?.length ?? 0) + authorizations.length})</option>
               <option value="tasksDeadlines">
                 المهام والمواعيد ({tasksError || deadlinesError ? '—' : (initialTasksMeta?.counts.all ?? initialTasks.length) + (initialDeadlinesMeta?.counts.all ?? initialDeadlines.length)})
@@ -2948,7 +2949,7 @@ export function MatterDetailClient({
                 { id: 'overview', domId: 'matter-tab-overview', testId: 'tab-overview', label: 'نظرة عامة' },
                 { id: 'parties', domId: 'matter-tab-parties', testId: 'tab-parties', label: `الأطراف (${parties.length})` },
                 { id: 'proceedings', domId: 'matter-tab-proceedings', testId: 'tab-proceedings', label: `القيود القضائية (${proceedings.length})` },
-                { id: 'hearings', domId: 'matter-tab-hearings', testId: 'tab-hearings', label: `الجلسات والقرارات (${matterHearings.length})` },
+                { id: 'hearings', domId: 'matter-tab-hearings', testId: 'tab-hearings', label: `الجلسات والقرارات (${hearingCount})` },
                 {
                   id: 'authorizations',
                   domId: 'matter-tab-authorizations',
@@ -3404,6 +3405,11 @@ export function MatterDetailClient({
             </div>
           ) : (
             <div className="space-y-3">
+              {hearingCount > matterHearings.length && (
+                <p className="text-sm text-[#435E56]">
+                  معروض أحدث {matterHearings.length.toLocaleString('ar-EG')} من {hearingCount.toLocaleString('ar-EG')} جلسة. راجع القيد القضائي للجلسات الأقدم.
+                </p>
+              )}
               {matterHearings.map((h) => (
                 <article
                   key={h.id}
@@ -3451,7 +3457,7 @@ export function MatterDetailClient({
                       <span>تسجيل / تحديث النتيجة</span>
                     </Link>
                     <Link
-                      href={`/matters/${matter.id}/proceedings/${h.proceedingId}/hearings/${h.id}`}
+                      href={`/hearings/${h.id}?from=history`}
                       className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] border border-[#DFE6DF] bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-xs font-semibold diwan-pressable"
                     >
                       <IconFolder className="w-3.5 h-3.5 text-[#15594B]" />

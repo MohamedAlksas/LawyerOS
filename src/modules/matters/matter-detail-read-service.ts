@@ -56,6 +56,7 @@ export interface MatterDetailActivityItemDTO {
 export interface MatterDetailExtrasDTO {
   matterId: string;
   hearings: MatterDetailHearingDTO[];
+  hearingCount: number;
   activity: MatterDetailActivityItemDTO[];
 }
 
@@ -133,7 +134,7 @@ export async function getMatterDetailExtras(
         },
       },
       orderBy: [{ hearingDate: 'desc' }, { hearingTime: 'asc' }, { id: 'asc' }],
-      take: MATTER_HEARINGS_LIMIT,
+      take: MATTER_HEARINGS_LIMIT + 1,
     }),
     prisma.proceeding.findMany({
       where: { matterId: validMatterId },
@@ -219,7 +220,10 @@ export async function getMatterDetailExtras(
       : [];
   const actorNameMap = new Map(users.map((u) => [u.id, u.name]));
 
-  const hearings: MatterDetailHearingDTO[] = hearingsRaw.map((h) => {
+  const hearingCount = hearingsRaw.length > MATTER_HEARINGS_LIMIT
+    ? await prisma.hearing.count({ where: { proceeding: { matterId: validMatterId } } })
+    : hearingsRaw.length;
+  const hearings: MatterDetailHearingDTO[] = hearingsRaw.slice(0, MATTER_HEARINGS_LIMIT).map((h) => {
     const latestResult = h.results[0];
     const latestResultSummary =
       latestResult?.summary?.trim() || latestResult?.decisionText?.trim() || null;
@@ -255,6 +259,7 @@ export async function getMatterDetailExtras(
 
   return {
     matterId: validMatterId,
+    hearingCount,
     hearings,
     activity,
   };

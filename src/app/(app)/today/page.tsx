@@ -5,12 +5,17 @@ import { AuthenticationError, AuthorizationError } from '@/modules/identity/type
 import { getTodayOverview, ProductivityValidationError } from '@/modules/productivity';
 import type { TodayOverviewDTO } from '@/modules/productivity/productivity-types';
 import { TodayView } from '@/components/productivity/today-view';
+import { TodayListPage } from '@/components/productivity/today-list';
+import { TODAY_LIST_LABELS, type TodayList } from '@/modules/productivity/productivity-types';
+import { listTodaySection } from '@/modules/productivity/today-sections';
 
 export const metadata = {
   title: 'أجندة اليوم',
 };
 
-export default async function TodayPage() {
+export default async function TodayPage({ searchParams }: {
+  searchParams?: Promise<{ list?: string | string[]; page?: string | string[] }>;
+}) {
   let actor;
   try {
     actor = await requireActor({ requiredPermission: 'READ_CLIENT_DATA' });
@@ -32,6 +37,14 @@ export default async function TodayPage() {
   let initialOverview: TodayOverviewDTO | null = null;
   let initialError: string | undefined;
   try {
+    const params = await searchParams;
+    const section = params?.list;
+    if (typeof section === 'string' && Object.hasOwn(TODAY_LIST_LABELS, section)) {
+      const rawPage = Number(params?.page);
+      const page = Number.isSafeInteger(rawPage) && rawPage >= 1 && rawPage <= 1_000_000 ? rawPage : 1;
+      const data = await listTodaySection(actor, section as TodayList, page);
+      return <TodayListPage section={section as TodayList} page={page} data={data} />;
+    }
     initialOverview = await getTodayOverview(actor);
   } catch (error) {
     if (error instanceof ProductivityValidationError) {

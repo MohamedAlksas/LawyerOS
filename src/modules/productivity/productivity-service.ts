@@ -1,5 +1,6 @@
 ﻿import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
+import { AGENDA_BUCKET_LIMIT, agendaVisibility, countDailyOverflow } from './today-sections';
 import { getPrismaClient } from '@/lib/auth';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
@@ -1304,7 +1305,7 @@ function buildCourtConflictWarnings(hearings: AgendaHearingItemDTO[]): CourtConf
         courtIds,
         courtNames,
         hearingIds: items.map((i) => i.id),
-        message: `تنبيه تعارض جلسات في نفس اليوم (${date}) أمام أكثر من محكمة: ${courtNames.join('، ')}.`,
+        message: `جلسات أمام أكثر من محكمة في نفس اليوم: ${courtNames.join('، ')}.`,
       });
     }
   }
@@ -1363,11 +1364,7 @@ export async function listAgenda(
     },
   };
 
-  const hearingProceedingWhere: Prisma.ProceedingWhereInput = {
-    archivedAt: null,
-    ...(courtFilterId ? { courtId: courtFilterId } : {}),
-    matter: { archivedAt: null, status: { not: 'ARCHIVED' } },
-  };
+  const { hearingProceedingWhere, deadlineBaseWhere, taskBaseAnd } = agendaVisibility(courtFilterId);
 
   const deadlineInclude = {
     matter: {
@@ -1393,44 +1390,6 @@ export async function listAgenda(
     },
   };
 
-  const deadlineBaseWhere: Prisma.DeadlineWhereInput = {
-    matter: { archivedAt: null, status: { not: 'ARCHIVED' } },
-    AND: [
-      { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
-      ...(courtFilterId ? [{ proceeding: { courtId: courtFilterId } }] : []),
-    ],
-  };
-
-  const taskBaseAnd: Prisma.TaskWhereInput[] = [
-    {
-      OR: [
-        { matterId: null },
-        { matter: { archivedAt: null, status: { not: 'ARCHIVED' } } },
-      ],
-    },
-    { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
-    { OR: [{ hearingId: null }, { hearing: { proceeding: { archivedAt: null } } }] },
-    {
-      OR: [
-        { deadlineId: null },
-        { deadline: { proceedingId: null } },
-        { deadline: { proceeding: { archivedAt: null } } },
-      ],
-    },
-    ...(courtFilterId
-      ? [
-          {
-            OR: [
-              { proceeding: { courtId: courtFilterId } },
-              { hearing: { proceeding: { courtId: courtFilterId } } },
-              { deadline: { proceeding: { courtId: courtFilterId } } },
-            ],
-          },
-        ]
-      : []),
-  ];
-
-  const AGENDA_BUCKET_LIMIT = 200;
   const bucketTake = AGENDA_BUCKET_LIMIT + 1;
 
   const [
@@ -1789,6 +1748,15 @@ export async function listAgenda(
     a.name.localeCompare(b.name, 'ar')
   );
 
+  const dailyOverflow = truncated && !includeCompleted && !courtFilterId && (view === 'day' || view === 'today')
+    ? await countDailyOverflow(rangeStartUtc, {
+        hearings: inWindowHearingsRaw.length > AGENDA_BUCKET_LIMIT,
+        deadlines: view === 'today' && (overdueBucketDeadlinesRaw.length > AGENDA_BUCKET_LIMIT || inWindowDeadlinesRaw.length > AGENDA_BUCKET_LIMIT),
+        tasks: view === 'today' && (overdueBucketTasksRaw.length > AGENDA_BUCKET_LIMIT || inWindowTasksRaw.length > AGENDA_BUCKET_LIMIT),
+        undated: view === 'today' && undatedBucketTasksRaw.length > AGENDA_BUCKET_LIMIT,
+      })
+    : undefined;
+
   return {
     view,
     anchorDate,
@@ -1807,6 +1775,7 @@ export async function listAgenda(
     sameDayCourtConflicts,
     availableCourts: mergedAvailableCourts,
     truncated,
+    dailyOverflow,
   };
 }
 
@@ -2003,7 +1972,7 @@ export async function getTodayOverview(
     });
   }
   if (sameDayCourtConflictsCount > 0) {
-    const message = `تنبيه: يوجد تعارض جلسات في نفس اليوم أمام محاكم متعددة.`;
+    const message = 'جلسات أمام أكثر من محكمة اليوم.';
     notes.push(message);
     alertItems.push({
       key: 'court-conflicts',

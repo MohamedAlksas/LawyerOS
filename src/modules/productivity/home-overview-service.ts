@@ -674,6 +674,7 @@ export async function getHomeOverview(
     todayTasksCompleted,
     tomorrowDate,
     tomorrowHearings: tomorrowAgenda.hearings,
+    tomorrowHearingsTotal: tomorrowAgenda.dailyOverflow?.hearings ?? tomorrowAgenda.hearings.length,
     recentActiveMatters,
     financeSummary,
     financeUnavailable,

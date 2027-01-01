@@ -135,7 +135,20 @@ export interface CourtConflictWarningDTO {
   message: string;
 }
 
+export const TODAY_LIST_LABELS = {
+  hearings: 'جلسات اليوم',
+  untimed: 'جلسات اليوم بدون ساعة محددة',
+  tomorrow: 'جلسات الغد',
+  deadlines: 'المواعيد المؤكدة المستحقة اليوم والمتأخرة',
+  drafts: 'مواعيد تحتاج مراجعة',
+  tasks: 'المهام المستحقة اليوم والمتأخرة',
+  undated: 'مهام بدون تاريخ محدد',
+  'home-tasks': 'مهام اليوم بما فيها المنجزة',
+} as const;
+export type TodayList = keyof typeof TODAY_LIST_LABELS;
+
 export interface AgendaDTO {
+  dailyOverflow?: Partial<Record<'hearings' | 'untimed' | 'deadlines' | 'tasks' | 'undated', number>>;
   view: AgendaView;
   anchorDate: string;
   cairoToday: string;
@@ -263,6 +276,7 @@ export interface HomeOverviewDTO extends TodayOverviewDTO {
   todayTasksCompleted: number;
   tomorrowDate: string;
   tomorrowHearings: AgendaHearingItemDTO[];
+  tomorrowHearingsTotal?: number;
   recentActiveMatters: HomeActiveMatterDTO[];
   financeSummary: HomeFinanceSummaryDTO | null;
   financeUnavailable: boolean;

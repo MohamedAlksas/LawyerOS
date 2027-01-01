@@ -25,6 +25,7 @@ import { formatCairoDateOnly } from '@/components/matters/matter-ui-types';
 const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 
 interface HearingDetailPageProps {
+  searchParams?: Promise<{ from?: string | string[] }>;
   params: Promise<{
     id: string;
   }>;
@@ -32,7 +33,7 @@ interface HearingDetailPageProps {
 
 export const metadata = { title: 'تفاصيل الجلسة' };
 
-export default async function HearingDetailPage({ params }: HearingDetailPageProps) {
+export default async function HearingDetailPage({ params, searchParams }: HearingDetailPageProps) {
   const { id } = await params;
 
   let actor;
@@ -112,6 +113,14 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
         <span aria-hidden="true">/</span>
         <span className="text-[#182E2A] font-semibold">تفاصيل الجلسة</span>
       </nav>
+      {(await searchParams)?.from === 'history' && (
+        <Link
+          href={`/matters/${matter.id}?tab=hearings`}
+          className="inline-flex min-h-[44px] items-center rounded-lg px-3 font-semibold text-[#15594B] hover:underline focus-visible:ring-2"
+        >
+          الرجوع إلى جلسات القضية
+        </Link>
+      )}
 
       {/* Main Header Card */}
       <div className="bg-white rounded-[8px] border border-[#E1E5DF] p-6 shadow-xs space-y-4">

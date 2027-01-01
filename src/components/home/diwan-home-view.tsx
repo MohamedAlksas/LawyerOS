@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { PreviewNotice } from '@/components/productivity/today-list';
 import { MATTER_KIND_LABELS, PROCEEDING_INSTANCE_LABELS } from '@/components/matters/matter-ui-types';
 import { completeTaskAction } from '@/modules/productivity/productivity-actions';
 import { getPinnedMattersAction } from '@/modules/matters/matter-actions';
@@ -651,7 +652,8 @@ export function DiwanHomeView({
   const featuredHearing = featuredInfo.featured;
   const remainingTimed = featuredInfo.remaining;
   const untimedHearings = agenda.untimedHearings;
-  const remainingHearingsCount = remainingTimed.length + untimedHearings.length;
+  const shownHearings = remainingTimed.length + untimedHearings.length;
+  const remainingHearingsCount = (agenda.dailyOverflow?.hearings ?? agenda.hearings.length) - (featuredHearing ? 1 : 0);
   const fallbackTomorrowHearing = !featuredHearing ? overview.tomorrowHearings[0] ?? null : null;
 
   const taskRatio =
@@ -1053,6 +1055,7 @@ export function DiwanHomeView({
               </Link>
             </div>
 
+            <PreviewNotice section="hearings" shown={shownHearings} total={remainingHearingsCount} stale={isStaleDate} />
             {remainingHearingsCount === 0 ? (
               <div className="py-6 text-center text-[0.9rem] text-[#586E68]">
                 {featuredHearing
@@ -1108,11 +1111,11 @@ export function DiwanHomeView({
 
             <div className="border-t border-[#DFE6DF] pt-2.5 mt-1 flex items-center justify-between flex-wrap gap-2">
               <Link
-                href={`/agenda?view=day&anchorDate=${encodeURIComponent(overview.tomorrowDate)}`}
+                href={(overview.tomorrowHearingsTotal ?? 0) > overview.tomorrowHearings.length ? '/today?list=tomorrow' : `/agenda?view=day&anchorDate=${encodeURIComponent(overview.tomorrowDate)}`}
                 className="inline-flex items-center gap-1.5 text-[0.86rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px]"
               >
                 <IconCalendar className="w-4 h-4" />
-                <span>تجهيز جلسات الغد (<bdi dir="ltr">{overview.tomorrowHearings.length}</bdi>)</span>
+                <span>تجهيز جلسات الغد (<bdi dir="ltr">{overview.tomorrowHearingsTotal ?? overview.tomorrowHearings.length}</bdi>)</span>
               </Link>
               <Link
                 href="/agenda?court=1"
@@ -1166,6 +1169,7 @@ export function DiwanHomeView({
               </div>
             )}
 
+            <PreviewNotice section="home-tasks" shown={overview.todayTasks.length} total={overview.todayTasksTotal} stale={isStaleDate} />
             {overview.todayTasks.length === 0 ? (
               <div className="py-6 text-center text-[0.9rem] text-[#586E68]">
                 لا توجد مهام مستحقة اليوم.
