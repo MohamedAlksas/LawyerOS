@@ -809,6 +809,68 @@ describe('T20 Unit: R2-01 scanner storage concurrency and transient error resili
     expect(fs.existsSync(orphanDir)).toBe(true);
   });
 
+  it('only removes expired staging after a restart, preserving live captures, leases and published bytes', async () => {
+    const now = new Date();
+    const expired = new Date(now.getTime() - 7_200_000).toISOString();
+    const abandoned = makeJobRecord({ state: 'CAPTURING', updatedAt: expired, expiresAt: expired });
+    const kept = [
+      makeJobRecord(),
+      makeJobRecord({ state: 'CAPTURING', expiresAt: expired, updatedAt: now.toISOString() }),
+      makeJobRecord({ state: 'CAPTURING', expiresAt: expired, updatedAt: expired,
+        remoteBatch: { leaseExpiresAt: new Date(now.getTime() + 60_000).toISOString() } as StoredScannerJobRecord['remoteBatch'] }),
+      makeJobRecord({ state: 'FINALIZING', expiresAt: expired }),
+      makeJobRecord({ expiresAt: 'invalid' }),
+      makeJobRecord({ expiresAt: expired }),
+    ];
+    for (const record of [abandoned, ...kept]) await writeScannerJobRecord(record, { storageRoot });
+    const published = path.join(storageRoot, 'published.pdf');
+    fs.writeFileSync(published, 'synthetic');
+    const staged = path.join(getJobDirPath(storageRoot, abandoned.jobId), 'assembled.pdf');
+    fs.writeFileSync(staged, 'temporary');
+    const gate = { findUnique: async () => null };
+    const db = {
+      systemMaintenanceGate: gate,
+      $transaction: (fn: (tx: unknown) => Promise<boolean>) => fn({ systemMaintenanceGate: gate }),
+    } as unknown as PrismaClient;
+    const periodic = { db, shouldStop: () => false };
+    await withScannerFileLock(`job:${kept[5]!.jobId}`, async () => {
+      const result = await sweepExpiredScannerStaging({ storageRoot, periodic, now });
+      expect(result.deletedJobCount).toBe(1);
+      expect(fs.existsSync(staged)).toBe(false);
+      expect(fs.readFileSync(published, 'utf8')).toBe('synthetic');
+      for (const record of kept) expect(await readScannerJobRecord(record.jobId, { storageRoot })).toEqual(record);
+    }, { storageRoot });
+    expect((await sweepExpiredScannerStaging({ storageRoot, periodic, now })).deletedJobCount).toBe(1);
+    expect((await sweepExpiredScannerStaging({ storageRoot, periodic, now })).deletedJobCount).toBe(0);
+  });
+
+  it('fails closed on restore, backup gate errors, maintenance starting mid-sweep and shutdown', async () => {
+    const job = makeJobRecord({ expiresAt: new Date(Date.now() - 60_000).toISOString() });
+    await writeScannerJobRecord(job, { storageRoot });
+    const findUnique = vi.fn().mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce({ active: true }).mockResolvedValue(null);
+    const db = {
+      systemMaintenanceGate: { findUnique },
+      $transaction: (fn: (tx: unknown) => Promise<boolean>) =>
+        fn({ systemMaintenanceGate: { findUnique: async () => ({ active: true }) } }),
+    } as unknown as PrismaClient;
+    const periodic = { db, shouldStop: () => false };
+    const sweep = () => sweepExpiredScannerStaging({ storageRoot, periodic });
+    vi.stubEnv('RESTORE_MODE', 'true');
+    try {
+      expect((await sweep()).reason).toBe('RESTORE_MODE_ACTIVE');
+      expect(findUnique).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect((await sweep()).reason).toBe('BACKUP_GATE_CHECK_FAILED');
+    expect((await sweep()).reason).toBe('BACKUP_MAINTENANCE_ACTIVE');
+    expect((await sweep()).deletedJobCount).toBe(0);
+    periodic.shouldStop = () => true;
+    expect((await sweep()).deletedJobCount).toBe(0);
+    expect(await readScannerJobRecord(job.jobId, { storageRoot })).toEqual(job);
+  });
+
   it('preserves fn() result in withScannerFileLock finally when lock read hits transient FS errors', async () => {
     const locksDir = path.join(storageRoot, 'scanner-staging', 'locks');
     const realLstat = fs.promises.lstat.bind(fs.promises);

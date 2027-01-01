@@ -1780,6 +1780,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     const ownerBusyCodes: string[] = [];
     const ownerVersions: number[] = [];
     const ownerPageCounts: number[] = [];
+    const ownerStates: string[] = [];
     const owner2Statuses: number[] = [];
     const maintStatuses: number[] = [];
     const allowedStates = new Set([
@@ -1808,6 +1809,7 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
           expect(body.data.pages.length).toBeLessThanOrEqual(5);
           ownerVersions.push(body.data.version);
           ownerPageCounts.push(body.data.pages.length);
+          ownerStates.push(body.data.state);
         } else if (res.status === 503) {
           const errBody = (await res.json()) as { code?: string };
           ownerBusyCodes.push(errBody.code ?? '');
@@ -1935,6 +1937,14 @@ describe('T20 Integration: Remote Windows Helper Bridge (real PG, routes, leasin
     expect(maintStatuses.length).toBe(16);
     expect(maintStatuses.every((s) => s === 403)).toBe(true);
 
+    // Wave 8 may finish all reads before COMPLETED commits. Check visibility
+    // after the commit barrier as well as the original 160 racing requests.
+    const beforeCommitBarrier = ownerPageCounts.length;
+    await runPollWave(20, 0);
+    expect(ownerStatuses.slice(160)).toEqual(Array(20).fill(200));
+    expect(ownerStates.slice(beforeCommitBarrier)).toEqual(Array(20).fill('READY_FOR_REVIEW'));
+    expect(ownerPageCounts.slice(beforeCommitBarrier)).toEqual(Array(20).fill(5));
+    expect(new Set(ownerVersions.slice(beforeCommitBarrier)).size).toBe(1);
     const maxObservedVersion = Math.max(...ownerVersions);
     const maxObservedPages = Math.max(...ownerPageCounts);
     expect(maxObservedPages).toBe(5);

@@ -20,6 +20,7 @@ import {
   resolveScannerAssembledPdfPath,
   resolveScannerPageFilePath,
   resolveScannerStagingDirs,
+  sweepExpiredScannerStaging,
   writeScannerJobRecord,
 } from '@/modules/documents/scanner-storage';
 import {
@@ -1337,6 +1338,18 @@ describe('T20 Integration: Scanner API routes, service lifecycle, recovery & iso
     const recoveredCap = await readScannerJobRecord(capJob.jobId, { storageRoot });
     expect(recoveredCap?.state).toBe('INTERRUPTED');
     expect(recoveredCap?.lastError?.code).toBe('DISCONNECT_DURING_TRANSFER');
+
+    // A new worker can reclaim this interrupted job once its TTL expires.
+    const abandonedPdf = resolveScannerAssembledPdfPath(capJob.jobId, { storageRoot });
+    fs.writeFileSync(abandonedPdf, 'synthetic');
+    await writeScannerJobRecord({
+      ...recoveredCap!, expiresAt: new Date(Date.now() - 60_000).toISOString(),
+    }, { storageRoot });
+    const cleanup = await sweepExpiredScannerStaging({
+      storageRoot, periodic: { db: prisma, shouldStop: () => false },
+    });
+    expect(cleanup.deletedJobCount).toBeGreaterThanOrEqual(1);
+    expect(fs.existsSync(abandonedPdf)).toBe(false);
 
     // 2) Crash during FINALIZING before DB commit
     const preJob = await createScanJob(
