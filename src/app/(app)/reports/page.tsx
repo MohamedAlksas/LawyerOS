@@ -7,6 +7,17 @@ import { assertAuthorized, authorize } from '@/modules/identity/authorize';
 import { requireActor } from '@/modules/identity/require-actor';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { EXPORT_REPORT_TYPES, type ExportReportType, listExportJobs } from '@/modules/operations';
+import {
+  listPickerCourts,
+  listPickerParties,
+  listPickerReceipts,
+  listPickerReportMatters,
+  resolvePickerCourt,
+  resolvePickerParty,
+  resolvePickerReceipt,
+  resolvePickerReportMatter,
+} from '@/modules/pickers/picker-service';
+import { MAX_PICKER_LIMIT } from '@/modules/pickers/picker-types';
 import { ReportsWorkspace } from '@/components/reports/reports-workspace';
 
 export const metadata = {
@@ -67,80 +78,66 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   const canReadFinance = authorize(actor, 'READ_FINANCE');
   const isUuid = (v: string) =>
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+  const matterContext =
+    initialReportType === 'HEARING_LIST' ? 'reports_active' : 'reports_all';
 
-  const [mattersBase, courtsBase, partiesBase, receiptsBase, initialJobs] = await Promise.all([
-    prisma.matter.findMany({
-      where: { archivedAt: null, status: { not: 'ARCHIVED' } },
-      orderBy: [{ updatedAt: 'desc' }],
-      take: 100,
-      select: { id: true, fileCode: true, title: true },
+  const [mattersPage, courtsPage, partiesPage, receiptsPage, initialJobs] = await Promise.all([
+    listPickerReportMatters(actor, {
+      context: matterContext,
+      includeArchived: initialReportType !== 'HEARING_LIST',
+      page: 1,
+      limit: MAX_PICKER_LIMIT,
     }),
-    prisma.court.findMany({
-      where: { isActive: true },
-      orderBy: [{ name: 'asc' }],
-      take: 100,
-      select: { id: true, name: true },
-    }),
-    prisma.party.findMany({
-      where: { archivedAt: null },
-      orderBy: [{ name: 'asc' }],
-      take: 100,
-      select: { id: true, name: true },
+    listPickerCourts(actor, {
+      includeInactive: false,
+      page: 1,
+      limit: MAX_PICKER_LIMIT,
     }),
     canReadFinance
-      ? prisma.receipt.findMany({
-          orderBy: [{ issuedAt: 'desc' }],
-          take: 50,
-          select: {
-            id: true,
-            receiptNumber: true,
-            payerName: true,
-            amountPiastres: true,
-          },
+      ? listPickerParties(actor, {
+          context: 'reports_client',
+          includeArchived: true,
+          page: 1,
+          limit: MAX_PICKER_LIMIT,
         })
-      : Promise.resolve([]),
+      : Promise.resolve(null),
+    canReadFinance
+      ? listPickerReceipts(actor, {
+          page: 1,
+          limit: MAX_PICKER_LIMIT,
+        })
+      : Promise.resolve(null),
     listExportJobs(actor, { limit: 25 }, { prisma }),
   ]);
 
-  const matters = [...mattersBase];
+  const matters = [...mattersPage.items];
   if (isUuid(initialMatterId) && !matters.some((m) => m.id === initialMatterId)) {
-    const extraMatter = await prisma.matter.findUnique({
-      where: { id: initialMatterId },
-      select: { id: true, fileCode: true, title: true },
-    });
-    if (extraMatter) matters.unshift(extraMatter);
+    const extraMatter = await resolvePickerReportMatter(actor, initialMatterId, matterContext);
+    if (extraMatter.item) matters.unshift(extraMatter.item);
   }
 
-  const courts = [...courtsBase];
+  const courts = [...courtsPage.items];
   if (isUuid(initialCourtId) && !courts.some((c) => c.id === initialCourtId)) {
-    const extraCourt = await prisma.court.findUnique({
-      where: { id: initialCourtId },
-      select: { id: true, name: true },
-    });
-    if (extraCourt) courts.unshift(extraCourt);
+    const extraCourt = await resolvePickerCourt(actor, initialCourtId, { includeInactive: true });
+    if (extraCourt.item) courts.unshift(extraCourt.item);
   }
 
-  const parties = [...partiesBase];
-  if (isUuid(initialPartyId) && !parties.some((p) => p.id === initialPartyId)) {
-    const extraParty = await prisma.party.findUnique({
-      where: { id: initialPartyId },
-      select: { id: true, name: true },
+  const parties = [...(partiesPage?.items ?? [])];
+  if (canReadFinance && isUuid(initialPartyId) && !parties.some((p) => p.id === initialPartyId)) {
+    const extraParty = await resolvePickerParty(actor, initialPartyId, 'reports_client', {
+      includeArchived: true,
     });
-    if (extraParty) parties.unshift(extraParty);
+    if (extraParty.item) parties.unshift(extraParty.item);
   }
 
-  const receipts = [...receiptsBase];
-  if (canReadFinance && isUuid(initialReceiptId) && !receipts.some((r) => r.id === initialReceiptId)) {
-    const extraReceipt = await prisma.receipt.findUnique({
-      where: { id: initialReceiptId },
-      select: {
-        id: true,
-        receiptNumber: true,
-        payerName: true,
-        amountPiastres: true,
-      },
-    });
-    if (extraReceipt) receipts.unshift(extraReceipt);
+  const receipts = [...(receiptsPage?.items ?? [])];
+  if (
+    canReadFinance &&
+    isUuid(initialReceiptId) &&
+    !receipts.some((r) => r.id === initialReceiptId)
+  ) {
+    const extraReceipt = await resolvePickerReceipt(actor, initialReceiptId);
+    if (extraReceipt.item) receipts.unshift(extraReceipt.item);
   }
 
   return (
@@ -155,14 +152,36 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
       initialCourtId={initialCourtId}
       initialPartyId={initialPartyId}
       initialReceiptId={initialReceiptId}
-      matters={matters}
-      courts={courts.map((c) => ({ id: c.id, nameAr: c.name }))}
-      parties={parties}
+      initialTotals={{
+        matters: mattersPage.total,
+        courts: courtsPage.total,
+        parties: partiesPage?.total ?? 0,
+        receipts: receiptsPage?.total ?? 0,
+      }}
+      matters={matters.map((m) => ({
+        id: m.id,
+        fileCode: m.fileCode,
+        title: m.title,
+        status: m.status,
+        archived: m.archived,
+      }))}
+      courts={courts.map((c) => ({
+        id: c.id,
+        nameAr: c.nameAr,
+        code: c.code,
+        isActive: c.isActive,
+      }))}
+      parties={parties.map((p) => ({
+        id: p.id,
+        name: p.name,
+        kind: p.kind,
+        archived: p.archived,
+      }))}
       receipts={receipts.map((r) => ({
         id: r.id,
         receiptNumber: r.receiptNumber,
         payerName: r.payerName,
-        amountPiastres: r.amountPiastres.toString(),
+        amountPiastres: r.amountPiastres,
       }))}
       initialJobs={initialJobs}
     />

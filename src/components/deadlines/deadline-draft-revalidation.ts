@@ -33,6 +33,7 @@ export type RevalidateCreateDraftOptions = {
   lockedMatterId?: string;
   lockedMatterProceedings?: Array<{ id: string }>;
   selectableMatters: SelectableMatterOptionDTO[];
+  resolvedMatterIds?: string[];
   canReadDocuments: boolean;
   isReadOnly?: boolean;
   now?: number;
@@ -44,6 +45,7 @@ export type RevalidateReviewDraftOptions = {
   lockedMatterId?: string;
   lockedMatterProceedings?: Array<{ id: string }>;
   selectableMatters: SelectableMatterOptionDTO[];
+  resolvedMatterIds?: string[];
   canReadDocuments: boolean;
   isReadOnly?: boolean;
   now?: number;
@@ -70,9 +72,11 @@ export function revalidateCreateDraft(
     return null;
   }
 
+  const listedMatter = opts.selectableMatters.find((m) => m.id === draft.matterId);
+  const isMatterResolved = Boolean(listedMatter) || Boolean(opts.resolvedMatterIds?.includes(draft.matterId));
   const validMatterId = opts.lockedMatterId
     ? opts.lockedMatterId
-    : opts.selectableMatters.some((m) => m.id === draft.matterId)
+    : isMatterResolved
     ? draft.matterId
     : '';
   const proceedings = opts.lockedMatterId
@@ -81,7 +85,10 @@ export function revalidateCreateDraft(
     ? (opts.selectableMatters.find((m) => m.id === validMatterId)?.proceedings ?? [])
     : [];
   const validProceedingId =
-    validMatterId && draft.proceedingId && proceedings.some((p) => p.id === draft.proceedingId)
+    validMatterId &&
+    draft.proceedingId &&
+    (proceedings.some((p) => p.id === draft.proceedingId) ||
+      (!listedMatter && Boolean(opts.resolvedMatterIds?.includes(validMatterId))))
       ? draft.proceedingId
       : '';
   const validSourceDocumentId =
@@ -108,11 +115,13 @@ export function revalidateReviewDraft(
     return { status: 'none' };
   }
 
+  const listedMatter = opts.selectableMatters.find((m) => m.id === draft.matterId);
+  const isMatterResolved = Boolean(listedMatter) || Boolean(opts.resolvedMatterIds?.includes(draft.matterId));
   const validMatterId = opts.targetDeadline
     ? opts.targetDeadline.matterId
     : opts.lockedMatterId
     ? opts.lockedMatterId
-    : opts.selectableMatters.some((m) => m.id === draft.matterId)
+    : isMatterResolved
     ? draft.matterId
     : '';
   const proceedings = opts.lockedMatterId
@@ -121,7 +130,10 @@ export function revalidateReviewDraft(
     ? (opts.selectableMatters.find((m) => m.id === validMatterId)?.proceedings ?? [])
     : [];
   const validProceedingId =
-    validMatterId && draft.proceedingId && proceedings.some((p) => p.id === draft.proceedingId)
+    validMatterId &&
+    draft.proceedingId &&
+    (proceedings.some((p) => p.id === draft.proceedingId) ||
+      (!opts.targetDeadline && !listedMatter && Boolean(opts.resolvedMatterIds?.includes(validMatterId))))
       ? draft.proceedingId
       : '';
   const validSourceDocumentId =

@@ -1,0 +1,422 @@
+import crypto from 'node:crypto';
+import { expect, test, type Page } from '@playwright/test';
+import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
+import { normalizeArabicText } from '@/lib/normalization';
+import { cleanupMatterFixtures } from '../helpers/matter-test-helper';
+import { cleanupPartyFixtures } from '../helpers/party-test-helper';
+import { deleteT04Owner, seedT04Owner, signInWithTotp, type T04Owner } from '../helpers/t04-auth';
+
+async function toggleThemeAndAssert(page: Page): Promise<void> {
+  const toggle = page.getByTestId('appearance-toggle');
+  await expect(toggle).toBeVisible();
+  const initialTheme = await page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light');
+  await toggle.click();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light'))
+    .toBe(initialTheme === 'dark' ? 'light' : 'dark');
+  // Toggle back to restore initial theme
+  await toggle.click();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light'))
+    .toBe(initialTheme);
+}
+
+test.describe('T20-C E2E: T09 Searchable Matter & Deadline Document Pickers', () => {
+  let owner: T04Owner;
+  let runId = '';
+  const createdMatterIds: string[] = [];
+  const createdPartyIds: string[] = [];
+  let oldestActiveMatterId = '';
+  let oldestActiveFileCode = '';
+  let archivedMatterId = '';
+  let dupMatterIdA = '';
+  let dupMatterIdB = '';
+  let doc105Id = '';
+  let doc105Title = '';
+  let archivedDocTitle = '';
+  let normSearchQuery = '';
+  let dupSearchQuery = '';
+
+  test.beforeAll(async () => {
+    test.setTimeout(120_000);
+    runId = crypto.randomUUID().slice(0, 6);
+    owner = await seedT04Owner({ label: `t20c-t09-${runId}` });
+    const prisma = getPrismaClient();
+    const baseTime = Date.now() - 10 * 86_400_000;
+
+    const dupTitle = `دعوى إيجار متكررة ${runId}`;
+    dupSearchQuery = `دعوي ايجار متكرره ${runId}`;
+    normSearchQuery = `احمد ابراهيم الايجار ${runId}`;
+
+    const matterRows: Array<{
+      id: string;
+      fileCode: string;
+      title: string;
+      titleNormalized: string;
+      kind: 'LITIGATION';
+      status: 'ACTIVE' | 'ARCHIVED';
+      archivedAt: Date | null;
+      trashedAt: Date | null;
+      updatedAt: Date;
+      createdById: string;
+      updatedById: string;
+    }> = Array.from({ length: 255 }, (_, i) => {
+      const id = crypto.randomUUID();
+      createdMatterIds.push(id);
+      const rank = String(i + 1).padStart(3, '0');
+      let title = `ملف بحث مهام ${runId}-${rank}`;
+      if (i === 254) {
+        title = `أَحْمَد إِبْرَاهِيم الإِيجَار ${runId} أقدم ملف ٢٥٥`;
+        oldestActiveMatterId = id;
+        oldestActiveFileCode = `M-T20C9-${runId}-${rank}`;
+      } else if (i === 5) {
+        title = dupTitle;
+        dupMatterIdA = id;
+      } else if (i === 6) {
+        title = dupTitle;
+        dupMatterIdB = id;
+      }
+      return {
+        id,
+        fileCode: `M-T20C9-${runId}-${rank}`,
+        title,
+        titleNormalized: normalizeArabicText(title),
+        kind: 'LITIGATION' as const,
+        status: 'ACTIVE' as const,
+        archivedAt: null,
+        trashedAt: null,
+        updatedAt: new Date(baseTime - i * 60_000),
+        createdById: owner.id,
+        updatedById: owner.id,
+      };
+    });
+
+    archivedMatterId = crypto.randomUUID();
+    createdMatterIds.push(archivedMatterId);
+    matterRows.push({
+      id: archivedMatterId,
+      fileCode: `M-T20C9-${runId}-ARC`,
+      title: `ملف مؤرشف T20C9 ${runId}`,
+      titleNormalized: normalizeArabicText(`ملف مؤرشف T20C9 ${runId}`),
+      kind: 'LITIGATION' as const,
+      status: 'ARCHIVED' as const,
+      archivedAt: new Date(baseTime - 400 * 60_000),
+      trashedAt: null,
+      updatedAt: new Date(baseTime - 400 * 60_000),
+      createdById: owner.id,
+      updatedById: owner.id,
+    });
+
+    await prisma.matter.createMany({ data: matterRows });
+    await prisma.$executeRawUnsafe(
+      `UPDATE public."matter" AS m
+       SET "updatedAt" = v.ts::timestamptz
+       FROM unnest($1::text[], $2::text[]) AS v(id, ts)
+       WHERE m."id" = v.id`,
+      matterRows.map((m) => m.id),
+      matterRows.map((m) => m.updatedAt.toISOString())
+    );
+
+    // Seed 105 ready documents + 1 archived document on oldestActiveMatterId
+    const docRows: Array<{
+      id: string;
+      matterId: string;
+      title: string;
+      titleNormalized: string;
+      documentType: 'PLEADING';
+      archivedAt: Date | null;
+      createdAt: Date;
+      createdById: string;
+      updatedById: string;
+    }> = Array.from({ length: 105 }, (_, i) => {
+      const id = crypto.randomUUID();
+      const rank = String(i + 1).padStart(3, '0');
+      const title = `مستند مصدر ميعاد ${runId}-${rank}`;
+      if (i === 104) {
+        doc105Id = id;
+        doc105Title = title;
+      }
+      return {
+        id,
+        matterId: oldestActiveMatterId,
+        title,
+        titleNormalized: normalizeArabicText(title),
+        documentType: 'PLEADING' as const,
+        archivedAt: null,
+        createdAt: new Date(baseTime - i * 1_000),
+        createdById: owner.id,
+        updatedById: owner.id,
+      };
+    });
+    const archivedDocId = crypto.randomUUID();
+    archivedDocTitle = `مستند مصدر مؤرشف ${runId}`;
+    docRows.push({
+      id: archivedDocId,
+      matterId: oldestActiveMatterId,
+      title: archivedDocTitle,
+      titleNormalized: normalizeArabicText(archivedDocTitle),
+      documentType: 'PLEADING' as const,
+      archivedAt: new Date(baseTime - 200_000),
+      createdAt: new Date(baseTime - 200_000),
+      createdById: owner.id,
+      updatedById: owner.id,
+    });
+
+    const versionRows = docRows.map((d, i) => ({
+      id: crypto.randomUUID(),
+      documentId: d.id,
+      versionNumber: 1,
+      objectKey: `synthetic/t20c-t09/${d.id}.pdf`,
+      originalFilename: `t09-doc-${i + 1}.pdf`,
+      declaredMime: 'application/pdf',
+      detectedMime: 'application/pdf',
+      sizeBytes: 512,
+      sha256: 'c'.repeat(64),
+      uploadStatus: 'READY' as const,
+      scanStatus: 'NOT_SCANNED_POLICY' as const,
+      inlinePreviewSafe: true,
+      createdById: owner.id,
+    }));
+
+    await prisma.document.createMany({ data: docRows });
+    await prisma.documentVersion.createMany({ data: versionRows });
+    await prisma.$executeRawUnsafe(
+      `UPDATE public."document" d
+       SET "current_version_id" = v."id"
+       FROM public."document_version" v
+       WHERE v."document_id" = d."id"
+         AND v."version_number" = 1
+         AND d."id" = ANY($1::text[])`,
+      docRows.map((d) => d.id)
+    );
+  });
+
+  test.afterAll(async () => {
+    const prisma = getPrismaClient();
+    await cleanupMatterFixtures(prisma, createdMatterIds).catch(() => {});
+    await cleanupPartyFixtures(prisma, createdPartyIds).catch(() => {});
+    if (owner?.id) {
+      await deleteT04Owner(owner.id).catch(() => {});
+    }
+    await closeDbPool().catch(() => {});
+  });
+
+  test('deep-links to oldest active matter #255 on /tasks and /deadlines, saves cleanly, and flags archived matter unavailable', async ({ page }) => {
+    test.setTimeout(120_000);
+    await signInWithTotp(page, owner);
+
+    // 1. /tasks?create=1&matterId=<oldestActive>
+    await page.goto(`/tasks?create=1&matterId=${oldestActiveMatterId}`);
+    await expect(page.getByTestId('task-matter-unavailable-banner')).toHaveCount(0);
+    await expect(page.getByTestId('task-matter-select')).toHaveValue(oldestActiveMatterId);
+    await expect(page.getByTestId('task-matter-select')).toContainText(oldestActiveFileCode);
+
+    const taskTitle = `مهمة ملف ٢٥٥ ${runId}`;
+    await page.getByTestId('task-title-input').fill(taskTitle);
+    await page.getByTestId('task-submit-button').click();
+    await expect(page.getByTestId('task-status-notice')).toBeVisible();
+    await expect(page.getByText(taskTitle)).toBeVisible();
+
+    // 2. /tasks?create=1&matterId=<archived> -> unavailable banner
+    await page.goto(`/tasks?create=1&matterId=${archivedMatterId}`);
+    await expect(page.getByTestId('task-matter-unavailable-banner')).toBeVisible();
+
+    // 3. /deadlines?create=1&matterId=<oldestActive>
+    await page.goto(`/deadlines?create=1&matterId=${oldestActiveMatterId}`);
+    await expect(page.getByTestId('deadline-matter-unavailable-banner')).toHaveCount(0);
+    await expect(page.getByTestId('deadline-matter-select')).toHaveValue(oldestActiveMatterId);
+
+    const dlTitle = `ميعاد ملف ٢٥٥ ${runId}`;
+    await page.getByTestId('deadline-title-input').fill(dlTitle);
+    await page.getByTestId('save-deadline-draft-button').click();
+    await expect(page.getByTestId('deadline-status-notice')).toBeVisible();
+
+    // 4. /deadlines?create=1&matterId=<archived> -> unavailable banner
+    await page.goto(`/deadlines?create=1&matterId=${archivedMatterId}`);
+    await expect(page.getByTestId('deadline-matter-unavailable-banner')).toBeVisible();
+  });
+
+  test('searches Arabic variants, disambiguates duplicates, paginates without duplicates, guards out-of-order/error responses, retains selection, and picks doc #105', async ({ page }) => {
+    test.setTimeout(120_000);
+    await signInWithTotp(page, owner);
+    await page.goto('/tasks?create=1');
+
+    // Open searchable matter picker
+    await page.getByTestId('task-matter-select-search-toggle').click();
+    const input = page.getByTestId('task-matter-select-search-input');
+    await expect(input).toBeVisible();
+
+    // Paginate page 1 -> page 2 -> page 1 with zero duplicate option IDs
+    const readOptionIds = async () =>
+      page
+        .getByTestId('task-matter-select-listbox')
+        .locator('[role="option"]')
+        .evaluateAll((els) => els.map((e) => e.getAttribute('data-testid') ?? ''));
+
+    await expect(page.getByTestId('task-matter-select-status')).toContainText('صفحة 1');
+    const page1Ids = await readOptionIds();
+    expect(page1Ids.length).toBeGreaterThan(0);
+
+    await page.getByTestId('task-matter-select-next-page').click();
+    await expect(page.getByTestId('task-matter-select-status')).toContainText('صفحة 2');
+    const page2Ids = await readOptionIds();
+    expect(page2Ids.length).toBeGreaterThan(0);
+    expect(page1Ids.filter((id) => page2Ids.includes(id))).toEqual([]);
+
+    await page.getByTestId('task-matter-select-prev-page').click();
+    await expect(page.getByTestId('task-matter-select-status')).toContainText('صفحة 1');
+
+    // Duplicate Arabic name disambiguation
+    await input.fill(dupSearchQuery);
+    await expect(page.getByTestId(`task-matter-select-option-${dupMatterIdA}`)).toBeVisible();
+    await expect(page.getByTestId(`task-matter-select-option-${dupMatterIdB}`)).toBeVisible();
+
+    // Out-of-order response guard: delay query 1 ("slow-stale") past query 2 (normSearchQuery)
+    let releaseSlow!: () => void;
+    let slowSeen = false;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    await page.route('**/api/pickers/matters*', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get('q') === 'slow-stale-query') {
+        slowSeen = true;
+        await slowGate;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            data: {
+              items: [
+                {
+                  id: '99999999-9999-4999-8999-999999999999',
+                  fileCode: 'STALE-000',
+                  title: 'نتيجة قديمة متأخرة',
+                  status: 'ACTIVE',
+                  proceedings: [],
+                },
+              ],
+              page: 1,
+              limit: 25,
+              total: 1,
+              totalPages: 1,
+              hasMore: false,
+            },
+          }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await input.fill('slow-stale-query');
+    await expect.poll(() => slowSeen).toBe(true);
+    await input.fill(normSearchQuery);
+    await expect(page.getByTestId(`task-matter-select-option-${oldestActiveMatterId}`)).toBeVisible();
+    releaseSlow();
+    await expect(page.getByTestId('task-matter-select-listbox')).not.toContainText('نتيجة قديمة متأخرة');
+    await page.unroute('**/api/pickers/matters*');
+
+    // Select oldest active matter #255
+    await page.getByTestId(`task-matter-select-option-${oldestActiveMatterId}`).click();
+    await expect(page.getByTestId('task-matter-select')).toHaveValue(oldestActiveMatterId);
+
+    // Clear query retains selection
+    await page.getByTestId('task-matter-select-search-toggle').click();
+    await page.getByTestId('task-matter-select-search-input').fill('xyz-nonexistent');
+    await page.getByTestId('task-matter-select-clear-query').click();
+    await expect(page.getByTestId('task-matter-select')).toHaveValue(oldestActiveMatterId);
+
+    // Simulated 500 error shows alert, retains selection, and retry recovers
+    let failOnce = true;
+    await page.route('**/api/pickers/matters*', async (route) => {
+      if (failOnce) {
+        failOnce = false;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: false, code: 'INTERNAL_ERROR', error: 'تعذر البحث مؤقتاً' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await page.getByTestId('task-matter-select-next-page').click();
+    await expect(page.getByTestId('task-matter-select-error')).toBeVisible();
+    await expect(page.getByTestId('task-matter-select')).toHaveValue(oldestActiveMatterId);
+    await page.getByTestId('task-matter-select-retry').click();
+    await expect(page.getByTestId('task-matter-select-error')).toHaveCount(0);
+    await page.unroute('**/api/pickers/matters*');
+    await page.getByTestId('task-matter-select-close').click();
+
+    // Validation failure (empty title) retains selected matter
+    await page.getByTestId('task-title-input').fill('');
+    await page.getByTestId('task-submit-button').click();
+    await expect(page.getByTestId('task-form-error')).toBeVisible();
+    await expect(page.getByTestId('task-matter-select')).toHaveValue(oldestActiveMatterId);
+
+    // Select deadline source document #105 via searchable doc picker (not wiped, not labeled مؤرشف)
+    await page.goto(`/deadlines?create=1&matterId=${oldestActiveMatterId}`);
+    await expect(page.getByTestId('deadline-matter-select')).toHaveValue(oldestActiveMatterId);
+    await page.getByTestId('deadline-source-document-select-search-toggle').click();
+    await page.getByTestId('deadline-source-document-select-search-input').fill(`105`);
+    const doc105Opt = page.getByTestId(`deadline-source-document-select-option-${doc105Id}`);
+    await expect(doc105Opt).toBeVisible();
+    await expect(doc105Opt).not.toContainText('مؤرشف');
+    await doc105Opt.click();
+    const docSelect = page.getByTestId('deadline-source-document-select');
+    await expect(docSelect).toHaveValue(doc105Id);
+    await expect(docSelect.locator(`option[value="${doc105Id}"]`)).toContainText(doc105Title);
+    await expect(docSelect.locator(`option[value="${doc105Id}"]`)).not.toContainText('(مؤرشف)');
+  });
+
+  test('keyboard RTL navigation, Escape isolation inside dialog, role=status, mobile 390 overflow, and light/dark themes @responsive @a11y', async ({ page }) => {
+    test.setTimeout(120_000);
+    await signInWithTotp(page, owner);
+    await page.goto('/tasks?create=1');
+
+    const titleInput = page.getByTestId('task-title-input');
+    await titleInput.fill('مسودة مهمة لا تُرسل');
+    await page.getByTestId('task-matter-select-search-toggle').click();
+
+    const searchInput = page.getByTestId('task-matter-select-search-input');
+    await expect(searchInput).toBeFocused();
+    await expect(page.getByTestId('task-matter-select-status')).toHaveAttribute('role', 'status');
+    await expect(page.getByTestId('task-matter-select-status')).toContainText('صفحة 1');
+
+    // Light & dark themes while combobox is open
+    await toggleThemeAndAssert(page);
+
+    // Responsive overflow check (works across 390, 768, 1440 projects)
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(overflow).toBeLessThanOrEqual(1);
+
+    // ArrowDown / ArrowUp / Enter selects WITHOUT submitting form
+    await searchInput.press('ArrowDown');
+    const firstActive = page
+      .getByTestId('task-matter-select-listbox')
+      .locator('[role="option"][data-active="true"]');
+    await expect(firstActive).toHaveCount(1);
+    await searchInput.press('ArrowDown');
+    await searchInput.press('ArrowUp');
+    await searchInput.press('Enter');
+
+    await expect(page.getByTestId('task-matter-select-panel')).toHaveCount(0);
+    await expect(page.getByTestId('task-matter-select')).not.toHaveValue('');
+    // Form modal stayed open (not submitted!)
+    await expect(titleInput).toBeVisible();
+    await expect(titleInput).toHaveValue('مسودة مهمة لا تُرسل');
+
+    // Escape closes ONLY the combobox panel, keeping AccessibleDialog open
+    await page.getByTestId('task-matter-select-search-toggle').click();
+    await expect(page.getByTestId('task-matter-select-panel')).toBeVisible();
+    await page.getByTestId('task-matter-select-search-input').press('Escape');
+    await expect(page.getByTestId('task-matter-select-panel')).toHaveCount(0);
+    await expect(titleInput).toBeVisible();
+    await expect(titleInput).toHaveValue('مسودة مهمة لا تُرسل');
+  });
+});

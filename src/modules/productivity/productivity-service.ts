@@ -6,6 +6,11 @@ import { assertAuthorized, authorize } from '@/modules/identity/authorize';
 import { assertWritesAllowed, assertWritesAllowedInTx } from '@/modules/operations/backup-gate';
 import { recordAuditEvent } from '@/lib/audit';
 import {
+  listPickerProductivityMatters,
+  resolvePickerProductivityMatter,
+} from '@/modules/pickers/picker-service';
+import { MAX_PICKER_LIMIT } from '@/modules/pickers/picker-types';
+import {
   cancelSourceReminderJobs,
   enqueueSourceReminderJob,
   listEnabledRulesForEventType,
@@ -2079,45 +2084,22 @@ export async function getTodayOverview(
   };
 }
 
-export async function listSelectableMatters(actor: Actor): Promise<SelectableMatterOptionDTO[]> {
-  assertActorAuthorized(actor, 'READ_CLIENT_DATA');
-
-  const matters = await prisma.matter.findMany({
-    where: {
-      archivedAt: null,
-      status: { not: 'ARCHIVED' },
-    },
-    select: {
-      id: true,
-      fileCode: true,
-      title: true,
-      status: true,
-      proceedings: {
-        where: { archivedAt: null },
-        select: {
-          id: true,
-          courtId: true,
-          numberText: true,
-          yearLabel: true,
-          court: { select: { name: true } },
-        },
-        orderBy: { createdAt: 'asc' },
-      },
-    },
-    orderBy: [{ updatedAt: 'desc' }, { fileCode: 'asc' }],
-    take: 200,
+export async function listSelectableMatters(
+  actor: Actor,
+  options?: { matterId?: string; q?: string; page?: number; limit?: number }
+): Promise<SelectableMatterOptionDTO[]> {
+  const limit = Math.min(options?.limit ?? MAX_PICKER_LIMIT, MAX_PICKER_LIMIT);
+  const pageRes = await listPickerProductivityMatters(actor, {
+    ...(options?.q !== undefined ? { q: options.q } : {}),
+    ...(options?.page !== undefined ? { page: options.page } : {}),
+    limit,
   });
-
-  return matters.map((m) => ({
-    id: m.id,
-    fileCode: m.fileCode,
-    title: m.title,
-    status: m.status,
-    proceedings: m.proceedings.map((p) => ({
-      id: p.id,
-      label: buildProceedingLabel(p)!,
-      courtId: p.courtId,
-      courtName: p.court.name,
-    })),
-  }));
+  const items: SelectableMatterOptionDTO[] = [...pageRes.items];
+  if (options?.matterId && !items.some((m) => m.id === options.matterId)) {
+    const resolved = await resolvePickerProductivityMatter(actor, options.matterId);
+    if (resolved.item) {
+      items.unshift(resolved.item);
+    }
+  }
+  return items;
 }

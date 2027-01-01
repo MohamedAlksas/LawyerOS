@@ -6,6 +6,13 @@ import { formatCairoInstantArabic } from '@/lib/cairo-date';
 import { EgpAmount, useMaskedMoney } from '@/components/finance/finance-ui-helpers';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
 import { ArabicDateRangeField } from '@/components/ui/arabic-date-range-picker';
+import { SearchableRecordPicker } from '@/components/ui/searchable-record-picker';
+import type {
+  CourtPickerItemDTO,
+  PartyPickerItemDTO,
+  ReceiptPickerItemDTO,
+  ReportMatterPickerItemDTO,
+} from '@/modules/pickers/picker-types';
 import type {
   ExportFormat,
   ExportJobDTO,
@@ -41,16 +48,23 @@ interface MatterOption {
   id: string;
   fileCode: string;
   title: string;
+  status?: string;
+  archived?: boolean;
+  primaryClientName?: string | null;
 }
 
 interface CourtOption {
   id: string;
   nameAr: string;
+  code?: string | null;
+  isActive?: boolean;
 }
 
 interface PartyOption {
   id: string;
   name: string;
+  archived?: boolean;
+  primaryMatterFileCode?: string | null;
 }
 
 interface ReceiptOption {
@@ -58,6 +72,7 @@ interface ReceiptOption {
   receiptNumber: string;
   payerName: string;
   amountPiastres: string;
+  issuedAt?: string;
 }
 
 export interface ReportsWorkspaceProps {
@@ -75,6 +90,12 @@ export interface ReportsWorkspaceProps {
   courts: CourtOption[];
   parties: PartyOption[];
   receipts: ReceiptOption[];
+  initialTotals?: {
+    matters: number;
+    courts: number;
+    parties: number;
+    receipts: number;
+  };
   initialJobs: ExportJobDTO[];
 }
 
@@ -176,8 +197,49 @@ export function ReportsWorkspace({
   courts,
   parties,
   receipts,
+  initialTotals,
   initialJobs,
 }: ReportsWorkspaceProps) {
+  const [extraMattersById, setExtraMattersById] = useState<Record<string, MatterOption>>({});
+  const [extraCourtsById, setExtraCourtsById] = useState<Record<string, CourtOption>>({});
+  const [extraPartiesById, setExtraPartiesById] = useState<Record<string, PartyOption>>({});
+  const [extraReceiptsById, setExtraReceiptsById] = useState<Record<string, ReceiptOption>>({});
+
+  const knownMatters = useMemo(() => {
+    const map = new Map<string, MatterOption>();
+    for (const m of matters) map.set(m.id, m);
+    for (const [id, m] of Object.entries(extraMattersById)) {
+      if (!map.has(id)) map.set(id, m);
+    }
+    return Array.from(map.values());
+  }, [matters, extraMattersById]);
+
+  const knownCourts = useMemo(() => {
+    const map = new Map<string, CourtOption>();
+    for (const c of courts) map.set(c.id, c);
+    for (const [id, c] of Object.entries(extraCourtsById)) {
+      if (!map.has(id)) map.set(id, c);
+    }
+    return Array.from(map.values());
+  }, [courts, extraCourtsById]);
+
+  const knownParties = useMemo(() => {
+    const map = new Map<string, PartyOption>();
+    for (const p of parties) map.set(p.id, p);
+    for (const [id, p] of Object.entries(extraPartiesById)) {
+      if (!map.has(id)) map.set(id, p);
+    }
+    return Array.from(map.values());
+  }, [parties, extraPartiesById]);
+
+  const knownReceipts = useMemo(() => {
+    const map = new Map<string, ReceiptOption>();
+    for (const r of receipts) map.set(r.id, r);
+    for (const [id, r] of Object.entries(extraReceiptsById)) {
+      if (!map.has(id)) map.set(id, r);
+    }
+    return Array.from(map.values());
+  }, [receipts, extraReceiptsById]);
   const [reportType, setReportType] = useState<ExportReportType>(initialReportType);
   const [hearingDateFrom, setHearingDateFrom] = useState<string>(
     initialReportType === 'HEARING_LIST' ? initialDateFrom || defaultWeekStart : defaultWeekStart
@@ -963,101 +1025,191 @@ export function ReportsWorkspace({
             )}
 
             {showMatterPicker && (
-              <label className="block space-y-1 text-sm">
-                <span className="font-semibold text-[#182E2A]">
+              <div className="block space-y-1 text-sm min-w-0">
+                <label htmlFor="reports-filter-matter-id" className="block font-semibold text-[#182E2A]">
                   القضية{' '}
                   {reportType === 'MATTER_SUMMARY' || reportType === 'MATTER_ARCHIVE_ZIP'
                     ? '(مطلوب)'
                     : '(اختياري)'}
-                </span>
-                <select
-                  data-testid="filter-matter-id"
+                </label>
+                <SearchableRecordPicker<MatterOption | ReportMatterPickerItemDTO>
+                  id="reports-filter-matter-id"
+                  testId="filter-matter-id"
+                  endpoint={
+                    reportType === 'HEARING_LIST'
+                      ? '/api/pickers/matters?context=reports_active'
+                      : '/api/pickers/matters?context=reports_all'
+                  }
+                  label="تصفية التقرير حسب القضية"
                   value={matterId}
-                  onChange={(e) => {
-                    if (e.target.value === matterId) return;
+                  options={knownMatters}
+                  initialTotal={initialTotals?.matters}
+                  allowEmpty
+                  emptyLabel="— اختر القضية —"
+                  selectClassName="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                  searchPlaceholder="ابحث برقم الملف أو العنوان أو الموكل..."
+                  renderOptionLabel={(m) =>
+                    `${m.fileCode} — ${m.title}${m.archived === true || m.status === 'ARCHIVED' ? ' (مؤرشف)' : ''}`
+                  }
+                  mapItem={(m) => ({
+                    id: m.id,
+                    code: m.fileCode,
+                    label: m.title,
+                    secondaryLabel: m.primaryClientName ?? undefined,
+                    archived: m.archived === true || m.status === 'ARCHIVED',
+                  })}
+                  onChangeValue={(nextId) => {
+                    if (nextId === matterId) return;
                     invalidatePreviewScope();
-                    setMatterId(e.target.value);
+                    setMatterId(nextId);
                   }}
-                  className="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
-                >
-                  <option value="">— اختر القضية —</option>
-                  {matters.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.fileCode} — {m.title}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  onSelect={(item) => {
+                    const nextId = item?.id ?? '';
+                    if (item) {
+                      setExtraMattersById((prev) => ({ ...prev, [item.id]: item }));
+                    }
+                    if (nextId !== matterId) {
+                      invalidatePreviewScope();
+                      setMatterId(nextId);
+                    }
+                  }}
+                />
+              </div>
             )}
 
             {showCourtPicker && (
-              <label className="block space-y-1 text-sm">
-                <span className="font-semibold text-[#182E2A]">المحكمة (اختياري)</span>
-                <select
-                  data-testid="filter-court-id"
+              <div className="block space-y-1 text-sm min-w-0">
+                <label htmlFor="reports-filter-court-id" className="block font-semibold text-[#182E2A]">
+                  المحكمة (اختياري)
+                </label>
+                <SearchableRecordPicker<CourtOption | CourtPickerItemDTO>
+                  id="reports-filter-court-id"
+                  testId="filter-court-id"
+                  endpoint="/api/pickers/courts?context=reports&includeInactive=false"
+                  label="تصفية التقرير حسب المحكمة"
                   value={courtId}
-                  onChange={(e) => {
-                    if (e.target.value === courtId) return;
+                  options={knownCourts}
+                  initialTotal={initialTotals?.courts}
+                  allowEmpty
+                  emptyLabel="كل المحاكم"
+                  selectClassName="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                  searchPlaceholder="ابحث باسم المحكمة أو الكود..."
+                  renderOptionLabel={(c) =>
+                    `${c.nameAr}${c.isActive === false ? ' (غير نشطة)' : ''}`
+                  }
+                  mapItem={(c) => ({
+                    id: c.id,
+                    code: c.code ?? undefined,
+                    label: c.nameAr,
+                    inactive: c.isActive === false,
+                  })}
+                  onChangeValue={(nextId) => {
+                    if (nextId === courtId) return;
                     invalidatePreviewScope();
-                    setCourtId(e.target.value);
+                    setCourtId(nextId);
                   }}
-                  className="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
-                >
-                  <option value="">كل المحاكم</option>
-                  {courts.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.nameAr}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  onSelect={(item) => {
+                    const nextId = item?.id ?? '';
+                    if (item) {
+                      setExtraCourtsById((prev) => ({ ...prev, [item.id]: item }));
+                    }
+                    if (nextId !== courtId) {
+                      invalidatePreviewScope();
+                      setCourtId(nextId);
+                    }
+                  }}
+                />
+              </div>
             )}
 
             {showPartyPicker && (
-              <label className="block space-y-1 text-sm">
-                <span className="font-semibold text-[#182E2A]">الموكل (اختياري)</span>
-                <select
-                  data-testid="filter-party-id"
+              <div className="block space-y-1 text-sm min-w-0">
+                <label htmlFor="reports-filter-party-id" className="block font-semibold text-[#182E2A]">
+                  الموكل (اختياري)
+                </label>
+                <SearchableRecordPicker<PartyOption | PartyPickerItemDTO>
+                  id="reports-filter-party-id"
+                  testId="filter-party-id"
+                  endpoint="/api/pickers/parties?context=reports_client&includeArchived=true"
+                  label="تصفية التقرير حسب الموكل"
                   value={partyId}
-                  onChange={(e) => {
-                    if (e.target.value === partyId) return;
+                  options={knownParties}
+                  initialTotal={initialTotals?.parties}
+                  allowEmpty
+                  emptyLabel="— اختر الموكل —"
+                  selectClassName="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                  searchPlaceholder="ابحث باسم الموكل..."
+                  renderOptionLabel={(p) =>
+                    `${p.name}${p.archived === true ? ' (مؤرشف)' : ''}`
+                  }
+                  mapItem={(p) => ({
+                    id: p.id,
+                    label: p.name,
+                    secondaryLabel: p.primaryMatterFileCode ?? undefined,
+                    archived: p.archived === true,
+                  })}
+                  onChangeValue={(nextId) => {
+                    if (nextId === partyId) return;
                     invalidatePreviewScope();
-                    setPartyId(e.target.value);
+                    setPartyId(nextId);
                   }}
-                  className="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
-                >
-                  <option value="">— اختر الموكل —</option>
-                  {parties.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  onSelect={(item) => {
+                    const nextId = item?.id ?? '';
+                    if (item) {
+                      setExtraPartiesById((prev) => ({ ...prev, [item.id]: item }));
+                    }
+                    if (nextId !== partyId) {
+                      invalidatePreviewScope();
+                      setPartyId(nextId);
+                    }
+                  }}
+                />
+              </div>
             )}
 
             {showReceiptPicker && (
-              <label className="block space-y-1 text-sm sm:col-span-2">
-                <span className="font-semibold text-[#182E2A]">الإيصال الإداري (مطلوب)</span>
-                <select
-                  data-testid="filter-receipt-id"
+              <div className="block space-y-1 text-sm sm:col-span-2 min-w-0">
+                <label htmlFor="reports-filter-receipt-id" className="block font-semibold text-[#182E2A]">
+                  الإيصال الإداري (مطلوب)
+                </label>
+                <SearchableRecordPicker<ReceiptOption | ReceiptPickerItemDTO>
+                  id="reports-filter-receipt-id"
+                  testId="filter-receipt-id"
+                  endpoint="/api/pickers/receipts"
+                  label="الإيصال الإداري"
                   value={receiptId}
-                  onChange={(e) => {
-                    if (e.target.value === receiptId) return;
+                  options={knownReceipts}
+                  initialTotal={initialTotals?.receipts}
+                  allowEmpty
+                  emptyLabel="— اختر الإيصال —"
+                  selectClassName="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                  searchPlaceholder="ابحث برقم الإيصال أو اسم الدافع..."
+                  renderOptionLabel={(r) =>
+                    `${r.receiptNumber} — ${r.payerName} (${formatMoney(r.amountPiastres, { showZeroDecimals: true })})`
+                  }
+                  mapItem={(r) => ({
+                    id: r.id,
+                    code: r.receiptNumber,
+                    label: r.payerName,
+                    secondaryLabel: formatMoney(r.amountPiastres, { showZeroDecimals: true }),
+                  })}
+                  onChangeValue={(nextId) => {
+                    if (nextId === receiptId) return;
                     invalidatePreviewScope();
-                    setReceiptId(e.target.value);
+                    setReceiptId(nextId);
                   }}
-                  className="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
-                >
-                  <option value="">— اختر الإيصال —</option>
-                  {receipts.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.receiptNumber} — {r.payerName} (
-                      {formatMoney(r.amountPiastres, { showZeroDecimals: true })})
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  onSelect={(item) => {
+                    const nextId = item?.id ?? '';
+                    if (item) {
+                      setExtraReceiptsById((prev) => ({ ...prev, [item.id]: item }));
+                    }
+                    if (nextId !== receiptId) {
+                      invalidatePreviewScope();
+                      setReceiptId(nextId);
+                    }
+                  }}
+                />
+              </div>
             )}
           </div>
 

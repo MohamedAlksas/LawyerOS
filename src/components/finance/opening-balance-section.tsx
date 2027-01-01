@@ -16,6 +16,7 @@ import {
 } from '@/components/productivity/productivity-ui-types';
 import { IconCheck, IconRefresh, IconWarning } from '@/components/stitch-icons';
 import { ArabicDateField } from '@/components/ui/arabic-date-picker';
+import { SearchableRecordPicker } from '@/components/ui/searchable-record-picker';
 
 function createClientIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -50,12 +51,29 @@ export function OpeningBalanceSection({
   const SectionHeading = headingLevel;
   const { formatMoney } = useMaskedMoney();
   const effectiveDefaultMatterId = lockedMatterId ?? defaultMatterId;
+  const [extraMattersById, setExtraMattersById] = useState<
+    Record<string, SelectableFinanceMatterDTO & { archived?: boolean }>
+  >({});
+
+  const knownMatters = useMemo(() => {
+    const map = new Map<string, SelectableFinanceMatterDTO & { archived?: boolean }>();
+    for (const m of selectableMatters) {
+      map.set(m.matterId, { ...m, archived: m.status === 'ARCHIVED' });
+    }
+    for (const [id, m] of Object.entries(extraMattersById)) {
+      if (!map.has(id)) {
+        map.set(id, m);
+      }
+    }
+    return Array.from(map.values());
+  }, [selectableMatters, extraMattersById]);
+
   const initialMatter = useMemo(
     () =>
-      selectableMatters.find((m) => m.matterId === effectiveDefaultMatterId) ??
-      selectableMatters[0] ??
+      knownMatters.find((m) => m.matterId === effectiveDefaultMatterId) ??
+      knownMatters[0] ??
       null,
-    [selectableMatters, effectiveDefaultMatterId]
+    [knownMatters, effectiveDefaultMatterId]
   );
 
   const [matterId, setMatterId] = useState(initialMatter?.matterId ?? '');
@@ -87,8 +105,8 @@ export function OpeningBalanceSection({
   const errorAlertRef = useRef<HTMLDivElement | null>(null);
 
   const selectedMatter = useMemo(
-    () => selectableMatters.find((m) => m.matterId === matterId) ?? null,
-    [selectableMatters, matterId]
+    () => knownMatters.find((m) => m.matterId === matterId) ?? null,
+    [knownMatters, matterId]
   );
 
   useEffect(() => {
@@ -150,8 +168,8 @@ export function OpeningBalanceSection({
   const effectiveMatterId =
     matterId && selectedMatter ? matterId : (initialMatter?.matterId ?? '');
   const effectiveMatter = useMemo(
-    () => selectableMatters.find((m) => m.matterId === effectiveMatterId) ?? null,
-    [selectableMatters, effectiveMatterId]
+    () => knownMatters.find((m) => m.matterId === effectiveMatterId) ?? null,
+    [knownMatters, effectiveMatterId]
   );
   const effectiveClientMatterPartyId =
     clientMatterPartyId &&
@@ -351,29 +369,49 @@ export function OpeningBalanceSection({
             <label htmlFor="open-matter" className="block text-sm font-semibold text-[#182E2A] mb-1">
               ملف القضية
             </label>
-            <select
+            <SearchableRecordPicker<SelectableFinanceMatterDTO & { archived?: boolean }>
               id="open-matter"
-              data-testid="opening-matter-select"
-              disabled={Boolean(lockedMatterId) || isSubmitting || frozenPayload !== null}
+              testId="opening-matter-select"
+              endpoint="/api/pickers/matters?context=finance_write"
+              label="ملف القضية للرصيد الافتتاحي"
               value={effectiveMatterId}
-              onChange={(e) => {
-                const next = selectableMatters.find((m) => m.matterId === e.target.value);
-                setMatterId(e.target.value);
+              options={
+                lockedMatterId
+                  ? knownMatters.filter((m) => m.matterId === lockedMatterId)
+                  : knownMatters
+              }
+              allowEmpty={knownMatters.length === 0}
+              emptyLabel="اختر الملف..."
+              disabled={Boolean(lockedMatterId) || isSubmitting || frozenPayload !== null}
+              selectClassName="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              searchPlaceholder="ابحث برقم الملف أو العنوان أو الموكل..."
+              renderOptionLabel={(m) => `${m.fileCode} — ${m.title}`}
+              mapItem={(m) => ({
+                id: m.matterId,
+                code: m.fileCode,
+                label: m.title,
+                secondaryLabel: m.clients[0]?.partyName,
+                archived: m.status === 'ARCHIVED' || m.archived === true,
+              })}
+              onChangeValue={(nextId) => {
+                const next = knownMatters.find((m) => m.matterId === nextId);
+                setMatterId(nextId);
                 setClientMatterPartyId(next?.clients[0]?.clientMatterPartyId ?? '');
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
-            >
-              {selectableMatters.length === 0 && <option value="">اختر الملف...</option>}
-              {(lockedMatterId
-                ? selectableMatters.filter((m) => m.matterId === lockedMatterId)
-                : selectableMatters
-              ).map((m) => (
-                <option key={m.matterId} value={m.matterId}>
-                  {m.fileCode} — {m.title}
-                </option>
-              ))}
-            </select>
+              onSelect={(item) => {
+                if (item) {
+                  setExtraMattersById((prev) => ({ ...prev, [item.matterId]: item }));
+                  setMatterId(item.matterId);
+                  setClientMatterPartyId(item.clients[0]?.clientMatterPartyId ?? '');
+                } else {
+                  setMatterId('');
+                  setClientMatterPartyId('');
+                }
+                setFrozenPayload(null);
+              }}
+              onAuthError={() => setSessionExpired(true)}
+            />
           </div>
 
           <div>

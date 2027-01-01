@@ -20,6 +20,12 @@ import { assertAuthorized, authorize } from '@/modules/identity/authorize';
 import { assertWritesAllowed, assertWritesAllowedInTx } from '@/modules/operations/backup-gate';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { getCairoYear } from '@/modules/matters/file-code-allocator';
+import {
+  queryFinanceMattersPage,
+  queryPartiesPage,
+  resolveFinanceMatterById,
+} from '@/modules/pickers/picker-queries';
+import { MAX_PICKER_LIMIT } from '@/modules/pickers/picker-types';
 import { allocateReceiptNumber } from './receipt-allocator';
 import {
   ADMINISTRATIVE_RECEIPT_NOTICE_AR,
@@ -1686,12 +1692,14 @@ async function computeMatterFinanceSummaryInternal(
       ? matter.documents.map((d) => ({ id: d.id, title: d.title }))
       : [];
 
-  const selectableParties = await tx.party.findMany({
-    where: { archivedAt: null },
-    select: { id: true, name: true },
-    orderBy: [{ updatedAt: 'desc' }, { name: 'asc' }],
-    take: 100,
-  });
+  const selectablePartiesPage = await queryPartiesPage(
+    { context: 'finance_payer', includeArchived: false, page: 1, limit: MAX_PICKER_LIMIT },
+    { prisma: tx as unknown as PrismaClient }
+  );
+  const selectableParties = selectablePartiesPage.items.map((p) => ({
+    id: p.id,
+    name: p.name,
+  }));
 
   return {
     matterId: matter.id,
@@ -2032,7 +2040,7 @@ export async function approveFeeAgreement(
       }
 
       const matters = await tx.$queryRaw<Array<{ id: string; status: string; archivedAt: Date | null }>>`
-        SELECT "id", "status", "archivedAt" FROM public."matter" WHERE "id" = ${scope.matter_id} FOR UPDATE
+        SELECT "id", "status", "archivedAt" FROM public."matter" WHERE "id" = ${scope.matter_id} AND "trashed_at" IS NULL FOR UPDATE
       `;
       const matter = matters[0];
       if (!matter) {
@@ -2112,6 +2120,7 @@ export async function approveFeeAgreement(
         SELECT "id", "archivedAt"
         FROM public."party"
         WHERE "id" = ${clientLink.partyId}
+          AND "trashed_at" IS NULL
         FOR SHARE
       `;
       const party = clientPartyRows[0];
@@ -2358,6 +2367,7 @@ async function lockMatterAndClientAndParties(
     SELECT "id", "name", "archivedAt"
     FROM public."party"
     WHERE "id" = ANY(${sortedPartyIds}::text[])
+      AND "trashed_at" IS NULL
     ORDER BY "id" ASC
     FOR SHARE
   `;
@@ -2407,6 +2417,7 @@ async function lockProceedingAndEvidence(
       SELECT "id", "matterId", "archivedAt"
       FROM public."proceeding"
       WHERE "id" = ${params.proceedingId}
+        AND "trashed_at" IS NULL
       FOR SHARE
     `;
     const proc = procRows[0];
@@ -5016,6 +5027,7 @@ async function postMixedReceiptInternal(
         SELECT "id", "fileCode", "title", "status"::text AS status, "archivedAt"
         FROM public."matter"
         WHERE "id" = ANY(${distinctMatterIds}::text[])
+          AND "trashed_at" IS NULL
         ORDER BY "id" ASC
         FOR UPDATE
       `;
@@ -5063,6 +5075,7 @@ async function postMixedReceiptInternal(
         SELECT "id", "name", "archivedAt"
         FROM public."party"
         WHERE "id" = ANY(${distinctPartyIds}::text[])
+          AND "trashed_at" IS NULL
         ORDER BY "id" ASC
         FOR SHARE
       `;
@@ -6704,70 +6717,41 @@ export async function listFinanceOverview(
         );
       }
 
-      const selectableMatterSelect = {
-        id: true,
-        fileCode: true,
-        title: true,
-        status: true,
-        parties: {
-          where: { role: 'CLIENT', party: { archivedAt: null } },
-          select: {
-            id: true,
-            partyId: true,
-            isPrimaryContact: true,
-            billingEnabled: true,
-            party: { select: { name: true } },
-          },
-          orderBy: [{ isPrimaryContact: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
-        },
-      } satisfies Prisma.MatterSelect;
+      const txPrisma = tx as unknown as PrismaClient;
+      const matterPage = await queryFinanceMattersPage(
+        { context: 'finance_write', page: 1, limit: MAX_PICKER_LIMIT },
+        { prisma: txPrisma }
+      );
+      const selectableMatters: SelectableFinanceMatterDTO[] = [...matterPage.items];
 
-      const matterRows = await tx.matter.findMany({
-        where: {
-          archivedAt: null,
-          status: { not: 'ARCHIVED' },
-          parties: { some: { role: 'CLIENT', party: { archivedAt: null } } },
-        },
-        select: selectableMatterSelect,
-        orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
-        take: 100,
-      });
-
-      if (params.matterId && !matterRows.some((m) => m.id === params.matterId)) {
-        const requestedMatter = await tx.matter.findFirst({
-          where: {
-            id: params.matterId,
-            archivedAt: null,
-            status: { not: 'ARCHIVED' },
-            parties: { some: { role: 'CLIENT', party: { archivedAt: null } } },
-          },
-          select: selectableMatterSelect,
+      if (params.matterId && !selectableMatters.some((m) => m.matterId === params.matterId)) {
+        const resolvedMatter = await resolveFinanceMatterById(params.matterId, 'finance_write', {
+          prisma: txPrisma,
         });
-        if (requestedMatter) {
-          matterRows.unshift(requestedMatter);
+        if (resolvedMatter.item) {
+          selectableMatters.unshift(resolvedMatter.item);
         }
       }
 
-      const selectableMatters: SelectableFinanceMatterDTO[] = matterRows.map((m) => ({
-        matterId: m.id,
-        fileCode: m.fileCode,
-        title: m.title,
-        status: m.status,
-        clients: m.parties.map((p) => ({
-          clientMatterPartyId: p.id,
-          partyId: p.partyId,
-          partyName: p.party.name,
-          isPrimaryContact: p.isPrimaryContact,
-          billingEnabled: p.billingEnabled,
-        })),
-      }));
-
-      const selectableParties = await tx.party.findMany({
-        where: { archivedAt: null },
-        select: { id: true, name: true },
-        orderBy: [{ updatedAt: 'desc' }, { name: 'asc' }],
-        take: 100,
-      });
+      const partiesPage = await queryPartiesPage(
+        { context: 'finance_payer', includeArchived: false, page: 1, limit: MAX_PICKER_LIMIT },
+        { prisma: txPrisma }
+      );
+      const selectableParties: Array<{ id: string; name: string }> = partiesPage.items.map(
+        (p) => ({
+          id: p.id,
+          name: p.name,
+        })
+      );
+      if (params.partyId && !selectableParties.some((p) => p.id === params.partyId)) {
+        const requestedParty = await tx.party.findFirst({
+          where: { id: params.partyId, trashedAt: null },
+          select: { id: true, name: true },
+        });
+        if (requestedParty) {
+          selectableParties.unshift(requestedParty);
+        }
+      }
 
       const qRaw = params.q?.trim() ?? '';
       const qDigits = qRaw ? normalizeArabicDigits(qRaw) : '';
