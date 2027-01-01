@@ -9,6 +9,7 @@ import {
   buildGenerationManifest as buildGenerationManifestRaw,
   createEmptyStatusLedger,
   createOpaqueGenerationId,
+  evaluateTargetFreshness,
   readStatusLedger as readStatusLedgerRaw,
   redactReplicationSecrets,
   sha256Buffer,
@@ -1105,9 +1106,9 @@ describe('T20 Google OAuth bootstrap, Africa/Cairo scheduler, Telegram alerts, a
     expect(dedupEval.toSend.length).toBe(0);
 
     const healthy = updateTargetStatus(
-      updateTargetStatus(ledger, 'local', { lastDeliveredAt: '2026-11-01T00:00:00.000Z', lastStatus: 'HEALTHY' }, { now: '2026-11-01T00:00:00.000Z' }),
+      updateTargetStatus(ledger, 'local', { lastDeliveredAt: '2026-11-01T00:00:00.000Z', lastDeliveredSnapshotAt: '2026-11-01T00:00:00.000Z', lastStatus: 'HEALTHY' }, { now: '2026-11-01T00:00:00.000Z' }),
       'oci_object_storage',
-      { lastDeliveredAt: '2026-11-01T00:00:00.000Z', lastStatus: 'HEALTHY' },
+      { lastDeliveredAt: '2026-11-01T00:00:00.000Z', lastDeliveredSnapshotAt: '2026-11-01T00:00:00.000Z', lastStatus: 'HEALTHY' },
       { now: '2026-11-01T00:00:00.000Z' }
     );
     const recEval = evaluateReplicationAlerts({
@@ -1198,6 +1199,136 @@ describe('R1-01 OCI live integrity verification, repair, and budget reconciliati
     }));
     return makeFakeResticRepo(root, packs);
   }
+
+  it('keeps a 48h recovery point overdue after repeated successful OCI deliveries and a failed publisher', async () => {
+    const dir = makeTempDir();
+    const { repoDir } = makePackRepo(dir, 1);
+    const exportDir = path.join(dir, 'export');
+    const statusLedgerPath = path.join(dir, 'status.json');
+    const snapshot = '2026-11-01T00:00:00.000Z';
+    const wk = { accessKeyId: 'synthetic-w', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+    const rk = { accessKeyId: 'synthetic-r', secretAccessKey: crypto.randomBytes(16).toString('hex') };
+    const oci = await startOciObjectStorageDouble({ writerKey: wk, readerKey: rk });
+    try {
+      const gen = await publishLocalGeneration({
+        repoDir, exportDir, backupSetId: 'drill:local:t20', backupHostId: 'h1',
+        sourceBackupId: 'bkp-a1', resticSnapshotId: '11111111', snapshotConsistentAt: snapshot,
+        appReleaseVersion: relVer, gitRevision: gitRev, hmacKey, statusLedgerPath,
+      });
+      for (const hour of [0, 1]) {
+        const now = new Date(Date.parse(snapshot) + (48 + hour) * 3600000).toISOString();
+        const result = await replicateGenerationToOci({
+          ociConfig: { namespace: 'ns1', bucketName: oci.bucket, region: 'me-jeddah-1',
+            identityRole: 'backup-writer', endpointOverride: oci.url, allowLoopbackEndpoint: true },
+          ...wk, exportDir, generationId: gen.generationId, hmacKey, requireHmac: true,
+          statusLedgerPath, cloudReplicationEnabled: true, tenancyTier: 'ALWAYS_FREE_ONLY',
+          paygUpgraded: false, usageSnapshot: makeFreshUsageSnapshot({ capturedAtUtc: now }), now: () => now,
+        });
+        expect(result.ok).toBe(true);
+        const ledger = readStatusLedger(statusLedgerPath);
+        expect(ledger.targets.local.lastDeliveredSnapshotAt).toBe(snapshot);
+        const failed = updateTargetStatus(ledger, 'local', { lastStatus: 'FAILED' }, { now });
+        expect(failed.targets.oci_object_storage).toMatchObject({
+          lastDeliveredAt: now, lastDeliveredSnapshotAt: snapshot, ageHours: 48 + hour,
+          deliveryAgeHours: 0, stale: true, currentHealth: 'DEGRADED', verifiedReadData: false,
+        });
+        expect(evaluateReplicationAlerts({ ledger: failed, now }).toSend).toContainEqual(
+          expect.objectContaining({ code: 'REPLICA_STALE', target: 'oci_object_storage' })
+        );
+      }
+    } finally {
+      await oci.close();
+    }
+  });
+
+  it('treats legacy delivery-only records as unknown and preserves the last snapshot on blocks', () => {
+    const now = '2026-11-03T00:00:00.000Z';
+    const target = 'oci_object_storage';
+    const old = createEmptyStatusLedger({ now });
+    const entry = (old.targets as Record<string, Record<string, unknown>>)[target]!;
+    Object.assign(entry, { lastDeliveredAt: now, stale: false });
+    Reflect.deleteProperty(entry, 'lastDeliveredSnapshotAt');
+    const file = path.join(makeTempDir(), 'legacy.json');
+    fs.writeFileSync(file, JSON.stringify(old));
+    const legacy = readStatusLedger(file);
+    expect(evaluateTargetFreshness(legacy, target, { now: new Date(now) })).toMatchObject({
+      ageHours: null, deliveryAgeHours: 0, stale: true,
+    });
+    const snapshot = '2026-11-02T00:00:00.000Z';
+    const good = updateTargetStatus(legacy, target, {
+      lastStatus: 'HEALTHY', lastDeliveredAt: now, lastDeliveredSnapshotAt: snapshot,
+    }, { now });
+    expect(evaluateTargetFreshness(good, target, { now: new Date(now) }).stale).toBe(false);
+    for (const lastStatus of ['FAILED', 'INTEGRITY_BLOCKED', 'BUDGET_BLOCKED', 'DISABLED']) {
+      const failed = updateTargetStatus(good, target, {
+        lastStatus, lastDeliveredAt: null, lastDeliveredSnapshotAt: now, stale: false, ageHours: 0,
+      }, { now: '2026-11-03T00:00:00.001Z' });
+      expect(failed.targets[target]).toMatchObject({ lastDeliveredAt: now, lastDeliveredSnapshotAt: snapshot, stale: true });
+    }
+    const skew = updateTargetStatus(good, target, {
+      lastStatus: 'HEALTHY', lastDeliveredAt: now, lastDeliveredSnapshotAt: '2026-11-03T01:00:00.000Z',
+    }, { now });
+    expect(evaluateTargetFreshness(skew, target, { now: new Date(now) })).toMatchObject({ stale: true, clockSkewDetected: true });
+  });
+
+  it('bounds inventory memory for 64 MiB of unchanged packs and rechecks the selected upload after LIST', async () => {
+    const dir = makeTempDir();
+    const { repoDir } = makePackRepo(dir, 1);
+    const exportDir = path.join(dir, 'export');
+    const remote = new Map<string, { key: string; etag: string; sizeBytes: number; metadata: { sha256: string } }>();
+    const pack = Buffer.alloc(2 * 1024 * 1024);
+    for (let i = 0; i < 32; ++i) {
+      pack.writeInt32LE(i);
+      const sha256 = sha256Buffer(pack);
+      const subdir = sha256.slice(0, 2);
+      fs.mkdirSync(path.join(repoDir, 'data', subdir), { recursive: true });
+      fs.writeFileSync(path.join(repoDir, 'data', subdir, sha256), pack);
+      const key = 'repo/data/' + subdir + '/' + sha256;
+      remote.set(key, { key, etag: crypto.createHash('md5').update(pack).digest('hex'),
+        sizeBytes: pack.length, metadata: { sha256 } });
+    }
+    const gen = await publishLocalGeneration({
+      repoDir, exportDir, backupSetId: 'drill:local:t20', backupHostId: 'h1',
+      sourceBackupId: 'bkp-a1', resticSnapshotId: '11111111', snapshotConsistentAt: '2026-11-01T00:00:00.000Z',
+      appReleaseVersion: relVer, gitRevision: gitRev,
+    });
+    let mutate = false;
+    let atList = 0;
+    const puts: string[] = [];
+    const client = {
+      getMetrics: () => ({ apiRequests: { total: 0 }, uploadBytes: 0, downloadBytes: 0, retryCount: 0 }),
+      listObjectsV2: async () => {
+        atList = process.memoryUsage().arrayBuffers;
+        if (mutate) {
+          const config = path.join(exportDir, 'repo', 'config');
+          fs.writeFileSync(config, Buffer.alloc(fs.statSync(config).size, 1));
+        }
+        return { contents: Array.from(remote.values()), isTruncated: false };
+      },
+      headObject: async (key: string) => ({ exists: true, ...remote.get(key) }),
+      putObject: async (key: string, bytes: Buffer) => {
+        puts.push(key);
+        return { etag: crypto.createHash('md5').update(bytes).digest('hex') };
+      },
+    };
+    const run = () => replicateGenerationToOci({
+      ociConfig: { namespace: 'ns1', bucketName: 'synthetic-test', region: 'me-jeddah-1', identityRole: 'backup-writer' },
+      exportDir, generationId: gen.generationId, s3Client: client, cloudReplicationEnabled: true,
+      tenancyTier: 'ALWAYS_FREE_ONLY', paygUpgraded: false, usageSnapshot: makeFreshUsageSnapshot(),
+      now: () => '2026-11-01T00:00:00.000Z',
+    });
+    const initial = process.memoryUsage().arrayBuffers;
+    const result = await run();
+    expect(result.ok).toBe(true);
+    expect(atList - initial).toBeLessThan(16 * 1024 * 1024);
+    expect(result.headVerifiedObjects).toBe(32);
+    expect(puts.some(key => remote.has(key))).toBe(false);
+    expect(puts.at(-1)).toMatch(/COMPLETE\.json$/);
+    puts.length = 0;
+    mutate = true;
+    await expect(run()).rejects.toThrow(/LOCAL_OBJECT_INTEGRITY_FAILED/);
+    expect(puts.some(key => key.endsWith('/config') || key.endsWith('/COMPLETE.json'))).toBe(false);
+  }, 30_000);
 
   for (const packCount of [1, 12]) {
     it(`repairs a deleted immutable pack on warm cache (${packCount}-pack) and publishes Gen B`, async () => {

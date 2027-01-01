@@ -592,6 +592,7 @@ export async function publishLocalGeneration({
       const nextLedger = updateTargetStatus(curLedger, 'local', {
         lastAttemptedAt: createdAtUtc,
         lastDeliveredAt: createdAtUtc,
+        lastDeliveredSnapshotAt: manifest.snapshotConsistentAt,
         lastIntegrityCheckedAt: createdAtUtc,
         lastGenerationId: manifest.generationId,
         lastBackupId: manifest.sourceBackupId,

@@ -544,6 +544,8 @@ function createEmptyTargetRecord() {
   return {
     lastAttemptedAt: null,
     lastDeliveredAt: null,
+    lastDeliveredSnapshotAt: null,
+    deliveryAgeHours: null,
     lastIntegrityCheckedAt: null,
     lastIndependentlyRestoredAt: null,
     lastGenerationId: null,
@@ -618,6 +620,9 @@ function validateStatusLedgerObject(ledger) {
     if (!rec || typeof rec !== 'object' || Array.isArray(rec)) {
       throw createCodedError('INVALID_STATUS_LEDGER', `missing target record "${target}"`);
     }
+    if (rec.lastDeliveredSnapshotAt != null) {
+      parseStrictIsoTimestamp(rec.lastDeliveredSnapshotAt, `${target}.lastDeliveredSnapshotAt`);
+    }
     if (!REPLICATION_STATUS_VALUES.includes(rec.lastStatus)) {
       throw createCodedError('INVALID_STATUS_LEDGER', `invalid lastStatus for "${target}"`);
     }
@@ -671,7 +676,17 @@ export function readStatusLedger(filePath) {
   } catch (err) {
     throw createCodedError('INVALID_STATUS_LEDGER', 'status ledger contains invalid JSON', err);
   }
-  return validateStatusLedgerObject(parsed);
+  validateStatusLedgerObject(parsed);
+  // Older ledgers only prove transport. Never synthesize a recovery point.
+  for (const rec of Object.values(parsed.targets)) {
+    if (rec.lastDeliveredSnapshotAt == null) {
+      rec.lastDeliveredSnapshotAt = null;
+      rec.ageHours = null;
+      rec.stale = true;
+      if (rec.currentHealth === 'HEALTHY') rec.currentHealth = 'DEGRADED';
+    }
+  }
+  return parsed;
 }
 
 export function writeStatusLedgerAtomic(filePath, ledger) {
@@ -728,6 +743,7 @@ export function updateTargetStatus(ledger, target, patch = {}, { now = new Date(
   const timestampFields = [
     'lastAttemptedAt',
     'lastDeliveredAt',
+    'lastDeliveredSnapshotAt',
     'lastIntegrityCheckedAt',
     'lastIndependentlyRestoredAt',
   ];
@@ -790,13 +806,6 @@ export function updateTargetStatus(ledger, target, patch = {}, { now = new Date(
     }
     next.budgetGuardStatus = patch.budgetGuardStatus;
   }
-  if (Object.hasOwn(patch, 'ageHours')) {
-    next.ageHours = patch.ageHours === null ? null : Number(patch.ageHours);
-  }
-  if (Object.hasOwn(patch, 'stale')) {
-    next.stale = Boolean(patch.stale);
-  }
-
   // R1-05 invariants:
   const isFailureOrBlockStatus = ['FAILED', 'BUDGET_BLOCKED', 'INTEGRITY_BLOCKED', 'DISABLED'].includes(next.lastStatus);
   const isIntegrityBlocked = next.lastStatus === 'INTEGRITY_BLOCKED' || next.currentHealth === 'INTEGRITY_BLOCKED';
@@ -811,9 +820,8 @@ export function updateTargetStatus(ledger, target, patch = {}, { now = new Date(
 
   // Preserve lastDeliveredAt and lastKnownGoodGenerationId across failures/blocks.
   if (isFailureOrBlockStatus || isIntegrityBlocked) {
-    if (prev.lastDeliveredAt !== null) {
-      next.lastDeliveredAt = prev.lastDeliveredAt;
-    }
+    next.lastDeliveredAt = prev.lastDeliveredAt;
+    next.lastDeliveredSnapshotAt = prev.lastDeliveredSnapshotAt ?? null;
     if (!Object.hasOwn(patch, 'lastKnownGoodGenerationId') || next.lastKnownGoodGenerationId === null) {
       next.lastKnownGoodGenerationId = prevKnownGood;
     }
@@ -860,15 +868,21 @@ export function updateTargetStatus(ledger, target, patch = {}, { now = new Date(
     }
   }
 
-  if (!Object.hasOwn(patch, 'ageHours') && !Object.hasOwn(patch, 'stale')) {
-    const freshness = evaluateTargetFreshness({ ...ledger, targets: { ...nextTargets, [target]: next } }, target, {
-      now: nowIso,
-    });
-    next.ageHours = freshness.ageHours;
-    next.stale = freshness.stale;
+  // Keep both timestamps tied to the same successful delivery. Verification,
+  // failed publications and retries without delivery evidence cannot refresh it.
+  if (!Object.hasOwn(patch, 'lastDeliveredAt')) {
+    next.lastDeliveredSnapshotAt = prev.lastDeliveredSnapshotAt ?? null;
+  } else if (!isFailureOrBlockStatus && !isIntegrityBlocked &&
+             (!next.lastDeliveredAt || !Object.hasOwn(patch, 'lastDeliveredSnapshotAt'))) {
+    next.lastDeliveredSnapshotAt = null;
   }
 
   nextTargets[target] = next;
+  const freshness = evaluateTargetFreshness({ ...ledger, targets: nextTargets }, target, { now: nowIso });
+  next.ageHours = freshness.ageHours;
+  next.deliveryAgeHours = freshness.deliveryAgeHours;
+  next.stale = freshness.stale;
+  if (next.stale && next.currentHealth === 'HEALTHY') next.currentHealth = 'DEGRADED';
   return validateStatusLedgerObject({
     schemaVersion: STATUS_LEDGER_SCHEMA_VERSION,
     updatedAtUtc: nowIso,
@@ -884,27 +898,24 @@ export function evaluateTargetFreshness(ledger, target, { now = new Date(), maxA
   }
   const nowDate = parseStrictIsoTimestamp(now, 'now');
   const rec = ledger.targets[target];
-  if (!rec.lastDeliveredAt) {
-    return {
-      target,
-      lastDeliveredAt: null,
-      ageHours: null,
-      maxAgeHours,
-      stale: true,
-      clockSkewDetected: false,
-      verifiedReadData: rec.verifiedReadData,
-      lastIndependentlyRestoredAt: rec.lastIndependentlyRestoredAt,
-    };
-  }
-  const deliveredDate = parseStrictIsoTimestamp(rec.lastDeliveredAt, `${target}.lastDeliveredAt`);
-  const diffMs = nowDate.getTime() - deliveredDate.getTime();
-  const clockSkewDetected = diffMs < -5 * 60 * 1000;
-  const ageHours = diffMs < 0 ? 0 : Number((diffMs / 3_600_000).toFixed(3));
-  const stale = clockSkewDetected || diffMs > maxAgeHours * 3_600_000;
+  const delivered = rec.lastDeliveredAt
+    ? parseStrictIsoTimestamp(rec.lastDeliveredAt, `${target}.lastDeliveredAt`) : null;
+  const snapshot = delivered && rec.lastDeliveredSnapshotAt != null
+    ? parseStrictIsoTimestamp(rec.lastDeliveredSnapshotAt, `${target}.lastDeliveredSnapshotAt`) : null;
+  const age = (date) => date
+    ? Number((Math.max(0, nowDate.getTime() - date.getTime()) / 3_600_000).toFixed(3)) : null;
+  const skewLimit = 5 * 60_000;
+  const clockSkewDetected = Boolean(
+    (delivered && delivered.getTime() > nowDate.getTime() + skewLimit) ||
+    (snapshot && snapshot.getTime() > Math.min(nowDate.getTime(), delivered.getTime()) + skewLimit)
+  );
+  const stale = !snapshot || clockSkewDetected || nowDate.getTime() - snapshot.getTime() > maxAgeHours * 3_600_000;
   return {
     target,
-    lastDeliveredAt: deliveredDate.toISOString(),
-    ageHours,
+    lastDeliveredAt: delivered?.toISOString() ?? null,
+    lastDeliveredSnapshotAt: snapshot?.toISOString() ?? null,
+    deliveryAgeHours: age(delivered),
+    ageHours: age(snapshot),
     maxAgeHours,
     stale,
     clockSkewDetected,
