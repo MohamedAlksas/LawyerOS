@@ -266,7 +266,12 @@ test.describe('T20-C E2E: T13 Finance Searchable Matter & Party Pickers', () => 
     await page.goto('/finance');
 
     const toggleBtn = page.getByTestId('pay-matter-select-search-toggle');
-    await page.getByTestId('pay-matter-select').focus();
+    // The server-rendered form is hidden until the session check unlocks the shell.
+    const matterSelect = page.getByTestId('pay-matter-select');
+    await expect(page.getByTestId('protected-view-lock')).toHaveCount(0);
+    await expect(matterSelect).toBeVisible();
+    await matterSelect.focus();
+    await expect(matterSelect).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(toggleBtn).toBeFocused();
     await expect.poll(() => toggleBtn.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe('none');
