@@ -7,7 +7,7 @@ import { formatCairoOffsetYmd, getCairoYear } from '../helpers/cairo-test-date';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import { cleanupPartyFixtures, setupTestEncryptionKeys } from '../helpers/party-test-helper';
 import { deleteT04Owner, seedT04Owner, signInWithTotp, type T04Owner } from '../helpers/t04-auth';
-import { expectNoPageOverflow, expectShellReady } from '../helpers/t04-layout';
+import { expectNoPageOverflow, expectShellReady, expectTouchTarget } from '../helpers/t04-layout';
 import { deleteAuditEventsForTest, deleteHearingResultsForTest } from '../helpers/test-db';
 
 test.describe('T20 Task B E2E: Future Hearing Outcome Guard & Duplicate Date Warnings @t08 @t20b', () => {
@@ -529,10 +529,8 @@ test.describe('T20 Task B E2E: Future Hearing Outcome Guard & Duplicate Date War
 
       const themeBtn = page.getByTestId('appearance-toggle');
       const saveBtn = page.getByTestId('save-hearing-result-btn');
-      const themeBox = await themeBtn.boundingBox();
-      const saveBox = await saveBtn.boundingBox();
-      expect(themeBox?.height ?? 0).toBeGreaterThanOrEqual(44);
-      expect(saveBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+      await expectTouchTarget(themeBtn, 44);
+      await expectTouchTarget(saveBtn, 44);
 
       const initialTheme = await page.evaluate(() => document.documentElement.dataset.diwanTheme);
       if (initialTheme !== 'dark') {
@@ -542,8 +540,7 @@ test.describe('T20 Task B E2E: Future Hearing Outcome Guard & Duplicate Date War
       await expect(page.locator('html')).toHaveAttribute('data-diwan-theme', 'dark');
       await expect(overflowNotice).toBeVisible();
       await expectNoPageOverflow(page);
-      const darkSaveBox = await saveBtn.boundingBox();
-      expect(darkSaveBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+      await expectTouchTarget(saveBtn, 44);
     } finally {
       if (switchedToDark) {
         const themeBtn = page.getByTestId('appearance-toggle');
