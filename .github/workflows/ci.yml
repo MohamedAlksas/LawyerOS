@@ -361,21 +361,21 @@ jobs:
           SCANNER_ADAPTER_MODE: remote_windows_helper
           SCANNER_REMOTE_HELPER_ENABLED: 'true'
           PLAYWRIGHT_PORT: '3334'
-          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ runner.temp }}/remote-helper.json
           MATRIX_LABEL: ${{ matrix.label }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -uo pipefail
+          report_path="$RUNNER_TEMP/remote-helper.json"
           summary_path="$RUNNER_TEMP/e2e-summary-t11-remote.json"
-          rm -f "$PLAYWRIGHT_JSON_OUTPUT_NAME" "$summary_path"
+          rm -f "$report_path" "$summary_path"
           status=0
-          if ! npm run test:e2e:t11 -- t11-remote-helper.spec.ts --reporter=list,json --output=test-results/t11-remote; then
+          if ! PLAYWRIGHT_JSON_OUTPUT_NAME="$report_path" npm run test:e2e:t11 -- t11-remote-helper.spec.ts --reporter=list,json --output=test-results/t11-remote; then
             status=1
           fi
           if ! node .github/scripts/ci-test-plan.mjs verify-e2e-run \
             --suite=t11 \
             --mode=remote_windows_helper \
-            --report="$PLAYWRIGHT_JSON_OUTPUT_NAME" \
+            --report="$report_path" \
             --summary-out="$summary_path" \
             --shard-label="$MATRIX_LABEL" \
             --attempt="$RUN_ATTEMPT"; then

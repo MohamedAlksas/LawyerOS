@@ -682,6 +682,26 @@ test('buildPlaywrightListEnv isolates modes cleanly without mutating baseEnv', (
   assert.equal(remEnv.SCANNER_REMOTE_HELPER_ENABLED, 'true');
 });
 
+test('buildPlaywrightListEnv strips Playwright JSON output overrides without mutating baseEnv', () => {
+  const base = {
+    PLAYWRIGHT_JSON_OUTPUT_NAME: '/tmp/remote-helper.json',
+    PLAYWRIGHT_JSON_OUTPUT_FILE: '/tmp/report.json',
+    PLAYWRIGHT_JSON_OUTPUT_DIR: '/tmp/reports',
+    UNRELATED_KEEP_ME: 'preserved',
+  };
+  for (const mode of ['default', 'remote_windows_helper']) {
+    const childEnv = buildPlaywrightListEnv({ baseEnv: base, mode });
+    assert.equal('PLAYWRIGHT_JSON_OUTPUT_NAME' in childEnv, false);
+    assert.equal('PLAYWRIGHT_JSON_OUTPUT_FILE' in childEnv, false);
+    assert.equal('PLAYWRIGHT_JSON_OUTPUT_DIR' in childEnv, false);
+    assert.equal(childEnv.UNRELATED_KEEP_ME, 'preserved');
+  }
+  assert.equal(base.PLAYWRIGHT_JSON_OUTPUT_NAME, '/tmp/remote-helper.json');
+  assert.equal(base.PLAYWRIGHT_JSON_OUTPUT_FILE, '/tmp/report.json');
+  assert.equal(base.PLAYWRIGHT_JSON_OUTPUT_DIR, '/tmp/reports');
+  assert.equal(base.UNRELATED_KEEP_ME, 'preserved');
+});
+
 test('verifyE2eExecutionReport allows ONLY t11-remote-helper.spec.ts skips in default t11 mode', () => {
   const root = path.join(os.tmpdir(), 'e2e-verify-repo');
   const rootDir = path.join(root, 'tests', 'e2e');

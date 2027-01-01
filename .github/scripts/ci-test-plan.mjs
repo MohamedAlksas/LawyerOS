@@ -1487,6 +1487,9 @@ export function buildPlaywrightListEnv({ baseEnv = process.env, mode = 'default'
     throw new Error(`Unsupported E2E mode: ${mode}`);
   }
   const env = { ...baseEnv, NODE_ENV: 'test' };
+  delete env.PLAYWRIGHT_JSON_OUTPUT_NAME;
+  delete env.PLAYWRIGHT_JSON_OUTPUT_FILE;
+  delete env.PLAYWRIGHT_JSON_OUTPUT_DIR;
 
   if (!env.TEST_DATABASE_URL || !String(env.TEST_DATABASE_URL).trim()) {
     env.TEST_DATABASE_URL = 'postgresql://list_only:list_only@127.0.0.1:5432/lawoffice_list_only';
