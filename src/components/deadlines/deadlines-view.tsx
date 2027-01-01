@@ -9,7 +9,6 @@ import {
 } from '@/components/ui/searchable-record-picker';
 import type {
   DeadlineDocumentPickerItemDTO,
-  PickerPageDTO,
   ProductivityMatterPickerItemDTO,
 } from '@/modules/pickers/picker-types';
 
@@ -43,7 +42,7 @@ import type {
   LinkableDocumentSummary,
   UpdateDeadlineDraftInput,
 } from '@/modules/scheduling/deadline-types';
-import { DOCUMENT_TYPE_LABELS_AR } from '@/modules/documents/document-types';
+import { DOCUMENT_TYPE_LABELS_AR, type DocumentDTO } from '@/modules/documents/document-types';
 import {
   getLinkableDocumentScanBadgeClass,
   shouldShowEverydayScanAlert,
@@ -1209,13 +1208,13 @@ export function DeadlinesView({
     if (activeMatterId in docsLoadErrorByMatter) return;
 
     const controller = new AbortController();
-    fetch(`/api/pickers/documents?matterId=${encodeURIComponent(activeMatterId)}&page=1&limit=50`, {
+    fetch(`/api/documents?matterId=${encodeURIComponent(activeMatterId)}&limit=50`, {
       cache: 'no-store',
       signal: controller.signal,
     })
       .then(async (res) => {
         const body = (await res.json().catch(() => null)) as
-          | { success: true; data: PickerPageDTO<DeadlineDocumentPickerItemDTO> }
+          | { success: true; data: { documents: DocumentDTO[]; total?: number } }
           | { success: false; code?: string; error?: string }
           | null;
         const isAuthFailure = isAuthFailureResponse(res, body && !body.success ? body.code : undefined);
@@ -1223,7 +1222,7 @@ export function DeadlinesView({
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
         }
         if (controller.signal.aborted) return;
-        if (!res.ok || !body || !body.success || !Array.isArray(body.data?.items)) {
+        if (!res.ok || !body || !body.success || !Array.isArray(body.data?.documents)) {
           const message =
             isAuthFailure
               ? 'انتهت الجلسة. يرجى إعادة تسجيل الدخول ثم إعادة تحميل مستندات القضية.'
@@ -1231,18 +1230,18 @@ export function DeadlinesView({
           setDocsLoadErrorByMatter((prev) => ({ ...prev, [activeMatterId]: message }));
           return;
         }
-        const docs: Array<LinkableDocumentSummary & { archived?: boolean }> = body.data.items
-          .filter((d) => !d.archived && d.currentVersionId)
+        const docs: Array<LinkableDocumentSummary & { archived?: boolean }> = body.data.documents
+          .filter((d) => !d.archivedAt && d.currentVersionId && d.currentVersion?.isReady)
           .map((d) => ({
             id: d.id,
             title: d.title,
             documentType: d.documentType,
             currentVersionId: d.currentVersionId,
-            scanStatus: d.scanStatus,
-            scanStatusLabel: d.scanStatusLabel,
+            scanStatus: d.currentVersion!.scanStatus,
+            scanStatusLabel: d.currentVersion!.scanStatusLabel,
             proceedingId: d.proceedingId,
             hearingId: d.hearingId,
-            archived: d.archived,
+            archived: false,
           }));
         setDocsLoadErrorByMatter((prev) => {
           if (!(activeMatterId in prev)) return prev;
@@ -1251,7 +1250,10 @@ export function DeadlinesView({
           return next;
         });
         setFetchedDocsByMatter((prev) => ({ ...prev, [activeMatterId]: docs }));
-        setDocsTotalByMatter((prev) => ({ ...prev, [activeMatterId]: body.data.total }));
+        setDocsTotalByMatter((prev) => ({
+          ...prev,
+          [activeMatterId]: typeof body.data.total === 'number' ? body.data.total : docs.length,
+        }));
         setSsrDocsLoadError(null);
       })
       .catch(() => {

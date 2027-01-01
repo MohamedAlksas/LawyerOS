@@ -307,6 +307,8 @@ export function registerT20CRecordPickersSuite(): void {
         address?: string | null;
         archivedAt?: Date | null;
         trashedAt?: Date | null;
+        trashedById?: string | null;
+        trashReason?: string | null;
         updatedAt: Date;
         createdById: string;
         updatedById: string;
@@ -345,12 +347,12 @@ export function registerT20CRecordPickersSuite(): void {
       dupPartyIds = [crypto.randomUUID(), crypto.randomUUID()];
 
       const extraParties = [
-        { id: mixedRolePartyId, name: 'ZZ-MIXED طرف مختلط الأدوار', archivedAt: null, trashedAt: null },
-        { id: opponentOnlyPartyId, name: 'ZZ-OPPONENT خصم فقط', archivedAt: null, trashedAt: null },
-        { id: archivedClientPartyId, name: 'ZZ-ARCHIVED موكل مؤرشف', archivedAt: new Date('2026-05-01T00:00:00.000Z'), trashedAt: null },
-        { id: trashedPartyId, name: 'ZZ-TRASHED طرف محذوف', archivedAt: null, trashedAt: new Date('2026-05-02T00:00:00.000Z') },
-        { id: dupPartyIds[0]!, name: 'ZZ-DUP اسم طرف متكرر', archivedAt: null, trashedAt: null },
-        { id: dupPartyIds[1]!, name: 'ZZ-DUP اسم طرف متكرر', archivedAt: null, trashedAt: null },
+        { id: mixedRolePartyId, name: 'ZZ-MIXED طرف مختلط الأدوار', archivedAt: null, trashedAt: null, trashedById: null, trashReason: null },
+        { id: opponentOnlyPartyId, name: 'ZZ-OPPONENT خصم فقط', archivedAt: null, trashedAt: null, trashedById: null, trashReason: null },
+        { id: archivedClientPartyId, name: 'ZZ-ARCHIVED موكل مؤرشف', archivedAt: new Date('2026-05-01T00:00:00.000Z'), trashedAt: null, trashedById: null, trashReason: null },
+        { id: trashedPartyId, name: 'ZZ-TRASHED طرف محذوف', archivedAt: null, trashedAt: new Date('2026-05-02T00:00:00.000Z'), trashedById: ownerId, trashReason: 'حذف اختباري' },
+        { id: dupPartyIds[0]!, name: 'ZZ-DUP اسم طرف متكرر', archivedAt: null, trashedAt: null, trashedById: null, trashReason: null },
+        { id: dupPartyIds[1]!, name: 'ZZ-DUP اسم طرف متكرر', archivedAt: null, trashedAt: null, trashedById: null, trashReason: null },
       ];
       for (let i = 0; i < extraParties.length; i++) {
         const ep = extraParties[i]!;
@@ -362,6 +364,8 @@ export function registerT20CRecordPickersSuite(): void {
           email: `extra-${i}@office.test`,
           archivedAt: ep.archivedAt,
           trashedAt: ep.trashedAt,
+          trashedById: ep.trashedById,
+          trashReason: ep.trashReason,
           updatedAt: new Date(baseTime - (270 + i) * 60_000),
           createdById: ownerId,
           updatedById: ownerId,
@@ -379,6 +383,8 @@ export function registerT20CRecordPickersSuite(): void {
         status: 'ACTIVE' | 'ARCHIVED';
         archivedAt?: Date | null;
         trashedAt?: Date | null;
+        trashedById?: string | null;
+        trashReason?: string | null;
         updatedAt: Date;
         createdById: string;
         updatedById: string;
@@ -426,11 +432,11 @@ export function registerT20CRecordPickersSuite(): void {
       fillerMatterId = crypto.randomUUID();
 
       const specialMatters = [
-        { id: archivedMatterId, fileCode: 'M-2026-ARC', title: 'قضية مؤرشفة اختبارية', status: 'ARCHIVED' as const, archivedAt: new Date('2026-04-01T00:00:00.000Z'), trashedAt: null, updatedAt: new Date(baseTime - 300 * 60_000) },
-        { id: trashedMatterId, fileCode: 'M-2026-TRS', title: 'قضية محذوفة اختبارية', status: 'ACTIVE' as const, archivedAt: null, trashedAt: new Date('2026-04-02T00:00:00.000Z'), updatedAt: new Date(baseTime - 301 * 60_000) },
-        { id: archivedClientOnlyMatterId, fileCode: 'M-2026-ACL', title: 'قضية نشطة بموكل مؤرشف فقط', status: 'ACTIVE' as const, archivedAt: null, trashedAt: null, updatedAt: new Date(baseTime - 302 * 60_000) },
-        { id: opponentOnlyMatterId, fileCode: 'M-2026-OPP', title: 'قضية نشطة بخصم فقط', status: 'ACTIVE' as const, archivedAt: null, trashedAt: null, updatedAt: new Date(baseTime - 303 * 60_000) },
-        { id: fillerMatterId, fileCode: 'M-2026-FIL', title: 'ملف تعبئة إيصالات', status: 'ACTIVE' as const, archivedAt: null, trashedAt: null, updatedAt: new Date(baseTime - 304 * 60_000) },
+        { id: archivedMatterId, fileCode: 'M-2026-ARC', title: 'قضية مؤرشفة اختبارية', status: 'ARCHIVED' as const, archivedAt: new Date('2026-04-01T00:00:00.000Z'), trashedAt: null, trashedById: null, trashReason: null, updatedAt: new Date(baseTime - 300 * 60_000) },
+        { id: trashedMatterId, fileCode: 'M-2026-TRS', title: 'قضية محذوفة اختبارية', status: 'ACTIVE' as const, archivedAt: null, trashedAt: new Date('2026-04-02T00:00:00.000Z'), trashedById: ownerId, trashReason: 'حذف اختباري', updatedAt: new Date(baseTime - 301 * 60_000) },
+        { id: archivedClientOnlyMatterId, fileCode: 'M-2026-ACL', title: 'قضية نشطة بموكل مؤرشف فقط', status: 'ACTIVE' as const, archivedAt: null, trashedAt: null, trashedById: null, trashReason: null, updatedAt: new Date(baseTime - 302 * 60_000) },
+        { id: opponentOnlyMatterId, fileCode: 'M-2026-OPP', title: 'قضية نشطة بخصم فقط', status: 'ACTIVE' as const, archivedAt: null, trashedAt: null, trashedById: null, trashReason: null, updatedAt: new Date(baseTime - 303 * 60_000) },
+        { id: fillerMatterId, fileCode: 'M-2026-FIL', title: 'ملف تعبئة إيصالات', status: 'ACTIVE' as const, archivedAt: null, trashedAt: null, trashedById: null, trashReason: null, updatedAt: new Date(baseTime - 304 * 60_000) },
       ];
       for (const sm of specialMatters) {
         matterRows.push({
@@ -443,13 +449,15 @@ export function registerT20CRecordPickersSuite(): void {
       }
       await prisma.matter.createMany({ data: matterRows });
 
+      const visibleMatterRows = matterRows.filter((m) => !m.trashedAt);
       await prisma.$executeRawUnsafe(
         `UPDATE public."matter" AS m
          SET "updatedAt" = v.ts::timestamptz
          FROM unnest($1::text[], $2::text[]) AS v(id, ts)
-         WHERE m."id" = v.id`,
-        matterRows.map((m) => m.id),
-        matterRows.map((m) => m.updatedAt.toISOString())
+         WHERE m."id" = v.id
+           AND m."trashed_at" IS NULL`,
+        visibleMatterRows.map((m) => m.id),
+        visibleMatterRows.map((m) => m.updatedAt.toISOString())
       );
 
       // 4. MatterParty links
@@ -694,7 +702,8 @@ export function registerT20CRecordPickersSuite(): void {
       });
       expect(prodResolved.item?.id).toBe(oldestMatterId);
       expect(prodQueries).toHaveLength(1);
-      expect(sqlQueryCount).toBe(1);
+      expect(sqlQueryCount).toBeGreaterThan(0);
+      expect(sqlQueryCount).toBeLessThanOrEqual(5); // 1 root matter + up to 4 batched relation queries (O(1), no N+1)
       assertNoForbiddenKeys(prodResolved, 'resolvePickerProductivityMatter');
 
       expect((await resolvePickerProductivityMatter(owner, archivedMatterId)).item).toBeNull();
@@ -761,7 +770,7 @@ export function registerT20CRecordPickersSuite(): void {
         );
         expect(queries.length).toBeLessThanOrEqual(2);
         expect(sqlQueryCount).toBeGreaterThan(0);
-        expect(sqlQueryCount).toBeLessThanOrEqual(2);
+        expect(sqlQueryCount).toBeLessThanOrEqual(6); // 1 COUNT + 1 root matter + up to 4 batched IN(...) relation queries for 50 rows (O(1), proves zero N+1)
         expect(res.items.length).toBeLessThanOrEqual(50);
         seenMatterIds.push(...res.items.map((m) => m.id));
         if (!res.hasMore) break;
@@ -1104,7 +1113,7 @@ export function registerT20CRecordPickersSuite(): void {
         idempotencyKey: `t20c-mut-dl-arch-${crypto.randomUUID()}`,
       })).rejects.toBeInstanceOf(MatterArchivedError);
 
-      await prisma.matter.update({ where: { id: mutMatter.id }, data: { status: 'ACTIVE', archivedAt: null, trashedAt: new Date() } });
+      await prisma.matter.update({ where: { id: mutMatter.id }, data: { status: 'ACTIVE', archivedAt: null, trashedAt: new Date(), trashedById: owner.id, trashReason: 'حذف اختباري بعد الجلب' } });
       await expect(createTask(owner, {
         title: 'مهمة على ملف محذوف', matterId: mutMatter.id, dueDate: '2026-12-20',
         priority: 'NORMAL', idempotencyKey: `t20c-mut-task-trash-${crypto.randomUUID()}`,

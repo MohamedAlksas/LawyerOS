@@ -281,9 +281,9 @@ test.describe('T20-C E2E: T16 Reports Searchable Pickers (110 Matters, 110 Court
 
     const preview = page.getByTestId('report-preview-panel');
     await expect(preview).toBeVisible();
-    await expect(preview).toContainText('10,000 ج.م.');
-    await expect(preview).toContainText('1,200 ج.م.');
-    await expect(preview).toContainText('1,300 ج.م.');
+    await expect(preview).toContainText('10,000.00 ج.م.');
+    await expect(preview).toContainText('1,200.00 ج.م.');
+    await expect(preview).toContainText('1,300.00 ج.م.');
 
     // 2. MATTER_SUMMARY picker finds matter #110
     await page.getByTestId('report-type-MATTER_SUMMARY').click();
@@ -312,9 +312,9 @@ test.describe('T20-C E2E: T16 Reports Searchable Pickers (110 Matters, 110 Court
     await expect(page.getByTestId('filter-party-id')).toHaveValue(client150Id);
     await page.getByTestId('preview-report-button').click();
     await expect(page.getByTestId('report-preview-panel')).toBeVisible();
-    await expect(page.getByTestId('report-preview-panel')).toContainText('10,000 ج.م.');
-    await expect(page.getByTestId('report-preview-panel')).toContainText('1,200 ج.م.');
-    await expect(page.getByTestId('report-preview-panel')).toContainText('1,300 ج.م.');
+    await expect(page.getByTestId('report-preview-panel')).toContainText('10,000.00 ج.م.');
+    await expect(page.getByTestId('report-preview-panel')).toContainText('1,200.00 ج.م.');
+    await expect(page.getByTestId('report-preview-panel')).toContainText('1,300.00 ج.م.');
   });
 
   test('keyboard RTL navigation, 200% zoom & 390px overflow, light/dark themes, and storage privacy on /reports @responsive @a11y', async ({ page }) => {

@@ -398,7 +398,36 @@ test.describe('T20-C E2E: T09 Searchable Matter & Deadline Document Pickers', ()
   test('keyboard RTL navigation, Escape isolation inside dialog, role=status, mobile 390 overflow, and light/dark themes @responsive @a11y', async ({ page }) => {
     test.setTimeout(120_000);
     await signInWithTotp(page, owner);
-    await page.goto('/tasks?create=1');
+    await page.goto('/tasks');
+
+    // Verify light <-> dark toggle while background shell is interactive (not inert behind AccessibleDialog)
+    await toggleThemeAndAssert(page);
+
+    // Enter dark mode, open the create-task modal & combobox, verify dark theme + overflow
+    await page.getByTestId('appearance-toggle').click();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light'))
+      .toBe('dark');
+    await page.getByTestId('new-task-button').click();
+    await page.getByTestId('task-matter-select-search-toggle').click();
+    await expect(page.getByTestId('task-matter-select-panel')).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light'))
+      .toBe('dark');
+    const darkOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(darkOverflow).toBeLessThanOrEqual(1);
+    await page.getByTestId('task-matter-select-close').click();
+    await page.getByRole('button', { name: 'إغلاق النافذة' }).click();
+    await expect(page.getByTestId('task-title-input')).toBeHidden();
+
+    // Return to light mode, then reopen the create modal for keyboard, reflow, empty-state, and Escape checks
+    await page.getByTestId('appearance-toggle').click();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light'))
+      .toBe('light');
+    await page.getByTestId('new-task-button').click();
 
     const titleInput = page.getByTestId('task-title-input');
     await titleInput.fill('مسودة مهمة لا تُرسل');
@@ -413,9 +442,6 @@ test.describe('T20-C E2E: T09 Searchable Matter & Deadline Document Pickers', ()
     await expect.poll(() => searchInput.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe('none');
     await expect(page.getByTestId('task-matter-select-status')).toHaveAttribute('role', 'status');
     await expect(page.getByTestId('task-matter-select-status')).toContainText('صفحة 1');
-
-    // Light & dark themes while combobox is open
-    await toggleThemeAndAssert(page);
 
     // Responsive overflow check (works across 390, 768, 1440 projects)
     const overflow = await page.evaluate(
