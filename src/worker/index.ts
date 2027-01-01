@@ -3,6 +3,7 @@ import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { isWorkerDispatchDisabled, redactErrorMessage, validateStartupEnv } from '@/lib/env';
 import { cleanupExpiredUploadAttempts, reconcileAndCleanupDocumentStorage } from '@/modules/documents/document-service';
+import { sweepExpiredScannerStaging } from '@/modules/documents/scanner-storage';
 import { isBackupWriteGateActive } from '@/modules/operations/backup-gate';
 import { cleanupExpiredExports, runExportWorkerTick } from '@/modules/operations/export-service';
 import { cleanupExpiredImportStaging } from '@/modules/operations/import-service';
@@ -82,6 +83,8 @@ async function main() {
     `[ReminderWorker] starting workerId=${workerId} intervalMs=${intervalMs} restoreMode=${restoreMode}\n`
   );
 
+  const scannerSweep = { db: getPrismaClient(), shouldStop: () => stopping };
+  let lastScannerSweepAt = 0;
   let lastDocReconcileAt = 0;
   const DOC_RECONCILE_INTERVAL_MS = 60 * 60_000;
 
@@ -204,6 +207,21 @@ async function main() {
     if (stopping || (await isGatePaused())) return;
 
     const nowMs = Date.now();
+    if (!isWorkerDispatchDisabled() && nowMs - lastScannerSweepAt >= 10 * 60_000) {
+      lastScannerSweepAt = nowMs;
+      try {
+        const result = await sweepExpiredScannerStaging({
+          periodic: scannerSweep,
+        });
+        if (result.deletedJobCount > 0) {
+          process.stdout.write(`[ScannerCleanup] expiredJobs=${result.deletedJobCount}\n`);
+        }
+        if (result.skipped) return;
+      } catch {
+        process.stderr.write('[ScannerCleanup] cleanup deferred\n');
+      }
+      if (stopping || (await isGatePaused())) return;
+    }
     if (nowMs - lastDocReconcileAt >= DOC_RECONCILE_INTERVAL_MS) {
       lastDocReconcileAt = nowMs;
       try {

@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { Readable } from 'node:stream';
 import type { PrismaClient } from '@prisma/client';
 import { isRestoreModeEnvActive } from '@/lib/env';
-import { isBackupWriteGateActive } from '@/modules/operations/backup-gate';
+import { isBackupWriteGateActive, isBackupWriteGateActiveInTx } from '@/modules/operations/backup-gate';
 import { resolveSafeKeyPath, resolveSafeStorageRoot } from './document-storage';
 import {
   DocumentNotFoundError,
@@ -335,6 +335,8 @@ export interface ScannerFileLockOptions extends ScannerStorageOptions {
 export interface SweepScannerStagingOptions extends ScannerStorageOptions {
   db?: PrismaClient;
   now?: Date;
+  /** Periodic worker only. Leave device, pairing and lock housekeeping to recovery. */
+  periodic?: { db: PrismaClient; shouldStop: () => boolean; cursor?: string };
 }
 
 export interface SweepScannerStagingResult {
@@ -1091,6 +1093,32 @@ export async function deleteScannerJobOwnedFiles(
   }
 }
 
+// Never turn a worker restart into a scanner restart. A helper can still own
+// a live capture while the worker is down. Only reclaim abandoned capture
+// states after both the job and the last activity have aged out.
+function expiredWorkerJob(job: StoredScannerJobRecord, id: string, nowMs: number): boolean {
+  if (job.jobId !== id || !(Date.parse(job.expiresAt) <= nowMs)) return false;
+  const batch = job.remoteBatch;
+  if (batch?.leaseExpiresAt != null && !(Date.parse(batch.leaseExpiresAt) <= nowMs)) return false;
+  if (batch?.leaseId && !batch.leaseExpiresAt) return false;
+  switch (job.state) {
+    case 'CAPTURING':
+    case 'QUEUED_FOR_HELPER':
+    case 'AWAITING_CAPTURE_START':
+      return Date.parse(job.updatedAt) <= nowMs - 60 * 60_000;
+    case 'OPEN':
+    case 'INTERRUPTED':
+    case 'READY_FOR_REVIEW':
+    case 'EXPIRED':
+    case 'CANCELLED':
+    case 'FINALIZED':
+      return true;
+    default:
+      // FINALIZING requires reconciliation with the upload attempt in PG.
+      return false;
+  }
+}
+
 export async function sweepExpiredScannerStaging(
   options?: SweepScannerStagingOptions
 ): Promise<SweepScannerStagingResult> {
@@ -1108,7 +1136,7 @@ export async function sweepExpiredScannerStaging(
 
   let gateActive = true;
   try {
-    gateActive = await isBackupWriteGateActive(options?.db, now);
+    gateActive = await isBackupWriteGateActive(options?.periodic?.db ?? options?.db, now);
   } catch {
     return {
       skipped: true,
@@ -1129,13 +1157,43 @@ export async function sweepExpiredScannerStaging(
   let deletedJobCount = 0;
   let deletedPairingCount = 0;
 
+  const periodic = options?.periodic;
   const jobIds = await listScannerJobIds(options);
+  // Rotate past busy or unreadable prefixes when a pass reaches its time budget.
+  if (periodic) {
+    jobIds.sort();
+    const cursor = periodic.cursor;
+    if (cursor) {
+      const start = jobIds.findIndex((id) => id > cursor);
+      if (start > 0) jobIds.push(...jobIds.splice(0, start));
+    }
+  }
+  const stopAt = Date.now() + 5_000;
   for (const jobId of jobIds) {
+    if (periodic && (isRestoreModeEnvActive() || periodic.shouldStop() || Date.now() >= stopAt || deletedJobCount >= 32)) break;
+    if (periodic) periodic.cursor = jobId;
     let record: StoredScannerJobRecord | null;
     try {
       record = await readScannerJobRecord(jobId, options);
+      if (periodic) {
+        if (!record || !expiredWorkerJob(record, jobId, nowMs)) continue;
+        // Same cross-process exclusion as helper uploads and finalization.
+        // Hold the shared maintenance gate through the filesystem operation.
+        const removed = await withScannerFileLock(`job:${jobId}`, async () => {
+          const current = await readScannerJobRecord(jobId, options);
+          if (!current || current.version !== record?.version ||
+              !expiredWorkerJob(current, jobId, nowMs)) return false;
+          return periodic.db.$transaction(async (tx) => {
+            if (await isBackupWriteGateActiveInTx(tx, { lockWaitMs: 250 })) return false;
+            if (periodic.shouldStop() || isRestoreModeEnvActive()) return false;
+            return deleteScannerJobOwnedFiles(jobId, options);
+          });
+        }, { storageRoot: options?.storageRoot, waitTimeoutMs: 200 });
+        if (removed) deletedJobCount++;
+        continue;
+      }
     } catch (err) {
-      if (err instanceof ScannerTransientStorageError) {
+      if (err instanceof ScannerTransientStorageError || (periodic && err instanceof ScannerLockBusyError)) {
         continue;
       }
       throw err;
@@ -1153,6 +1211,8 @@ export async function sweepExpiredScannerStaging(
       if (deleted) deletedJobCount += 1;
     }
   }
+
+  if (periodic) return { skipped: false, deletedJobCount, deletedPairingCount };
 
   const pairingIds = await listScannerPairingIds(options);
   for (const pairingId of pairingIds) {
@@ -1277,6 +1337,8 @@ export async function sweepExpiredScannerStaging(
   };
 }
 
+class ScannerLockBusyError extends DocumentStoragePathError {}
+
 interface StoredFileLockPayload {
   lockId: string;
   pid: number;
@@ -1342,7 +1404,7 @@ export async function withScannerFileLock<T>(
       }
 
       if (nowMs >= deadlineMs) {
-        throw new DocumentStoragePathError(
+        throw new ScannerLockBusyError(
           'تعذر الحصول على قفل عملية المسح الضوئي بسبب عملية متزامنة. يرجى المحاولة مجدداً.'
         );
       }
