@@ -1217,6 +1217,8 @@ export function registerT20BHearingRecoveryIntegrationSuite(): void {
           dueDate: '2027-02-09',
           source: 'قرار محكمة',
           basisNotes: 'مراجعة بشرية كاملة',
+          lawyerReviewed: true,
+          confirmationAccepted: true,
           idempotencyKey: crypto.randomUUID(),
         });
         await expect(
@@ -1327,7 +1329,8 @@ export function registerT20BHearingRecoveryIntegrationSuite(): void {
 
         await withConfiguredRules('HEARING', [{ dayOffset: 0, reminderTime: '10:00', enabled: true }], async () => {
           await withConfiguredRules('TASK', [{ dayOffset: 0, reminderTime: '10:00', enabled: true }], async () => {
-            const hRep = await createDirectHearing({ proceedingId: proc.id, ymd: '2027-02-10' });
+            const procRep = await createIsolatedProceeding('d08-repeat-cycle');
+            const hRep = await createDirectHearing({ proceedingId: procRep.id, ymd: '2027-02-10' });
             const tRep = await createDirectTask({ title: `مهمة تكرار الاستعادة ${runSuffix}`, dueDateYmd: '2027-02-10' });
 
             for (const [kind, id] of [

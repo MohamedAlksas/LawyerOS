@@ -462,7 +462,14 @@ test.describe('T20 Task B E2E: Future Hearing Outcome Guard & Duplicate Date War
       // 4) Race condition on /matters/[id] host ScheduleHearingModal
       await page.goto(`/matters/${matter.id}`);
       await expectShellReady(page);
-      await page.locator('#matter-tab-hearings').click();
+      const vp = page.viewportSize() ?? { width: 1440, height: 900 };
+      if (vp.width < 740) {
+        const mobileSelect = page.getByTestId('matter-tab-select');
+        await expect(mobileSelect).toBeVisible();
+        await mobileSelect.selectOption('hearings');
+      } else {
+        await page.locator('#matter-tab-hearings').click();
+      }
       await page.getByTestId('matter-schedule-hearing-button').click();
       await page.getByTestId(`pick-proceeding-${procA.id}`).click();
       const matterRaceDialog = page.getByRole('dialog', { name: 'إضافة وتحديد موعد جلسة جديدة' });

@@ -3,6 +3,7 @@
 import { PROCEEDING_INSTANCE_LABELS, type ProceedingInstance } from '@/components/matters/matter-ui-types';
 import React, { useState, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
+import { useAppShellViewLocked } from '@/components/app-shell';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
 import { isUncertainHearingOutcome } from '@/components/hearings/hearing-recovery';
@@ -139,6 +140,7 @@ export function HearingResultClient({
   latestResult: initialLatestResult,
 }: HearingResultClientProps) {
   const router = useRouter();
+  const viewLocked = useAppShellViewLocked();
   const { showToast } = useDiwanPreferences();
   const effectiveCairoToday = serverCairoToday ?? getCairoTodayDateString();
   const detailHref = `/hearings/${hearingId}`;
@@ -291,10 +293,12 @@ export function HearingResultClient({
   );
 
   useEffect(() => {
-    if (!savedSuccess && !latestResult && !isFrozenRetry && isFutureScheduledHearing) {
+    if (viewLocked || savedSuccess || latestResult || isFrozenRetry || !isFutureScheduledHearing) return;
+    const rafId = requestAnimationFrame(() => {
       futureRestrictionRef.current?.focus();
-    }
-  }, [savedSuccess, latestResult, isFrozenRetry, isFutureScheduledHearing]);
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [viewLocked, savedSuccess, latestResult, isFrozenRetry, isFutureScheduledHearing]);
 
   useEffect(() => {
     if (!isFrozenRetry && !correctionFrozen) return;
