@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 import { getPrismaClient, getRecoveryPrisma } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { normalizeArabicText } from '@/lib/normalization';
+import { ADR_0003_POLICY_CODE, ADR_0003_POLICY_VERSION } from '@/modules/documents';
 import { formatCairoOffsetYmd, getCairoYear } from '../helpers/cairo-test-date';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import { cleanupPartyFixtures, setupTestEncryptionKeys } from '../helpers/party-test-helper';
@@ -55,6 +56,9 @@ test.describe('T20 Task B E2E: Future Hearing Outcome Guard & Duplicate Date War
         },
       });
     }
+    const docs = { matterId: { in: matterIds } };
+    await rawDb.document.updateMany({ where: docs, data: { currentVersionId: null } });
+    await rawDb.documentVersion.deleteMany({ where: { document: docs } });
     await rawDb.document.deleteMany({ where: { matterId: { in: matterIds } } });
     await cleanupMatterFixtures(rawDb, matterIds);
   }
@@ -192,6 +196,15 @@ test.describe('T20 Task B E2E: Future Hearing Outcome Guard & Duplicate Date War
         ymd: futureYmd,
         hearingTime: '10:00',
       });
+      await signInWithTotp(page, owner);
+      await page.goto(`/matters/${matter.id}`);
+      await expectShellReady(page);
+      await expect(page.getByTestId('matter-future-hearing-hint')).toBeVisible();
+      const futureResult = page.locator(`a[href^="/hearings/${futureHearing.id}/result"]`);
+      await expect(futureResult).toHaveCount(0);
+      await page.goto(`/matters/${matter.id}?recordResult=1`);
+      await expect(page.getByText('تُسجّل النتيجة يوم الجلسة بتوقيت القاهرة.', { exact: true })).toBeVisible();
+
       const todayHearing = await seedHearing({
         proceedingId: proc.id,
         ymd: todayYmd,
@@ -225,7 +238,13 @@ test.describe('T20 Task B E2E: Future Hearing Outcome Guard & Duplicate Date War
         },
       });
 
-      await signInWithTotp(page, owner);
+      await page.goto(`/matters/${matter.id}?tab=hearings`);
+      await expectShellReady(page);
+      await expect(page.getByTestId(`matter-future-hearing-${futureHearing.id}`)).toBeVisible();
+      await expect(futureResult).toHaveCount(0);
+      await expect(page.locator(`a[href^="/hearings/${todayHearing.id}/result"]`)).toBeVisible();
+      await page.goto(`/matters/${matter.id}?recordResult=1`);
+      await expect(page).toHaveURL(new RegExp('/hearings/' + todayHearing.id + '/result'));
 
       // 1) Proceeding page hides active record-result link for future hearing
       await page.goto(`/matters/${matter.id}/proceedings/${proc.id}`);
@@ -383,19 +402,27 @@ test.describe('T20 Task B E2E: Future Hearing Outcome Guard & Duplicate Date War
       const { matter: overflowMatter, proceedings: overflowProcs } = await seedMatterWithProceedings(`ovf-${tag}`, 1);
       localMatterIds.push(overflowMatter.id);
       const overflowHearing = await seedHearing({ proceedingId: overflowProcs[0].id, ymd: todayYmd, hearingTime: null });
-      await prisma.document.createMany({
-        data: Array.from({ length: 101 }, (_, idx) => {
-          const title = `مستند اختبار تعدد ${tag} ${idx + 1}`;
-          return {
-            matterId: overflowMatter.id,
-            title,
-            titleNormalized: normalizeArabicText(title),
-            documentType: 'MEMORANDUM' as const,
-            createdById: owner.id,
-            updatedById: owner.id,
-          };
-        }),
+      // Newer unready documents would hide all valid options if paging ran first.
+      const decisions = Array.from({ length: 201 }, (_, idx) => {
+        const title = idx === 0 ? 'قرار قديم نادر' : `مستند اختبار تعدد ${tag} ${idx + 1}`;
+        return {
+          id: randomUUID(), matterId: overflowMatter.id, title, titleNormalized: normalizeArabicText(title),
+          documentType: 'MEMORANDUM' as const, createdById: owner.id, updatedById: owner.id,
+          createdAt: new Date(Date.UTC(2020, 0, 1, 0, 0, idx)),
+        };
       });
+      await prisma.document.createMany({ data: decisions });
+      const versions = decisions.slice(0, 101).map(({ id }) => ({
+        id: randomUUID(), documentId: id, versionNumber: 1, objectKey: `v1/2020/01/${randomUUID()}.pdf`,
+        originalFilename: 'decision.pdf', declaredMime: 'application/pdf', detectedMime: 'application/pdf',
+        sizeBytes: 100, sha256: 'a'.repeat(64), uploadStatus: 'READY' as const,
+        scanStatus: 'NOT_SCANNED_POLICY' as const, scanPolicyCode: ADR_0003_POLICY_CODE,
+        scanPolicyVersion: ADR_0003_POLICY_VERSION, scanCheckedAt: new Date(), createdById: owner.id,
+      }));
+      await prisma.documentVersion.createMany({ data: versions });
+      await prisma.$transaction(versions.map(({ id, documentId }) =>
+        prisma.document.update({ where: { id: documentId }, data: { currentVersionId: id } })
+      ));
 
       await signInWithTotp(page, owner);
 
@@ -525,6 +552,23 @@ test.describe('T20 Task B E2E: Future Hearing Outcome Guard & Duplicate Date War
       await expect(overflowNotice).toBeVisible();
       await expect(overflowNotice).toContainText('100');
       await expect(overflowNotice).toContainText('101');
+      const decisionSelect = page.getByTestId('hearing-decision-document-select');
+      await expect(decisionSelect.locator('option')).toHaveCount(101);
+      await expect(decisionSelect).not.toContainText(decisions[0].title);
+      await page.getByRole('button', { name: 'المستندات التالية' }).click();
+      await expect(decisionSelect).toContainText(decisions[0].title);
+      await decisionSelect.selectOption(decisions[0].id);
+      await page.getByRole('button', { name: 'المستندات السابقة' }).click();
+      await expect(decisionSelect.locator('option')).toHaveCount(102);
+      await expect(decisionSelect).toHaveValue(decisions[0].id);
+      await decisionSelect.selectOption('');
+      const search = page.getByRole('searchbox', { name: 'بحث في مستندات القرار' });
+      await search.fill('نادر');
+      await search.press('Enter');
+      await expect(decisionSelect.locator('option')).toHaveCount(2);
+      await expect(decisionSelect).toContainText(decisions[0].title);
+      await page.getByRole('button', { name: 'مسح البحث', exact: true }).click();
+      await expect(overflowNotice).toBeVisible();
       await expectNoPageOverflow(page);
 
       const themeBtn = page.getByTestId('appearance-toggle');

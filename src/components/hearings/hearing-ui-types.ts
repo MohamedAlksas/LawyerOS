@@ -277,16 +277,17 @@ export function findSameDayScheduledDuplicates(
  */
 export function formatDuplicateDatePreWarning(
   dateYmd: string,
-  matches: ReadonlyArray<DuplicateHearingCandidate>
+  matches: ReadonlyArray<DuplicateHearingCandidate> | { count: number; time: string | null }
 ): string {
   const dateLabel = formatHearingDateDisplay(dateYmd);
-  if (matches.length === 1) {
-    const rawTime = matches[0]?.hearingTime?.trim();
+  const count = 'count' in matches ? matches.count : matches.length;
+  if (count === 1) {
+    const rawTime = ('count' in matches ? matches.time : matches[0]?.hearingTime)?.trim();
     const timeNote = rawTime ? ` (${formatHearingTimeDisplay(rawTime)})` : '';
     return `تنبيه: توجد جلسة مجدولة أخرى في هذا القيد بتاريخ ${dateLabel}${timeNote}. يمكنك المتابعة والحفظ إذا كان تسجيل جلسة ثانية في نفس اليوم مقصوداً.`;
   }
   const countLabel =
-    matches.length === 2 ? 'جلستان مجدولتان أخريان' : `${matches.length} جلسات مجدولة أخرى`;
+    count === 2 ? 'جلستان مجدولتان أخريان' : `${count} جلسات مجدولة أخرى`;
   return `تنبيه: توجد ${countLabel} في هذا القيد بتاريخ ${dateLabel}. يمكنك المتابعة والحفظ إذا كان تسجيل جلسة إضافية في نفس اليوم مقصوداً.`;
 }
 

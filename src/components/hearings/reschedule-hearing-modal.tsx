@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useState, useRef } from 'react';
+import { useHearingDateWarning } from './use-hearing-date-warning';
 import { usePathname } from 'next/navigation';
 import { rescheduleHearingAction } from '@/modules/scheduling/hearing-actions';
 import type { RescheduleHearingInput } from '@/modules/scheduling/hearing-types';
@@ -19,8 +20,6 @@ import {
 import {
   HearingDTO,
   type DuplicateHearingCandidate,
-  findSameDayScheduledDuplicates,
-  formatDuplicateDatePreWarning,
   formatDuplicateDateSavedWarning,
   formatHearingDateDisplay,
 } from './hearing-ui-types';
@@ -90,10 +89,6 @@ export function RescheduleHearingModal({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [isFrozenRetry, setIsFrozenRetry] = useState(Boolean(draft.restored));
   const [sessionExpired, setSessionExpired] = useState(false);
-  const [fetchedState, setFetchedState] = useState<{
-    proceedingId: string;
-    hearings: DuplicateHearingCandidate[];
-  }>({ proceedingId: '', hearings: [] });
   const dirty = isOpen && Boolean(
     hasSpecificTime !== Boolean(hearing.hearingTime) ||
     newHearingTime !== (hearing.hearingTime ?? '') ||
@@ -104,39 +99,9 @@ export function RescheduleHearingModal({
   );
   useLeaveGuard(dirty || isFrozenRetry, isSubmitting);
 
-  useEffect(() => {
-    if (!isOpen || existingHearings !== undefined) {
-      return;
-    }
-    const controller = new AbortController();
-    fetch(`/api/scheduling/hearings?proceedingId=${encodeURIComponent(proceedingId)}`, {
-      method: 'GET',
-      cache: 'no-store',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json: { success?: boolean; hearings?: DuplicateHearingCandidate[] } | null) => {
-        if (!controller.signal.aborted && json?.success && Array.isArray(json.hearings)) {
-          setFetchedState({ proceedingId, hearings: json.hearings });
-        }
-      })
-      .catch(() => {
-        // Silent fallback: duplicate pre-warning must never block rescheduling.
-      });
-    return () => {
-      controller.abort();
-    };
-  }, [isOpen, existingHearings, proceedingId]);
-
-  const effectiveHearings =
-    existingHearings ??
-    (isOpen && fetchedState.proceedingId === proceedingId ? fetchedState.hearings : []);
-  const duplicateMatches = findSameDayScheduledDuplicates(effectiveHearings, {
-    proceedingId,
-    targetDate: newHearingDate,
-    excludeHearingId: hearing.id,
-  });
+  const duplicateWarning = useHearingDateWarning(
+    proceedingId, isOpen ? newHearingDate : '', hearing.id, existingHearings
+  );
 
   const closeOnce = () => {
     if (closedOnceRef.current) return;
@@ -411,14 +376,14 @@ export function RescheduleHearingModal({
                 {fieldErrors.newHearingDate}
               </p>
             )}
-            {duplicateMatches.length > 0 && (
+            {duplicateWarning && (
               <div
                 role="status"
                 aria-live="polite"
                 data-testid="reschedule-duplicate-date-warning"
                 className="mt-1.5 rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] p-2.5 text-xs font-medium text-[var(--diwan-pending)] leading-relaxed [overflow-wrap:anywhere]"
               >
-                {formatDuplicateDatePreWarning(newHearingDate, duplicateMatches)}
+                {duplicateWarning}
               </div>
             )}
           </div>

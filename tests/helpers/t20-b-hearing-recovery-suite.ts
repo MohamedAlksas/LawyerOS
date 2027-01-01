@@ -15,6 +15,7 @@ import {
   correctHearingResult,
   createDeadline,
   listHearingsForProceeding,
+  scheduledOnDate,
   recordHearingResult,
   rescheduleHearing,
   scheduleHearing,
@@ -1466,6 +1467,26 @@ export function registerT20BHearingRecoveryIntegrationSuite(): void {
     });
 
     describe('DIWAN-11: duplicateDateWarning accuracy across write commands and listing', () => {
+      it('checks a selected date even when the matching hearings straddle or exceed the history limit', async () => {
+        const proc = await createIsolatedProceeding('d11-cap');
+        const ids = Array.from({ length: 502 }, () => crypto.randomUUID());
+        await rawDb.hearing.createMany({
+          data: ids.map((id, index) => ({
+            id, proceedingId: proc.id, createdById: owner.id, updatedById: owner.id,
+            hearingDate: new Date(index < 499 ? '2001-01-01' : index < 501 ? '2027-03-10' : '2027-03-11'),
+            hearingTime: index === 501 ? '09:30' : null,
+          })),
+        });
+        createdHearingIds.push(...ids);
+        const history = await listHearingsForProceeding(owner, proc.id);
+        expect(history).toHaveLength(500);
+        expect(history[499]).toMatchObject({ hearingDate: '2027-03-10', duplicateDateWarning: true });
+        expect(await scheduledOnDate(owner, proc.id, '2027-03-10')).toEqual({ count: 2, time: null });
+        expect(await scheduledOnDate(owner, proc.id, '2027-03-11')).toEqual({ count: 1, time: '09:30' });
+        expect(await scheduledOnDate(owner, proc.id, '2027-03-11', ids[501])).toEqual({ count: 0, time: null });
+        await expect(scheduledOnDate(owner, proc.id, '2027-02-29')).rejects.toThrow();
+      });
+
       it('flags only active non-trashed SCHEDULED same-proceeding duplicates and preserves warning on idempotent replay', async () => {
         const proc = await createIsolatedProceeding('d11-dup');
         const baseNow = new Date(cairoLocalToUtcMsStrict('2027-02-10', '08:00'));

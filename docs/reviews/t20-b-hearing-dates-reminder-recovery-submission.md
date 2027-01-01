@@ -1,5 +1,16 @@
 # Task B Submission — Hearing Outcomes, Duplicate Dates, and Recovery Reminders (T20 Follow-up)
 
+## Owner-requested follow-up on PR #60
+
+The owner explicitly requested direct implementation without subagents. This round is a self-review. The earlier specialist evidence below applies only to its listed checkpoints. The PR remains a draft for the owner's decision.
+
+- R1-01. Scheduling, rescheduling and the next hearing use a date-scoped aggregate. The history remains bounded. A regression fixture places 502 hearings across the boundary and tests self-exclusion and date validation.
+- R1-02. The matter overview, hearings tab and result shortcut now use the Cairo date. Browser tests cover a future-only file and a file containing both today's and a future hearing. The server remains the authority on writes.
+- R1-03. The decision selector in both forms uses scoped, eligible documents before counting and pagination. Browser coverage uses 101 ready documents behind 100 newer unready records, navigates both ways, checks selection retention and searches for the oldest record.
+- Scope covers hearing reads and forms, matter detail entry points, the optional document filter and synthetic tests. No database migration, changes to PR #61, deployment or T21 work. Use the checks on the current head for verification.
+
+## Original submission evidence
+
 - **Task ID:** T20 follow-up — Task B (DIWAN-07, DIWAN-08, DIWAN-11, plus narrow `/hearings/[id]/result` document overflow notice)
 - **Base commit / snapshot:** `8a783885006a4c889e064be1430a0aad9aab30b7` (`origin/main`, includes #55 light/dark appearance, #56 scanner cleanup, #57 backup freshness/memory, #58 CI shards and mandatory recovery drills)
 - **Branch / upstream / PR URL:** `fix/t20-hearing-dates-reminder-recovery` -> `origin/fix/t20-hearing-dates-reminder-recovery` (Draft PR URL reported in PR handoff after creation; stays Draft for owner review)

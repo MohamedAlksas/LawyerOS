@@ -15,15 +15,13 @@ import {
   getLinkableDocumentScanBadgeClass,
   shouldShowEverydayScanAlert,
 } from '@/components/documents/document-ui-helpers';
+import { useHearingDateWarning } from '@/components/hearings/use-hearing-date-warning';
 import {
   HearingStatus,
   NextDateDisposition,
   TaskPriority,
-  type DuplicateHearingCandidate,
   HEARING_STATUS_LABELS,
   buildHearingOutcomeSummaryModel,
-  findSameDayScheduledDuplicates,
-  formatDuplicateDatePreWarning,
   formatHearingDateDisplay,
   formatHearingTimeDisplay,
   isHearingDateInFutureCairo,
@@ -52,7 +50,6 @@ interface HearingResultClientProps {
   history: { revision: number; decisionText: string; correctionReason: string | null }[];
   nextHearing?: { id: string; date: string; status: HearingStatus; duplicateDateWarning?: boolean };
   serverCairoToday?: string;
-  otherScheduledHearings?: DuplicateHearingCandidate[];
   hearingId: string;
   initialVersion: number;
   hearingDate: string; // YYYY-MM-DD
@@ -115,7 +112,6 @@ export function HearingResultClient({
   history,
   nextHearing,
   serverCairoToday,
-  otherScheduledHearings = [],
   hearingId,
   initialVersion,
   hearingDate,
@@ -164,6 +160,11 @@ export function HearingResultClient({
   const [docsError, setDocsError] = useState<string | null>(documentsLoadError ?? null);
   const [docsOverflow, setDocsOverflow] = useState<boolean>(documentsOverflow);
   const [totalDocsCount, setTotalDocsCount] = useState<number>(totalMatterDocuments);
+  const [docsPage, setDocsPage] = useState(1);
+  const [docQuery, setDocQuery] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
+  const [pickedDoc, setPickedDoc] = useState<LinkableDocumentSummary | null>(null);
+  const lastDocRequest = useRef({ page: 1, q: '' });
   const [linkedNext, setLinkedNext] = useState(nextHearing);
   const [savedNextDuplicateWarning, setSavedNextDuplicateWarning] = useState<boolean>(
     Boolean(nextHearing?.duplicateDateWarning)
@@ -214,6 +215,9 @@ export function HearingResultClient({
     );
     setDocsError(documentsLoadError ?? null);
     if (!documentsLoadError) {
+      setDocsPage(1);
+      setDocQuery('');
+      setAppliedSearch('');
       setDocsOverflow(documentsOverflow);
       setTotalDocsCount(totalMatterDocuments);
     }
@@ -588,8 +592,9 @@ export function HearingResultClient({
     }
   };
 
-  const retryLoadDocuments = async () => {
+  const retryLoadDocuments = async (page: number, q: string) => {
     if (!canReadDocuments || isRetryingDocs) return;
+    lastDocRequest.current = { page, q };
     setIsRetryingDocs(true);
     setDocsError(null);
     retryDocsAbortRef.current?.abort();
@@ -602,13 +607,15 @@ export function HearingResultClient({
     }, 15_000);
 
     try {
-      const res = await fetch(`/api/documents?matterId=${encodeURIComponent(matterId)}&limit=100`, {
+      const params = new URLSearchParams({ matterId, decisionForHearingId: hearingId, page: String(page), limit: '100' });
+      if (q) params.set('q', q);
+      const res = await fetch('/api/documents?' + params, {
         cache: 'no-store',
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
       const body = (await res.json().catch(() => null)) as
-        | { success: true; data: { documents: DocumentDTO[]; total?: number } }
+        | { success: true; data: { documents: DocumentDTO[]; total?: number; page: number } }
         | { success: false; code?: string; error?: string }
         | null;
       if (isAuthFailureResponse(res, body && !body.success ? body.code : undefined) && typeof window !== 'undefined') {
@@ -648,6 +655,8 @@ export function HearingResultClient({
             hearingId: d.hearingId,
           }))
       );
+      setDocsPage(body.data.page);
+      setAppliedSearch(q);
       setDocsOverflow(
         typeof body.data.total === 'number'
           ? body.data.total > body.data.documents.length
@@ -690,25 +699,105 @@ export function HearingResultClient({
     reason: correctionReason,
   });
 
-  const nextHearingDuplicateMatches =
-    nextDateDisposition === 'KNOWN' && nextHearingDate
-      ? findSameDayScheduledDuplicates(otherScheduledHearings, {
-          proceedingId,
-          targetDate: nextHearingDate,
-          excludeHearingId: hearingId,
-        })
-      : [];
+  const nextDateWarning = useHearingDateWarning(
+    proceedingId,
+    nextDateDisposition === 'KNOWN' && !savedSuccess && !isFutureScheduledHearing && currentStatus === 'SCHEDULED'
+      ? nextHearingDate : '',
+    hearingId,
+  );
 
-  const isPreservedDecisionDocExcluded =
-    Boolean(latestResult?.decisionDocument) &&
-    !docsError &&
-    !docsList.some((doc) => doc.id === latestResult?.decisionDocument?.id);
-
-  const correctionSelectableDocuments =
-    latestResult?.decisionDocument &&
-    !docsList.some((doc) => doc.id === latestResult.decisionDocument?.id)
-      ? [latestResult.decisionDocument, ...docsList]
-      : docsList;
+  function decisionDocumentField(correction: boolean) {
+    if (!canReadDocuments) return null;
+    const selectId = correction ? 'correction-decision-document-select' : 'hearing-decision-document-select';
+    const value = correction ? correctedDecisionDocumentId : decisionDocumentId;
+    const setValue = correction ? setCorrectedDecisionDocumentId : setDecisionDocumentId;
+    const disabled = (correction ? correctionFieldsDisabled : resultFieldsDisabled) || isRetryingDocs;
+    const linked = correction ? latestResult?.decisionDocument : null;
+    const options = [...docsList];
+    // A document outside this result page is not necessarily archived.
+    for (const doc of [linked, pickedDoc?.id === value ? pickedDoc : null]) {
+      if (doc && !options.some((option) => option.id === doc.id)) options.unshift(doc);
+    }
+    const buttonClass = 'min-h-[44px] min-w-[44px] px-3 rounded-[9px] border font-bold disabled:opacity-50';
+    const search = () => void retryLoadDocuments(1, docQuery.trim());
+    return (
+      <div className="space-y-2 text-xs min-w-0" aria-busy={isRetryingDocs}>
+        <label htmlFor={selectId} className="block font-bold text-[#182E2A]">
+          مستند القرار المرتبط (اختياري)
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <input
+            type="search" aria-label="بحث في مستندات القرار" maxLength={200}
+            placeholder="عنوان المستند أو اسم الملف" value={docQuery}
+            onChange={(event) => setDocQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                search();
+              }
+            }}
+            disabled={disabled}
+            className="min-w-0 flex-1 basis-48 rounded-[9px] border bg-white p-2 text-base min-h-[44px]"
+          />
+          <button type="button" className={buttonClass} disabled={disabled} onClick={search}>بحث</button>
+          {(docQuery || appliedSearch) && (
+            <button type="button" className={buttonClass} disabled={disabled}
+              onClick={() => { setDocQuery(''); void retryLoadDocuments(1, ''); }}>
+              مسح البحث
+            </button>
+          )}
+        </div>
+        <select
+          id={selectId}
+          data-testid="hearing-decision-document-select"
+          value={value}
+          onChange={(event) => {
+            const id = event.target.value;
+            setPickedDoc(options.find((doc) => doc.id === id) ?? null);
+            setValue(id);
+          }}
+          disabled={disabled}
+          className="w-full max-w-full min-w-0 p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+        >
+          <option value="">بدون مستند قرار مرتبط (اختياري)</option>
+          {value && !options.some((doc) => doc.id === value) && (
+            <option value={value}>المستند المختار سابقًا</option>
+          )}
+          {options.map((doc) => (
+            <option key={doc.id} value={doc.id}>
+              {doc.title} — {DOCUMENT_TYPE_LABELS_AR[doc.documentType]}
+              {doc.id === linked?.id ? ' (المرتبط حاليًا)' : ''}
+            </option>
+          ))}
+        </select>
+        {docsError ? (
+          <div role="alert" data-testid="hearing-documents-load-error" className="flex flex-wrap items-center gap-2 text-[#A4262C]">
+            <span>{docsError}</span>
+            <button type="button" disabled={disabled} className={buttonClass}
+              onClick={() => void retryLoadDocuments(lastDocRequest.current.page, lastDocRequest.current.q)}>
+              إعادة المحاولة
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-2 items-center">
+            <span role="status" aria-live="polite" data-testid={docsOverflow ? 'hearing-documents-overflow-notice' : undefined}>
+              {isRetryingDocs ? 'جارٍ التحميل…' : docsOverflow
+                ? `صفحة ${docsPage} · عرض ${docsList.length} من ${totalDocsCount} مستند متاح`
+                : appliedSearch ? `نتائج البحث: ${totalDocsCount}` : ''}
+            </span>
+            {docsOverflow && (
+              <>
+                <button type="button" disabled={disabled || docsPage <= 1} className={buttonClass}
+                  onClick={() => void retryLoadDocuments(docsPage - 1, appliedSearch)}>المستندات السابقة</button>
+                <button type="button" disabled={disabled || docsPage >= Math.min(1000, Math.ceil(totalDocsCount / 100))}
+                  className={buttonClass} onClick={() => void retryLoadDocuments(docsPage + 1, appliedSearch)}>المستندات التالية</button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-3xl mx-auto space-y-6 pb-12" dir="rtl" lang="ar-EG">
@@ -1159,63 +1248,7 @@ export function HearingResultClient({
                 />
               </div>
 
-              {canReadDocuments && (
-                <div className="space-y-1 text-xs">
-                  <label htmlFor="correction-decision-document-select" className="block font-bold text-[#182E2A]">
-                    مستند القرار المرتبط (اختياري)
-                  </label>
-                  <select
-                    id="correction-decision-document-select"
-                    data-testid="hearing-decision-document-select"
-                    value={correctedDecisionDocumentId}
-                    onChange={(e) => setCorrectedDecisionDocumentId(e.target.value)}
-                    disabled={correctionFieldsDisabled}
-                    className="w-full max-w-full min-w-0 p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
-                  >
-                    <option value="">بدون مستند قرار مرتبط (اختياري)</option>
-                    {correctionSelectableDocuments.map((doc) => {
-                      const isArchivedPreserved =
-                        isPreservedDecisionDocExcluded &&
-                        doc.id === latestResult?.decisionDocument?.id;
-                      return (
-                        <option key={doc.id} value={doc.id}>
-                          {doc.title} — {DOCUMENT_TYPE_LABELS_AR[doc.documentType]}
-                          {isArchivedPreserved ? ' (مؤرشف)' : ''}
-                        </option>
-                      );
-                    })}
-                  </select>
-                  {docsOverflow && !docsError && (
-                    <div
-                      role="status"
-                      aria-live="polite"
-                      data-testid="hearing-documents-overflow-notice"
-                      className="mt-1.5 rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] px-3 py-2 text-xs text-[var(--diwan-pending)] leading-relaxed [overflow-wrap:anywhere]"
-                    >
-                      {totalDocsCount > 0
-                        ? `تُعرض أول 100 مستند من إجمالي ${totalDocsCount} مستند مسجل في هذا الملف. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.`
-                        : 'تُعرض أول 100 مستند مسجل في هذا الملف فقط. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.'}
-                    </div>
-                  )}
-                  {docsError && (
-                    <div
-                      role="alert"
-                      data-testid="hearing-documents-load-error"
-                      className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#A4262C]"
-                    >
-                      <span>{docsError}</span>
-                      <button
-                        type="button"
-                        disabled={isRetryingDocs}
-                        onClick={() => void retryLoadDocuments()}
-                        className="px-3 py-1.5 bg-[#15594B] hover:bg-[#0E4338] text-white font-semibold rounded-[9px] min-h-[44px] shrink-0 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
-                      >
-                        {isRetryingDocs ? 'جارٍ التحميل...' : 'إعادة المحاولة'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
+              {decisionDocumentField(true)}
 
               {correctionSummary && correctionSummary.mode === 'correction' && (
                 <div
@@ -1442,57 +1475,7 @@ export function HearingResultClient({
             </label>
           </div>
 
-          {canReadDocuments && (
-            <div className="space-y-1 text-xs">
-              <label htmlFor="hearing-decision-document-select" className="block font-bold text-[#182E2A]">
-                مستند القرار المرتبط (اختياري)
-              </label>
-              <select
-                id="hearing-decision-document-select"
-                data-testid="hearing-decision-document-select"
-                value={decisionDocumentId}
-                onChange={(e) => setDecisionDocumentId(e.target.value)}
-                disabled={resultFieldsDisabled}
-                className="w-full max-w-full min-w-0 p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
-              >
-                <option value="">بدون مستند قرار مرتبط (اختياري)</option>
-                {docsList.map((doc) => (
-                  <option key={doc.id} value={doc.id}>
-                    {doc.title} — {DOCUMENT_TYPE_LABELS_AR[doc.documentType]}
-                  </option>
-                ))}
-              </select>
-              {docsOverflow && !docsError && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  data-testid="hearing-documents-overflow-notice"
-                  className="mt-1.5 rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] px-3 py-2 text-xs text-[var(--diwan-pending)] leading-relaxed [overflow-wrap:anywhere]"
-                >
-                  {totalDocsCount > 0
-                    ? `تُعرض أول 100 مستند من إجمالي ${totalDocsCount} مستند مسجل في هذا الملف. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.`
-                    : 'تُعرض أول 100 مستند مسجل في هذا الملف فقط. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.'}
-                </div>
-              )}
-              {docsError && (
-                <div
-                  role="alert"
-                  data-testid="hearing-documents-load-error"
-                  className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#A4262C]"
-                >
-                  <span>{docsError}</span>
-                  <button
-                    type="button"
-                    disabled={isRetryingDocs}
-                    onClick={() => void retryLoadDocuments()}
-                    className="px-3 py-1.5 bg-[#15594B] hover:bg-[#0E4338] text-white font-semibold rounded-[9px] min-h-[44px] shrink-0 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
-                  >
-                    {isRetryingDocs ? 'جارٍ التحميل...' : 'إعادة المحاولة'}
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
+          {decisionDocumentField(false)}
           {/* Next Date Radio Group */}
           <fieldset className="space-y-2 p-3.5 bg-slate-50 border border-slate-200 rounded-[9px] text-xs min-w-0">
             <legend className="font-bold text-[#182E2A] px-1">
@@ -1603,14 +1586,14 @@ export function HearingResultClient({
                   className="w-full sm:w-72"
                   inputClassName="p-2 border-[#74877E] text-base text-[#182E2A]"
                 />
-                {nextHearingDuplicateMatches.length > 0 && (
+                {nextDateWarning && (
                   <div
                     role="status"
                     aria-live="polite"
                     data-testid="next-hearing-duplicate-date-warning"
                     className="mt-2 rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] p-2.5 text-xs font-medium text-[var(--diwan-pending)] leading-relaxed [overflow-wrap:anywhere]"
                   >
-                    {formatDuplicateDatePreWarning(nextHearingDate, nextHearingDuplicateMatches)}
+                    {nextDateWarning}
                   </div>
                 )}
                 <label className="mt-2 block font-bold text-[#182E2A]">
@@ -1755,9 +1738,9 @@ export function HearingResultClient({
                               : renderArabicTimeLabel(outcomeSummary.nextHearing.timeLabel)}
                           </span>
                         </div>
-                        {nextHearingDuplicateMatches.length > 0 && (
+                        {nextDateWarning && (
                           <p className="rounded-[8px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] px-2.5 py-1.5 text-xs font-semibold text-[var(--diwan-pending)] [overflow-wrap:anywhere]">
-                            تنبيه: توجد جلسة مجدولة أخرى في نفس اليوم لهذا القيد (الحفظ متاح).
+                            {nextDateWarning}
                           </p>
                         )}
                       </dd>

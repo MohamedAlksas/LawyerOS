@@ -9,6 +9,7 @@ import {
   formatUtcDateToIsoDate,
   getCairoTodayDateString,
   parseCalendarDateToUtcDate,
+  validateStrictCalendarDate,
   validateOptionalCalendarTime,
 } from '@/lib/cairo-date';
 import { claimIdempotencyKey, completeIdempotencyKey, resolveConcurrentIdempotency, runWithIdempotencyRetry } from '@/lib/idempotency';
@@ -1593,6 +1594,25 @@ export async function getHearingPageData(actor: Actor, hearingId: string) {
   };
 }
 
+/** Date-specific read, independent of the bounded proceeding history. */
+export async function scheduledOnDate(
+  actor: Actor, proceedingId: string, date: string, excludeId?: string
+) {
+  assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+  if (!z.string().uuid().safeParse(proceedingId).success || !validateStrictCalendarDate(date)
+    || (excludeId !== undefined && !z.string().uuid().safeParse(excludeId).success)) {
+    throw new SchedulingValidationError('تاريخ الجلسة أو معرّف القيد غير صالح.');
+  }
+  const result = await prisma.hearing.aggregate({
+    where: {
+      proceedingId, hearingDate: parseCalendarDateToUtcDate(date)!, status: 'SCHEDULED', trashedAt: null,
+      ...(excludeId ? { id: { not: excludeId } } : {}),
+    },
+    _count: { _all: true }, _min: { hearingTime: true },
+  });
+  return { count: result._count._all, time: result._count._all === 1 ? result._min.hearingTime : null };
+}
+
 export async function listHearingsForProceeding(
   actor: Actor,
   proceedingId: string
@@ -1681,6 +1701,13 @@ export async function listHearingsForProceeding(
     }
   }
 
+  // Ordered by date and id. Only the last date can straddle the history limit.
+  if (hearings.length === 500) {
+    const last = formatUtcDateToIsoDate(hearings[hearings.length - 1].hearingDate)!;
+    if (scheduledDateCounts.get(last) === 1) {
+      scheduledDateCounts.set(last, (await scheduledOnDate(actor, proceedingId, last)).count);
+    }
+  }
   return hearings.map((hearing) => {
     const ymd = formatUtcDateToIsoDate(hearing.hearingDate);
     const hasDupDate =
