@@ -336,6 +336,41 @@ async function verifyUploadedObjectReceipt({
   return runHeadVerification();
 }
 
+// Inventory is O(object count) metadata plus one fixed scratch buffer. Only
+// a selected PUT materializes one object, rechecked against the signed manifest.
+function verifyStagedObject(repoRoot, obj, scratch, forUpload = false) {
+  const file = path.join(repoRoot, ...obj.path.split('/'));
+  const fail = () => createCodedError('LOCAL_OBJECT_INTEGRITY_FAILED', 'staged object failed local verification');
+  let fd;
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || st.size !== obj.sizeBytes ||
+        fs.realpathSync(file) !== path.join(fs.realpathSync(repoRoot), ...obj.path.split('/'))) throw fail();
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    const opened = fs.fstatSync(fd);
+    if (!opened.isFile() || opened.size !== obj.sizeBytes || opened.dev !== st.dev || opened.ino !== st.ino) throw fail();
+    const body = forUpload ? Buffer.allocUnsafe(obj.sizeBytes) : null;
+    const sha = crypto.createHash('sha256');
+    const md5 = crypto.createHash('md5');
+    let offset = 0;
+    while (offset < obj.sizeBytes) {
+      const count = fs.readSync(fd, scratch, 0, Math.min(obj.sizeBytes - offset, scratch.length), null);
+      if (!count) throw fail();
+      const chunk = scratch.subarray(0, count);
+      sha.update(chunk);
+      md5.update(chunk);
+      if (body) chunk.copy(body, offset);
+      offset += count;
+    }
+    if (fs.fstatSync(fd).size !== offset || sha.digest('hex') !== obj.sha256) throw fail();
+    return { body, localMd5Hex: md5.digest('hex') };
+  } catch {
+    throw fail();
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 export async function replicateGenerationToOci(opts = {}) {
   const {
     env = process.env,
@@ -492,24 +527,12 @@ export async function replicateGenerationToOci(opts = {}) {
 
   try {
     // Verify local staged objects & compute MD5 + SHA-256 up front
-    const localEntries = [];
-    for (const obj of gen.manifest.objects) {
-      const localPath = path.join(gen.exportDir, 'repo', ...obj.path.split('/'));
-      if (!fs.existsSync(localPath)) {
-        throw createCodedError('LOCAL_OBJECT_INTEGRITY_FAILED', `missing local staged object "${obj.path}"`);
-      }
-      const buf = fs.readFileSync(localPath);
-      const actualSha = sha256Buffer(buf);
-      if (buf.length !== obj.sizeBytes || actualSha !== obj.sha256) {
-        throw createCodedError('LOCAL_OBJECT_INTEGRITY_FAILED', `local staged object "${obj.path}" failed size/SHA-256 verification`);
-      }
-      localEntries.push({
-        obj,
-        key: `${repoPrefix}${obj.path}`,
-        buf,
-        localMd5Hex: md5BufferHex(buf),
-      });
-    }
+    const repoRoot = path.join(gen.exportDir, 'repo');
+    const scratch = Buffer.allocUnsafe(256 * 1024);
+    const localEntries = gen.manifest.objects.map((obj) => {
+      const { localMd5Hex } = verifyStagedObject(repoRoot, obj, scratch);
+      return { obj, key: `${repoPrefix}${obj.path}`, localMd5Hex };
+    });
 
     // R1-01: ALWAYS perform live paginated ListObjectsV2 against OCI
     const liveObjects = await listAllRemoteObjectsLive(s3Client, repoPrefix);
@@ -670,7 +693,8 @@ export async function replicateGenerationToOci(opts = {}) {
 
     // Step 5: Upload missing / repaired immutable objects (never substitute local checksum!)
     let uploadedObjects = 0;
-    for (const { obj, key, buf, localMd5Hex } of toUpload) {
+    for (const { obj, key, localMd5Hex } of toUpload) {
+      const { body: buf } = verifyStagedObject(repoRoot, obj, scratch, true);
       lastActiveObjectKey = key;
       const metadata = {
         sha256: obj.sha256,
@@ -813,6 +837,7 @@ export async function replicateGenerationToOci(opts = {}) {
     updateOciStatusLedger(statusLedgerPath, {
       lastAttemptedAt: nowIso,
       lastDeliveredAt: nowIso,
+      lastDeliveredSnapshotAt: gen.manifest.snapshotConsistentAt,
       lastGenerationId: gen.generationId,
       lastKnownGoodGenerationId: gen.generationId,
       lastBackupId: gen.manifest.sourceBackupId,

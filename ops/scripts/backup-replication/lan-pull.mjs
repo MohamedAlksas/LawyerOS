@@ -457,6 +457,7 @@ export async function pullEncryptedBackupLan(opts = {}) {
     updateLanStatusLedger(statusLedgerPath, {
       lastAttemptedAt: nowIso,
       lastDeliveredAt: nowIso,
+      lastDeliveredSnapshotAt: manifest.snapshotConsistentAt,
       lastGenerationId: selectedGenId,
       lastBackupId: sourceBackupId,
       lastStatus: 'HEALTHY',
