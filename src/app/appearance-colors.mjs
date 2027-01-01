@@ -79,7 +79,7 @@ export default function appearanceColors() {
           decl.value = decl.value.replace(/#[a-f0-9]{6}\b|var\(--color-[a-z0-9-]+\)/gi, value => {
             const token = role(kind, value);
             if (!token) return value;
-            if (value === 'var(--color-white)' && /white\\\/(?:[1-5]?[0-9])(?!\d)/.test(decl.parent.selector ?? '')) return value;
+            if (value === 'var(--color-white)' && /--color-white\) (?:[1-5]?\d)%/.test(decl.value)) return value;
             return 'var(--night-' + token + ', ' + value + ')';
           });
         });

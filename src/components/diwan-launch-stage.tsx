@@ -1,7 +1,5 @@
 'use client';
 
-import { AppearanceToggle } from './appearance';
-
 import React, {
   Component,
   useEffect,
@@ -22,6 +20,7 @@ import {
   type DiwanLaunchDecision,
 } from '@/lib/diwan-launch-lifecycle';
 import { FLIGHT_START, startHomeHandoff } from './diwan-home-handoff';
+import { AppearanceToggle } from './appearance';
 import { DiwanCompactLockup } from './diwan-artwork';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;

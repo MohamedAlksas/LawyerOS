@@ -34,6 +34,7 @@ describe('Diwan screen palette', () => {
       .row { &:hover { background-color: color-mix(in oklab, #FFF1DA 70%, transparent); } }
     }`);
     expect(result).toContain('var(--color-white) 10%, transparent');
+    expect(result).not.toContain('--night-paper');
     expect(result).toContain('var(--night-warning, #FFF1DA) 70%, transparent');
   });
 });

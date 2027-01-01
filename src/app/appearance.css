@@ -71,6 +71,15 @@
     background: radial-gradient(ellipse at 20% 74%, #1c5f50, transparent 62%), linear-gradient(125deg, #0f3835, #10493f);
   }
   [data-diwan-theme="dark"] .diwan-hero::before { background: none; }
+  [data-diwan-theme="dark"] .diwan-hero-arch {
+    max-height: 100%;
+    width: auto;
+    max-width: 46%;
+    mask-image: linear-gradient(to right, black 15%, transparent 94%);
+  }
+  @media (max-width: 739px) {
+    [data-diwan-theme="dark"] .diwan-hero-arch { opacity: .2; }
+  }
   [data-diwan-theme="dark"] [data-testid="diwan-auth-card"] { --night-amber: #efce89; }
   [data-diwan-theme="dark"] .diwan-mode-toggle { color: var(--gold); background: var(--night-warning); }
   [data-diwan-theme="dark"] .diwan-mode-toggle:hover { background: #4f432e; }
@@ -91,6 +100,11 @@
     cursor: pointer;
   }
   .diwan-mode-toggle:hover { background-color: var(--soft); }
+  /* Keep search on the top line without reducing touch targets. */
+  @media (max-width: 365px) {
+    header [data-diwan-landing] > svg { display: none; }
+    header [data-diwan-landing] { padding-inline: 0; }
+  }
   .diwan-mode-options { display: flex; gap: 4px; flex-wrap: wrap; }
   .diwan-mode-options button { padding: 6px 14px; gap: 8px; font-weight: 650; }
   .diwan-mode-options button[aria-pressed="true"] { background: var(--diwan-action); color: white; }
