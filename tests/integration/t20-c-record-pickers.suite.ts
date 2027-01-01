@@ -15,6 +15,8 @@ import { AuthorizationError } from '@/modules/identity/types';
 import { MatterArchivedError, NotFoundError } from '@/modules/matters/matter-types';
 import {
   FinanceValidationError,
+  MatterArchivedError as FinanceMatterArchivedError,
+  NotFoundError as FinanceNotFoundError,
   ScopeMismatchError,
   approveFeeAgreement,
   getClientStatement,
@@ -236,6 +238,15 @@ export function registerT20CRecordPickersSuite(): void {
       const ownerToken = `t20c-owner-sess-${crypto.randomUUID()}`;
       const maintToken = `t20c-maint-sess-${crypto.randomUUID()}`;
       const expiresAt = new Date(Date.now() + 86_400_000);
+      await prisma.twoFactor.create({
+        data: {
+          id: crypto.randomUUID(),
+          userId: ownerId,
+          secret: 'synthetic-t20c-totp-secret',
+          backupCodes: '[]',
+          verified: true,
+        },
+      });
       await prisma.session.createMany({
         data: [
           { id: crypto.randomUUID(), token: ownerToken, userId: ownerId, expiresAt, credentialVersion: 1 },
@@ -1069,22 +1080,14 @@ export function registerT20CRecordPickersSuite(): void {
       });
 
       expect((await resolvePickerFinanceMatter(owner, mutMatter.id, 'finance_write')).item?.matterId).toBe(mutMatter.id);
-      const draftAg = await saveFeeAgreementDraft(owner, {
-        matterId: mutMatter.id, clientMatterPartyId: mutMp.id, description: 'اتفاق قبل تغيير الصفة',
-        totalAmountPiastres: '100000', agreementDate: '2026-12-01', chargingMethod: 'FIXED',
-        idempotencyKey: `t20c-mut-draft-${crypto.randomUUID()}`,
-      });
 
+      // 1. Mutate party role CLIENT -> OPPONENT before any financial record references mutMp
       await prisma.matterParty.update({ where: { id: mutMp.id }, data: { role: 'OPPONENT' } });
       await expect(saveFeeAgreementDraft(owner, {
         matterId: mutMatter.id, clientMatterPartyId: mutMp.id, description: 'يجب أن يُرفض',
         totalAmountPiastres: '100000', agreementDate: '2026-12-02', chargingMethod: 'FIXED',
         idempotencyKey: `t20c-mut-sd-${crypto.randomUUID()}`,
       })).rejects.toBeInstanceOf(FinanceValidationError);
-      await expect(approveFeeAgreement(owner, {
-        feeAgreementId: draftAg.id, expectedVersion: draftAg.version, transactionDate: '2026-12-02',
-        idempotencyKey: `t20c-mut-app-${crypto.randomUUID()}`,
-      })).rejects.toBeInstanceOf(ScopeMismatchError);
       await expect(postTransaction(owner, {
         kind: 'ADVANCE_RECEIPT', matterId: mutMatter.id, clientMatterPartyId: mutMp.id,
         transactionDate: '2026-12-02', paymentMethod: 'CASH', totalAmountPiastres: '50000',
@@ -1102,8 +1105,23 @@ export function registerT20CRecordPickersSuite(): void {
         openingFeesPiastres: '50000', idempotencyKey: `t20c-mut-open-${crypto.randomUUID()}`,
       })).rejects.toBeInstanceOf(FinanceValidationError);
 
+      // 2. Restore role to CLIENT, create DRAFT fee agreement, and confirm DB trigger blocks role mutation while referenced
       await prisma.matterParty.update({ where: { id: mutMp.id }, data: { role: 'CLIENT' } });
+      const draftAg = await saveFeeAgreementDraft(owner, {
+        matterId: mutMatter.id, clientMatterPartyId: mutMp.id, description: 'اتفاق قبل أرشفة أو حذف الملف',
+        totalAmountPiastres: '100000', agreementDate: '2026-12-01', chargingMethod: 'FIXED',
+        idempotencyKey: `t20c-mut-draft-${crypto.randomUUID()}`,
+      });
+      await expect(
+        prisma.matterParty.update({ where: { id: mutMp.id }, data: { role: 'OPPONENT' } })
+      ).rejects.toThrow(/referenced by financial records/i);
+
+      // 3. Archive matter -> approveFeeAgreement, createTask, and createDeadline reject as archived
       await prisma.matter.update({ where: { id: mutMatter.id }, data: { status: 'ARCHIVED', archivedAt: new Date() } });
+      await expect(approveFeeAgreement(owner, {
+        feeAgreementId: draftAg.id, expectedVersion: draftAg.version, transactionDate: '2026-12-02',
+        idempotencyKey: `t20c-mut-app-arch-${crypto.randomUUID()}`,
+      })).rejects.toBeInstanceOf(FinanceMatterArchivedError);
       await expect(createTask(owner, {
         title: 'مهمة على ملف مؤرشف', matterId: mutMatter.id, dueDate: '2026-12-20',
         priority: 'NORMAL', idempotencyKey: `t20c-mut-task-arch-${crypto.randomUUID()}`,
@@ -1113,7 +1131,12 @@ export function registerT20CRecordPickersSuite(): void {
         idempotencyKey: `t20c-mut-dl-arch-${crypto.randomUUID()}`,
       })).rejects.toBeInstanceOf(MatterArchivedError);
 
+      // 4. Trash matter -> approveFeeAgreement (CP1 trashed_at guard), createTask, and createDeadline reject as not found
       await prisma.matter.update({ where: { id: mutMatter.id }, data: { status: 'ACTIVE', archivedAt: null, trashedAt: new Date(), trashedById: owner.id, trashReason: 'حذف اختباري بعد الجلب' } });
+      await expect(approveFeeAgreement(owner, {
+        feeAgreementId: draftAg.id, expectedVersion: draftAg.version, transactionDate: '2026-12-02',
+        idempotencyKey: `t20c-mut-app-trash-${crypto.randomUUID()}`,
+      })).rejects.toBeInstanceOf(FinanceNotFoundError);
       await expect(createTask(owner, {
         title: 'مهمة على ملف محذوف', matterId: mutMatter.id, dueDate: '2026-12-20',
         priority: 'NORMAL', idempotencyKey: `t20c-mut-task-trash-${crypto.randomUUID()}`,
