@@ -21,6 +21,7 @@ import {
   type DuplicateHearingCandidate,
   findSameDayScheduledDuplicates,
   formatDuplicateDatePreWarning,
+  formatDuplicateDateSavedWarning,
 } from './hearing-ui-types';
 import { generateClientRequestId, getCairoTodayDate, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { ArabicDateField } from '@/components/ui/arabic-date-picker';
@@ -235,7 +236,7 @@ export function ScheduleHearingModal({
       if (created.duplicateDateWarning && !handlesDuplicateWarning) {
         requestAnimationFrame(() =>
           requestAnimationFrame(() =>
-            showToast('تمت جدولة الجلسة بنجاح — تنبيه: توجد جلسة مجدولة أخرى في نفس اليوم لهذا القيد.')
+            showToast(formatDuplicateDateSavedWarning(created.hearingDate, 'schedule'))
           )
         );
       }

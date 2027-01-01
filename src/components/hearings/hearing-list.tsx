@@ -137,6 +137,20 @@ export function HearingList({
     });
   }, []);
 
+  const dismissDuplicateDateBanner = useCallback(() => {
+    const trigger = lastTriggerRef.current;
+    setDuplicateDateBanner(null);
+    requestAnimationFrame(() => {
+      if (scheduleButtonRef.current?.isConnected) {
+        scheduleButtonRef.current.focus();
+      } else if (trigger?.isConnected) {
+        trigger.focus();
+      } else {
+        document.getElementById('main-content')?.focus();
+      }
+    });
+  }, []);
+
   const refreshHearingsList = useCallback(async () => {
     const gen = ++refreshGenRef.current;
     const snapshotAtStart = prevInitialHearingsRef.current;
@@ -312,7 +326,7 @@ export function HearingList({
           </p>
           <button
             type="button"
-            onClick={() => setDuplicateDateBanner(null)}
+            onClick={dismissDuplicateDateBanner}
             aria-label="إغلاق التنبيه"
             className="min-h-[44px] min-w-[44px] shrink-0 rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-paper)] text-[var(--diwan-pending)] font-bold hover:opacity-90 flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--diwan-pending)]"
           >

@@ -264,13 +264,13 @@ async function reminders(
   ) {
     return;
   }
+  if (jobs.some((j) => j.status === 'PENDING' || j.status === 'FAILED')) {
+    await cancelSourceReminderJobs(tx, kind, id, now);
+  }
   const date = formatUtcDateToIsoDate(h?.hearingDate ?? t?.dueDate);
   const version = h?.version ?? t?.version;
   const todayCairo = getCairoTodayDateString(now);
   if (!date || !version || date < todayCairo) return;
-  if (jobs.some((j) => j.status === 'PENDING' || j.status === 'FAILED')) {
-    await cancelSourceReminderJobs(tx, kind, id, now);
-  }
   const common = {
     sourceVersion: version,
     recipientUserId: actorId,

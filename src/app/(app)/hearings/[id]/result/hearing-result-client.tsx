@@ -144,7 +144,9 @@ export function HearingResultClient({
   const detailHref = `/hearings/${hearingId}`;
   const safeReturnTo = sanitizeReturnTo(returnTo, detailHref);
   const hasCustomReturn = safeReturnTo !== detailHref;
-  const isCourtReturn = safeReturnTo.startsWith('/agenda') && safeReturnTo.includes('court=1');
+  const isCourtReturn =
+    safeReturnTo.startsWith('/agenda') &&
+    new URLSearchParams(safeReturnTo.split('?')[1] ?? '').get('court') === '1';
   const returnLabel = isCourtReturn
     ? 'العودة لوضع المحكمة'
     : safeReturnTo.startsWith('/matters/')
@@ -545,11 +547,12 @@ export function HearingResultClient({
         pendingCorrection.current = undefined;
         correctionDraft.clear();
         setCorrectionFrozen(false);
-        setCorrectionError(response.error);
         if (response.code === 'CONCURRENCY_CONFLICT' || response.code === 'IDEMPOTENCY_PAYLOAD_MISMATCH') {
+          setCorrectionError(null);
           setConflictError(response.error);
           requestAnimationFrame(() => conflictErrorRef.current?.focus());
         } else {
+          setCorrectionError(response.error);
           requestAnimationFrame(() => correctionErrorRef.current?.focus());
         }
         return;
@@ -865,6 +868,7 @@ export function HearingResultClient({
               type="button"
               onClick={handleSaveResult}
               disabled={isSubmitting}
+              aria-busy={isSubmitting}
               data-testid="record-result-retry-btn"
               className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white font-bold rounded-[9px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
@@ -1185,8 +1189,8 @@ export function HearingResultClient({
                       className="mt-1.5 rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] px-3 py-2 text-xs text-[var(--diwan-pending)] leading-relaxed [overflow-wrap:anywhere]"
                     >
                       {totalDocsCount > 0
-                        ? `تُعرض أول 100 مستند من إجمالي ${totalDocsCount} مستنداً مطابقاً في هذا الملف. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.`
-                        : 'تُعرض أول 100 مستند مطابق في هذا الملف فقط. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.'}
+                        ? `تُعرض أول 100 مستند من إجمالي ${totalDocsCount} مستند مسجل في هذا الملف. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.`
+                        : 'تُعرض أول 100 مستند مسجل في هذا الملف فقط. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.'}
                     </div>
                   )}
                   {docsError && (
@@ -1273,6 +1277,7 @@ export function HearingResultClient({
                   type="button"
                   onClick={handleSaveCorrection}
                   disabled={correctionSubmitting}
+                  aria-busy={correctionSubmitting}
                   data-testid="save-correction-btn"
                   className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] min-h-[44px] inline-flex items-center gap-2 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
@@ -1461,8 +1466,8 @@ export function HearingResultClient({
                   className="mt-1.5 rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] px-3 py-2 text-xs text-[var(--diwan-pending)] leading-relaxed [overflow-wrap:anywhere]"
                 >
                   {totalDocsCount > 0
-                    ? `تُعرض أول 100 مستند من إجمالي ${totalDocsCount} مستنداً مطابقاً في هذا الملف. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.`
-                    : 'تُعرض أول 100 مستند مطابق في هذا الملف فقط. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.'}
+                    ? `تُعرض أول 100 مستند من إجمالي ${totalDocsCount} مستند مسجل في هذا الملف. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.`
+                    : 'تُعرض أول 100 مستند مسجل في هذا الملف فقط. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.'}
                 </div>
               )}
               {docsError && (
@@ -1799,6 +1804,7 @@ export function HearingResultClient({
               type="button"
               onClick={handleSaveResult}
               disabled={resultFieldsDisabled}
+              aria-busy={isSubmitting}
               data-testid="save-hearing-result-btn"
               className="px-6 py-2 bg-[#15594B] hover:bg-[#0E4338] disabled:bg-gray-400 text-white text-xs font-bold rounded-[9px] transition-colors shadow-xs min-h-[44px] flex items-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
             >

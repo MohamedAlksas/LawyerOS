@@ -21,6 +21,7 @@ import {
   type DuplicateHearingCandidate,
   findSameDayScheduledDuplicates,
   formatDuplicateDatePreWarning,
+  formatDuplicateDateSavedWarning,
   formatHearingDateDisplay,
 } from './hearing-ui-types';
 import { generateClientRequestId, getCairoTodayDate, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
@@ -242,7 +243,7 @@ export function RescheduleHearingModal({
       if (replacement.duplicateDateWarning && !handlesDuplicateWarning) {
         requestAnimationFrame(() =>
           requestAnimationFrame(() =>
-            showToast('تم تعديل موعد الجلسة بنجاح — تنبيه: توجد جلسة مجدولة أخرى في نفس اليوم لهذا القيد.')
+            showToast(formatDuplicateDateSavedWarning(replacement.hearingDate, 'reschedule'))
           )
         );
       }
