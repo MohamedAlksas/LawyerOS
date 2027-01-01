@@ -115,7 +115,7 @@ export function selectNextScheduledReminderRule<
     .sort(
       (a, b) => a.instant.getTime() - b.instant.getTime() || b.rule.dayOffset - a.rule.dayOffset
     );
-  const future = withInstants.find((entry) => entry.instant.getTime() > referenceDate.getTime());
+  const future = withInstants.find((entry) => entry.instant.getTime() >= referenceDate.getTime());
   if (future) return future;
   return options.allowElapsedFallback !== false ? withInstants[withInstants.length - 1]! : null;
 }

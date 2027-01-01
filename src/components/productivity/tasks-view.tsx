@@ -3,7 +3,7 @@
 import { RecoveryControl } from '@/components/recovery/control';
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
 
-import React, { Suspense, useState, useRef, useCallback, useEffect } from 'react';
+import React, { Suspense, useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   createTaskAction,
@@ -25,6 +25,11 @@ import type {
 } from '@/modules/productivity/productivity-types';
 import { formatCairoDateArabic } from '@/lib/cairo-date';
 import { ArabicDateField } from '@/components/ui/arabic-date-picker';
+import {
+  SearchableRecordPicker,
+  fetchPickerRecordById,
+} from '@/components/ui/searchable-record-picker';
+import type { ProductivityMatterPickerItemDTO } from '@/modules/pickers/picker-types';
 import { GuardedLink as Link, useCanLeavePage, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { LoadingIndicator, ErrorContainer, EmptyStateContainer } from '@/components/presentation-state';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
@@ -55,6 +60,9 @@ interface TasksViewProps {
   initialMatterId?: string;
   initialReturnTo?: string;
   selectableMatters: SelectableMatterOptionDTO[];
+  initialMattersTotal?: number;
+  initialRequestedMatter?: ProductivityMatterPickerItemDTO | null;
+  initialRequestedMatterResolved?: boolean;
   initialError?: string;
   lockedMatterId?: string;
   lockedMatterProceedings?: Array<{ id: string; label: string; courtId: string; courtName: string }>;
@@ -122,6 +130,9 @@ export function TasksView({
   initialMatterId,
   initialReturnTo,
   selectableMatters,
+  initialMattersTotal,
+  initialRequestedMatter,
+  initialRequestedMatterResolved,
   initialError,
   lockedMatterId,
   lockedMatterProceedings,
@@ -178,6 +189,35 @@ export function TasksView({
   const [createReturnTo, setCreateReturnTo] = useState<string | undefined>(
     !lockedMatterId && initialCreateOpen ? initialReturnTo : undefined
   );
+  const [extraMattersById, setExtraMattersById] = useState<
+    Record<string, SelectableMatterOptionDTO & { primaryClientName?: string | null; status?: string }>
+  >(() => {
+    const seed: Record<string, SelectableMatterOptionDTO & { primaryClientName?: string | null; status?: string }> = {};
+    if (initialRequestedMatter) {
+      seed[initialRequestedMatter.id] = initialRequestedMatter;
+    }
+    return seed;
+  });
+  const [resolvedMissingMatterIds, setResolvedMissingMatterIds] = useState<Record<string, boolean>>(() => {
+    if (initialRequestedMatterResolved && !initialRequestedMatter && initialMatterId) {
+      return { [initialMatterId]: true };
+    }
+    return {};
+  });
+
+  const knownMatters = useMemo(() => {
+    const map = new Map<string, SelectableMatterOptionDTO & { primaryClientName?: string | null; status?: string }>();
+    for (const m of selectableMatters) {
+      map.set(m.id, m);
+    }
+    for (const [id, m] of Object.entries(extraMattersById)) {
+      if (!map.has(id)) {
+        map.set(id, m);
+      }
+    }
+    return Array.from(map.values());
+  }, [selectableMatters, extraMattersById]);
+
   const [dismissedUnavailableMatterBlock, setDismissedUnavailableMatterBlock] = useState(false);
   const [matterDraftConflictId, setMatterDraftConflictId] = useState<string | null>(() => {
     if (
@@ -186,7 +226,8 @@ export function TasksView({
       initialMatterId &&
       createDraft.restored &&
       createDraft.restored.matterId !== initialMatterId &&
-      selectableMatters.some((m) => m.id === initialMatterId)
+      (selectableMatters.some((m) => m.id === initialMatterId) ||
+        initialRequestedMatter?.id === initialMatterId)
     ) {
       return initialMatterId;
     }
@@ -214,13 +255,21 @@ export function TasksView({
   };
   const [editingTask, setEditingTask] = useState<TaskItemDTO | null>(null);
   const requestedMatterIsAvailable = Boolean(
-    requestedMatterId && selectableMatters.some((m) => m.id === requestedMatterId)
+    requestedMatterId && knownMatters.some((m) => m.id === requestedMatterId)
+  );
+  const isResolvingRequestedMatter = Boolean(
+    !lockedMatterId &&
+      !editingTask &&
+      requestedMatterId &&
+      !requestedMatterIsAvailable &&
+      !resolvedMissingMatterIds[requestedMatterId]
   );
   const showUnavailableMatterWarning = Boolean(
     !lockedMatterId &&
       !editingTask &&
       requestedMatterId &&
       !requestedMatterIsAvailable &&
+      !isResolvingRequestedMatter &&
       !dismissedUnavailableMatterBlock
   );
   const safeCreateReturnHref =
@@ -243,7 +292,8 @@ export function TasksView({
       initialCreateOpen &&
       initialMatterId &&
       !createDraft.restored &&
-      selectableMatters.some((m) => m.id === initialMatterId)
+      (selectableMatters.some((m) => m.id === initialMatterId) ||
+        initialRequestedMatter?.id === initialMatterId)
     ) {
       return initialMatterId;
     }
@@ -271,7 +321,7 @@ export function TasksView({
       if (next.requestedMatterId) {
         setRequestedMatterId(next.requestedMatterId);
         setDismissedUnavailableMatterBlock(false);
-        const isAvailable = selectableMatters.some((m) => m.id === next.requestedMatterId);
+        const isAvailable = knownMatters.some((m) => m.id === next.requestedMatterId);
         if (isAvailable) {
           if (pendingCreateRef.current && pendingCreateRef.current.matterId !== next.requestedMatterId) {
             setMatterDraftConflictId(next.requestedMatterId);
@@ -282,8 +332,48 @@ export function TasksView({
         }
       }
     },
-    [lockedMatterId, selectableMatters]
+    [lockedMatterId, knownMatters]
   );
+
+  useEffect(() => {
+    if (
+      lockedMatterId ||
+      editingTask ||
+      !requestedMatterId ||
+      requestedMatterIsAvailable ||
+      resolvedMissingMatterIds[requestedMatterId]
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    void fetchPickerRecordById<ProductivityMatterPickerItemDTO>(
+      '/api/pickers/matters?context=productivity',
+      requestedMatterId,
+      controller.signal
+    ).then((result) => {
+      if (controller.signal.aborted) return;
+      if (!result.ok) {
+        if (result.authExpired) {
+          setCreateSessionExpired(true);
+        }
+        setResolvedMissingMatterIds((prev) => ({ ...prev, [requestedMatterId]: true }));
+        return;
+      }
+      if (!result.item) {
+        setResolvedMissingMatterIds((prev) => ({ ...prev, [requestedMatterId]: true }));
+        return;
+      }
+      const resolved = result.item;
+      setExtraMattersById((prev) => ({ ...prev, [resolved.id]: resolved }));
+      if (pendingCreateRef.current && pendingCreateRef.current.matterId !== resolved.id) {
+        setMatterDraftConflictId(resolved.id);
+      } else if (!pendingCreateRef.current) {
+        setMatterDraftConflictId(null);
+        setMatterId((prev) => (prev ? prev : resolved.id));
+      }
+    });
+    return () => controller.abort();
+  }, [lockedMatterId, editingTask, requestedMatterId, requestedMatterIsAvailable, resolvedMissingMatterIds]);
   const pendingUpdateRef = useRef<UpdateTaskInput | undefined>(undefined);
   const submitCreateOrUpdateRef = useRef(false);
   const mutatingTaskRef = useRef(false);
@@ -668,7 +758,7 @@ export function TasksView({
 
   const selectedMatterProceedings = lockedMatterId
     ? (lockedMatterProceedings ?? [])
-    : (selectableMatters.find((m) => m.id === matterId)?.proceedings ?? []);
+    : (knownMatters.find((m) => m.id === matterId)?.proceedings ?? []);
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1864,24 +1954,44 @@ export function TasksView({
                         <label htmlFor="task-matter-select" className="block text-sm font-bold text-[#182E2A]">
                           ملف القضية (اختياري)
                         </label>
-                        <select
+                        <SearchableRecordPicker<
+                          SelectableMatterOptionDTO & { primaryClientName?: string | null; status?: string }
+                        >
                           id="task-matter-select"
-                          data-testid="task-matter-select"
+                          testId="task-matter-select"
+                          endpoint="/api/pickers/matters?context=productivity"
+                          label="ملف القضية"
                           value={matterId}
-                          onChange={(e) => {
-                            setMatterId(e.target.value);
+                          options={knownMatters}
+                          initialTotal={initialMattersTotal}
+                          allowEmpty
+                          emptyLabel="مهمة عامة (بدون ربط بملف)"
+                          disabled={isSubmittingCreate || isFrozenCreateRetry}
+                          selectClassName="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)]"
+                          searchPlaceholder="ابحث برقم الملف أو العنوان أو اسم الموكل..."
+                          renderOptionLabel={(m) => `${m.fileCode} — ${m.title}`}
+                          mapItem={(m) => ({
+                            id: m.id,
+                            code: m.fileCode,
+                            label: m.title,
+                            secondaryLabel: m.primaryClientName ?? undefined,
+                            archived: m.status === 'ARCHIVED',
+                          })}
+                          onChangeValue={(nextId) => {
+                            setMatterId(nextId);
                             setProceedingId('');
                           }}
-                          disabled={isSubmittingCreate || isFrozenCreateRetry}
-                          className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
-                        >
-                          <option value="">مهمة عامة (بدون ربط بملف)</option>
-                          {selectableMatters.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.fileCode} — {m.title}
-                            </option>
-                          ))}
-                        </select>
+                          onSelect={(item) => {
+                            if (item) {
+                              setExtraMattersById((prev) => ({ ...prev, [item.id]: item }));
+                              setMatterId(item.id);
+                            } else {
+                              setMatterId('');
+                            }
+                            setProceedingId('');
+                          }}
+                          onAuthError={() => setCreateSessionExpired(true)}
+                        />
                         {!lockedMatterId &&
                           requestedMatterId &&
                           requestedMatterIsAvailable &&

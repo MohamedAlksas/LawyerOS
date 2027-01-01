@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useState, useRef } from 'react';
+import { useHearingDateWarning } from './use-hearing-date-warning';
 import { usePathname } from 'next/navigation';
 import { scheduleHearingAction } from '@/modules/scheduling/hearing-actions';
 import type { ScheduleHearingInput } from '@/modules/scheduling/hearing-types';
+import { useDiwanPreferences } from '@/components/diwan-preferences';
 import { useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import {
   hearingScheduleDraftScope,
@@ -15,7 +17,11 @@ import {
   AccessibleDialogDescription,
   AccessibleDialogTitle,
 } from '@/components/accessible-dialog';
-import { HearingDTO } from './hearing-ui-types';
+import {
+  HearingDTO,
+  type DuplicateHearingCandidate,
+  formatDuplicateDateSavedWarning,
+} from './hearing-ui-types';
 import { generateClientRequestId, getCairoTodayDate, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
@@ -31,6 +37,8 @@ interface ScheduleHearingModalProps {
   shouldRestoreFocusRef?: React.RefObject<boolean>;
   defaultCourtName?: string | null;
   defaultCircuit?: string | null;
+  existingHearings?: ReadonlyArray<DuplicateHearingCandidate>;
+  handlesDuplicateWarning?: boolean;
   onSuccess: (hearing: HearingDTO) => void;
 }
 
@@ -46,9 +54,12 @@ export function ScheduleHearingModal({
   shouldRestoreFocusRef,
   defaultCourtName,
   defaultCircuit,
+  existingHearings,
+  handlesDuplicateWarning = false,
   onSuccess,
 }: ScheduleHearingModalProps) {
   const pathname = usePathname();
+  const { showToast } = useDiwanPreferences();
   const formRef = useRef<HTMLFormElement>(null);
   const firstInputRef = useRef<HTMLInputElement>(null);
   const errorSummaryRef = useRef<HTMLDivElement>(null);
@@ -79,6 +90,10 @@ export function ScheduleHearingModal({
     hasSpecificTime || hearingTime || locationRoom || rollNumber || purpose || hearingDate !== initialDate
   );
   useLeaveGuard(dirty || isFrozenRetry, isSubmitting);
+
+  const duplicateWarning = useHearingDateWarning(
+    proceedingId, isOpen ? hearingDate : '', undefined, existingHearings
+  );
 
   const closeOnce = () => {
     if (closedOnceRef.current) return;
@@ -180,9 +195,17 @@ export function ScheduleHearingModal({
         return;
       }
 
+      const created = res.data;
       pending.current = undefined;
-      onSuccess(res.data);
+      onSuccess(created);
       closeOnce();
+      if (created.duplicateDateWarning && !handlesDuplicateWarning) {
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() =>
+            showToast(formatDuplicateDateSavedWarning(created.hearingDate, 'schedule'))
+          )
+        );
+      }
     } catch {
       if (!draft.isGuardCurrent(guard)) return;
       // Network timeout / unexpected crash: retain input in memory, keep key, enable frozen retry
@@ -358,6 +381,16 @@ export function ScheduleHearingModal({
               <p id="schedule-hearing-date-error" className="text-red-700 text-xs font-semibold [overflow-wrap:anywhere]">
                 {fieldErrors.hearingDate}
               </p>
+            )}
+            {duplicateWarning && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="schedule-duplicate-date-warning"
+                className="mt-1.5 rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] p-2.5 text-xs font-medium text-[var(--diwan-pending)] leading-relaxed [overflow-wrap:anywhere]"
+              >
+                {duplicateWarning}
+              </div>
             )}
           </div>
 

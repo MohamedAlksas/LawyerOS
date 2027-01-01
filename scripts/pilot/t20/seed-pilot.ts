@@ -488,15 +488,19 @@ export async function seedT20PilotData(options: SeedT20Options): Promise<SeedT20
         createdCount += 1;
 
         if (h.preRecordedResult) {
-          await recordHearingResult(actor, {
-            hearingId: scheduled.id,
-            expectedVersion: scheduled.version,
-            decisionText: h.preRecordedResult.decisionText,
-            summary: h.preRecordedResult.summary,
-            attendance: h.preRecordedResult.attendanceNote,
-            nextDateDisposition: 'UNDETERMINED',
-            idempotencyKey: deterministicKey(`hearing-result:${h.key}`, referenceDateCairo),
-          });
+          await recordHearingResult(
+            actor,
+            {
+              hearingId: scheduled.id,
+              expectedVersion: scheduled.version,
+              decisionText: h.preRecordedResult.decisionText,
+              summary: h.preRecordedResult.summary,
+              attendance: h.preRecordedResult.attendanceNote,
+              nextDateDisposition: 'UNDETERMINED',
+              idempotencyKey: deterministicKey(`hearing-result:${h.key}`, referenceDateCairo),
+            },
+            { now: new Date(`${referenceDateCairo}T10:00:00.000Z`) }
+          );
           createdCount += 1;
         }
       }

@@ -3,8 +3,16 @@
 import { RecoveryControl } from '@/components/recovery/control';
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
 import { ArabicDateField } from '@/components/ui/arabic-date-picker';
+import {
+  SearchableRecordPicker,
+  fetchPickerRecordById,
+} from '@/components/ui/searchable-record-picker';
+import type {
+  DeadlineDocumentPickerItemDTO,
+  ProductivityMatterPickerItemDTO,
+} from '@/modules/pickers/picker-types';
 
-import React, { Suspense, useState, useRef, useCallback, useEffect, useLayoutEffect } from 'react';
+import React, { Suspense, useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   createDeadlineAction,
@@ -68,9 +76,13 @@ interface DeadlinesViewProps {
   initialReviewDeadline?: DeadlineDTO | null;
   initialTodayDate?: string;
   selectableMatters: SelectableMatterOptionDTO[];
+  initialMattersTotal?: number;
+  initialRequestedMatter?: ProductivityMatterPickerItemDTO | null;
+  initialRequestedMatterResolved?: boolean;
   canReadDocuments?: boolean;
   matterDocuments?: LinkableDocumentSummary[];
   initialDocumentsByMatter?: Record<string, LinkableDocumentSummary[]>;
+  initialDocumentsTotalByMatter?: Record<string, number>;
   documentsLoadError?: string;
   initialError?: string;
   initialReviewDeadlineId?: string;
@@ -212,9 +224,13 @@ export function DeadlinesView({
   initialReviewDeadline,
   initialTodayDate,
   selectableMatters,
+  initialMattersTotal,
+  initialRequestedMatter,
+  initialRequestedMatterResolved,
   canReadDocuments = false,
   matterDocuments,
   initialDocumentsByMatter,
+  initialDocumentsTotalByMatter,
   documentsLoadError,
   initialError,
   initialReviewDeadlineId,
@@ -304,6 +320,40 @@ export function DeadlinesView({
   const initialReviewEntry = initialReviewDeadlineId
     ? editableReviewDraft.restored(initialReviewDeadlineId)
     : undefined;
+  const [extraMattersById, setExtraMattersById] = useState<
+    Record<string, SelectableMatterOptionDTO & { primaryClientName?: string | null; status?: string }>
+  >(() => {
+    const seed: Record<string, SelectableMatterOptionDTO & { primaryClientName?: string | null; status?: string }> = {};
+    if (initialRequestedMatter) {
+      seed[initialRequestedMatter.id] = initialRequestedMatter;
+    }
+    return seed;
+  });
+  const [resolvedMissingMatterIds, setResolvedMissingMatterIds] = useState<Record<string, boolean>>(() => {
+    if (initialRequestedMatterResolved && !initialRequestedMatter && initialMatterId) {
+      return { [initialMatterId]: true };
+    }
+    return {};
+  });
+
+  const knownMatters = useMemo(() => {
+    const map = new Map<string, SelectableMatterOptionDTO & { primaryClientName?: string | null; status?: string }>();
+    for (const m of selectableMatters) {
+      map.set(m.id, m);
+    }
+    for (const [id, m] of Object.entries(extraMattersById)) {
+      if (!map.has(id)) {
+        map.set(id, m);
+      }
+    }
+    return Array.from(map.values());
+  }, [selectableMatters, extraMattersById]);
+
+  const initialSeededMatters =
+    initialRequestedMatter && !selectableMatters.some((m) => m.id === initialRequestedMatter.id)
+      ? [...selectableMatters, initialRequestedMatter]
+      : selectableMatters;
+
   const initialRevalidatedReview =
     !restoredDraftOp && !isReadOnly && initialReviewDeadlineId
       ? revalidateReviewDraft(initialReviewEntry?.draft, {
@@ -311,7 +361,8 @@ export function DeadlinesView({
           expectedDeadlineId: initialReviewDeadlineId,
           lockedMatterId,
           lockedMatterProceedings,
-          selectableMatters,
+          selectableMatters: initialSeededMatters,
+          deferUnlistedMatter: true,
           canReadDocuments,
           isReadOnly,
         })
@@ -339,7 +390,8 @@ export function DeadlinesView({
           tab: initialTab,
           lockedMatterId,
           lockedMatterProceedings,
-          selectableMatters,
+          selectableMatters: initialSeededMatters,
+          deferUnlistedMatter: true,
           canReadDocuments,
           isReadOnly,
         })
@@ -378,7 +430,7 @@ export function DeadlinesView({
     !initialReviewDeadlineId &&
     initialCreateOpen &&
     initialMatterId &&
-    selectableMatters.some((m) => m.id === initialMatterId)
+    initialSeededMatters.some((m) => m.id === initialMatterId)
       ? initialMatterId
       : '';
   const [requestedMatterId, setRequestedMatterId] = useState<string | undefined>(
@@ -502,9 +554,16 @@ export function DeadlinesView({
           : initialDraftTarget?.sourceDocumentId ?? '')
       : initialEditableDraft?.sourceDocumentId ?? initialDraftTarget?.sourceDocumentId ?? ''
   );
-  const [fetchedDocsByMatter, setFetchedDocsByMatter] = useState<Record<string, LinkableDocumentSummary[]>>(
-    () => initialDocumentsByMatter ?? {}
+  const [fetchedDocsByMatter, setFetchedDocsByMatter] = useState<
+    Record<string, Array<LinkableDocumentSummary & { archived?: boolean }>>
+  >(() => initialDocumentsByMatter ?? {});
+  const [docsTotalByMatter, setDocsTotalByMatter] = useState<Record<string, number>>(
+    () => initialDocumentsTotalByMatter ?? {}
   );
+  const [knownDocsByMatter, setKnownDocsByMatter] = useState<
+    Record<string, Record<string, LinkableDocumentSummary & { archived?: boolean }>>
+  >(() => ({}));
+  const [docLookupAttempted, setDocLookupAttempted] = useState<Record<string, boolean>>({});
   const [docsLoadErrorByMatter, setDocsLoadErrorByMatter] = useState<Record<string, string>>({});
   const [ssrDocsLoadError, setSsrDocsLoadError] = useState<string | null | undefined>(documentsLoadError);
   const [docsFetchNonce, setDocsFetchNonce] = useState(0);
@@ -669,11 +728,21 @@ export function DeadlinesView({
     isSubmittingComplete ||
     isSubmittingCancel;
 
+  const requestedMatterIsAvailable = Boolean(
+    requestedMatterId && knownMatters.some((m) => m.id === requestedMatterId)
+  );
+  const isResolvingRequestedMatter = Boolean(
+    !lockedMatterId &&
+      !editingDeadline &&
+      requestedMatterId &&
+      !requestedMatterIsAvailable &&
+      !resolvedMissingMatterIds[requestedMatterId]
+  );
   const contextualBaselineMatterId =
     lockedMatterId ??
     (!editingDeadline &&
     requestedMatterId &&
-    selectableMatters.some((m) => m.id === requestedMatterId)
+    requestedMatterIsAvailable
       ? requestedMatterId
       : '');
   const safeCreateReturnHref =
@@ -1141,13 +1210,13 @@ export function DeadlinesView({
     if (activeMatterId in docsLoadErrorByMatter) return;
 
     const controller = new AbortController();
-    fetch(`/api/documents?matterId=${encodeURIComponent(activeMatterId)}&limit=100`, {
+    fetch(`/api/documents?matterId=${encodeURIComponent(activeMatterId)}&limit=50`, {
       cache: 'no-store',
       signal: controller.signal,
     })
       .then(async (res) => {
         const body = (await res.json().catch(() => null)) as
-          | { success: true; data: { documents: DocumentDTO[] } }
+          | { success: true; data: { documents: DocumentDTO[]; total?: number } }
           | { success: false; code?: string; error?: string }
           | null;
         const isAuthFailure = isAuthFailureResponse(res, body && !body.success ? body.code : undefined);
@@ -1155,7 +1224,7 @@ export function DeadlinesView({
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
         }
         if (controller.signal.aborted) return;
-        if (!res.ok || !body || !body.success) {
+        if (!res.ok || !body || !body.success || !Array.isArray(body.data?.documents)) {
           const message =
             isAuthFailure
               ? 'انتهت الجلسة. يرجى إعادة تسجيل الدخول ثم إعادة تحميل مستندات القضية.'
@@ -1163,7 +1232,7 @@ export function DeadlinesView({
           setDocsLoadErrorByMatter((prev) => ({ ...prev, [activeMatterId]: message }));
           return;
         }
-        const docs: LinkableDocumentSummary[] = body.data.documents
+        const docs: Array<LinkableDocumentSummary & { archived?: boolean }> = body.data.documents
           .filter((d) => !d.archivedAt && d.currentVersionId && d.currentVersion?.isReady)
           .map((d) => ({
             id: d.id,
@@ -1174,6 +1243,7 @@ export function DeadlinesView({
             scanStatusLabel: d.currentVersion!.scanStatusLabel,
             proceedingId: d.proceedingId,
             hearingId: d.hearingId,
+            archived: false,
           }));
         setDocsLoadErrorByMatter((prev) => {
           if (!(activeMatterId in prev)) return prev;
@@ -1182,6 +1252,10 @@ export function DeadlinesView({
           return next;
         });
         setFetchedDocsByMatter((prev) => ({ ...prev, [activeMatterId]: docs }));
+        setDocsTotalByMatter((prev) => ({
+          ...prev,
+          [activeMatterId]: typeof body.data.total === 'number' ? body.data.total : docs.length,
+        }));
         setSsrDocsLoadError(null);
       })
       .catch(() => {
@@ -1205,6 +1279,133 @@ export function DeadlinesView({
     docsLoadErrorByMatter,
     docsFetchNonce,
   ]);
+
+  // Direct resolve for requested matterId when outside the initial SSR page.
+  useEffect(() => {
+    if (
+      lockedMatterId ||
+      editingDeadline ||
+      !requestedMatterId ||
+      requestedMatterIsAvailable ||
+      (isDraftModalOpen && matterId === requestedMatterId) ||
+      resolvedMissingMatterIds[requestedMatterId]
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    void fetchPickerRecordById<ProductivityMatterPickerItemDTO>(
+      '/api/pickers/matters?context=productivity',
+      requestedMatterId,
+      controller.signal
+    ).then((result) => {
+      if (controller.signal.aborted) return;
+      if (!result.ok) {
+        if (result.authExpired) setDraftSessionExpired(true);
+        setResolvedMissingMatterIds((prev) => ({ ...prev, [requestedMatterId]: true }));
+        return;
+      }
+      if (!result.item) {
+        setResolvedMissingMatterIds((prev) => ({ ...prev, [requestedMatterId]: true }));
+        return;
+      }
+      const resolved = result.item;
+      setExtraMattersById((prev) => ({ ...prev, [resolved.id]: resolved }));
+      const pending = pendingDraftOpRef.current;
+      const pendingMatterId =
+        pending?.kind === 'createDraft'
+          ? pending.payload.matterId
+          : pending?.kind === 'createAndConfirm'
+            ? pending.createPayload.matterId
+            : null;
+      if (pendingMatterId && pendingMatterId !== resolved.id) {
+        setMatterDraftConflictId(resolved.id);
+      } else {
+        const restored = editableCreateDraft.read();
+        if (restored?.matterId && restored.matterId !== resolved.id) {
+          setMatterDraftConflictId(resolved.id);
+        } else if (!pendingMatterId) {
+          setMatterDraftConflictId(null);
+          setMatterId((prev) => (prev ? prev : resolved.id));
+        }
+      }
+    });
+    return () => controller.abort();
+  }, [
+    lockedMatterId,
+    editingDeadline,
+    requestedMatterId,
+    requestedMatterIsAvailable,
+    isDraftModalOpen,
+    matterId,
+    resolvedMissingMatterIds,
+    editableCreateDraft,
+  ]);
+
+  // Resolve the current form selection, including reviews opened from the table.
+  // Never re-read a draft that may already have been rewritten by autosave.
+  const [matterLookupFailure, setMatterLookupFailure] = useState<string | null>(null);
+  const [docLookupFailure, setDocLookupFailure] = useState<string | null>(null);
+  const pendingDraftResolveId =
+    isDraftModalOpen && !lockedMatterId && matterId && !knownMatters.some((m) => m.id === matterId)
+      ? matterId : null;
+  useEffect(() => {
+    if (!pendingDraftResolveId || matterLookupFailure === pendingDraftResolveId) return;
+    const controller = new AbortController();
+    void fetchPickerRecordById<ProductivityMatterPickerItemDTO>(
+      '/api/pickers/matters?context=productivity',
+      pendingDraftResolveId,
+      controller.signal
+    ).then((result) => {
+      if (controller.signal.aborted) return;
+      if (!result.ok || result.item?.id !== pendingDraftResolveId) {
+        if (!result.ok && result.authExpired) setDraftSessionExpired(true);
+        setMatterLookupFailure(pendingDraftResolveId);
+        return;
+      }
+      const resolved = result.item;
+      setExtraMattersById((prev) => ({ ...prev, [resolved.id]: resolved }));
+    });
+    return () => controller.abort();
+  }, [pendingDraftResolveId, matterLookupFailure]);
+
+  // Direct resolve for selected sourceDocumentId when it lies beyond page 1.
+  const activeDocsMatterId = lockedMatterId || matterId;
+  const directDocResolveKey = (() => {
+    if (!canReadDocuments || !isDraftModalOpen || !activeDocsMatterId || !sourceDocumentId) return null;
+    const baseDocs =
+      lockedMatterId && matterDocuments !== undefined
+        ? matterDocuments
+        : (fetchedDocsByMatter[activeDocsMatterId] ?? []);
+    const extras = knownDocsByMatter[activeDocsMatterId] ?? {};
+    if (baseDocs.some((d) => d.id === sourceDocumentId) || sourceDocumentId in extras) return null;
+    return `${activeDocsMatterId}:${sourceDocumentId}`;
+  })();
+  useEffect(() => {
+    if (!directDocResolveKey || directDocResolveKey === docLookupFailure) return;
+    const controller = new AbortController();
+    void fetchPickerRecordById<DeadlineDocumentPickerItemDTO>(
+      `/api/pickers/documents?matterId=${encodeURIComponent(activeDocsMatterId)}`,
+      sourceDocumentId,
+      controller.signal
+    ).then((result) => {
+      if (controller.signal.aborted) return;
+      if (!result.ok || result.item?.id !== sourceDocumentId) {
+        if (!result.ok && result.authExpired) setDraftSessionExpired(true);
+        setDocLookupFailure(directDocResolveKey);
+        return;
+      }
+      const doc = result.item;
+      setDocLookupAttempted((prev) => ({ ...prev, [directDocResolveKey]: true }));
+      setKnownDocsByMatter((prev) => ({
+        ...prev,
+        [activeDocsMatterId]: {
+          ...(prev[activeDocsMatterId] ?? {}),
+          [doc.id]: doc,
+        },
+      }));
+    });
+    return () => controller.abort();
+  }, [activeDocsMatterId, sourceDocumentId, directDocResolveKey, docLookupFailure]);
 
   const FROZEN_OTHER_OP_NOTICE =
     'يوجد طلب معلق لموعد آخر لم يتأكد حفظه بعد. استكمل إعادة المحاولة أو اختر «بدء طلب جديد» أولاً.';
@@ -1327,7 +1528,8 @@ export function DeadlinesView({
         tab: activeTabRef.current,
         lockedMatterId,
         lockedMatterProceedings,
-        selectableMatters,
+        selectableMatters: knownMatters,
+        deferUnlistedMatter: true,
         canReadDocuments,
         isReadOnly,
       });
@@ -1385,7 +1587,7 @@ export function DeadlinesView({
         if (!prevWantsCreate && !hasReviewParam && !editingDeadline && !isDraftModalOpen) {
           openNewDeadlineModalRef.current({ restoreEditable: true });
         }
-        if (nextRequestedMatterId && selectableMatters.some((m) => m.id === nextRequestedMatterId) && !editingDeadline) {
+        if (nextRequestedMatterId && knownMatters.some((m) => m.id === nextRequestedMatterId) && !editingDeadline) {
           const pending = pendingDraftOpRef.current;
           const pendingMatterId =
             pending?.kind === 'createDraft'
@@ -1431,7 +1633,7 @@ export function DeadlinesView({
       isDraftModalOpen,
       isSubmittingDraftModal,
       isFrozenDraftRetry,
-      selectableMatters,
+      knownMatters,
       setCreateReturnTo,
       setIsDraftModalOpen,
       setMatterDraftConflictId,
@@ -1531,7 +1733,8 @@ export function DeadlinesView({
       expectedDeadlineId: deadline.id,
       lockedMatterId,
       lockedMatterProceedings,
-      selectableMatters,
+      selectableMatters: knownMatters,
+      deferUnlistedMatter: true,
       canReadDocuments,
       isReadOnly,
     });
@@ -1588,9 +1791,8 @@ export function DeadlinesView({
 
   const selectedMatterProceedings = lockedMatterId
     ? (lockedMatterProceedings ?? [])
-    : (selectableMatters.find((m) => m.id === matterId)?.proceedings ?? []);
+    : (knownMatters.find((m) => m.id === matterId)?.proceedings ?? []);
 
-  const activeDocsMatterId = lockedMatterId || matterId;
   const hasPreloadedDocs = Boolean(lockedMatterId && matterDocuments !== undefined);
   const docsLoadError =
     !hasPreloadedDocs && activeDocsMatterId
@@ -1602,12 +1804,25 @@ export function DeadlinesView({
     !hasPreloadedDocs &&
     !(activeDocsMatterId in fetchedDocsByMatter) &&
     !docsLoadError;
-  const rawMatterDocs =
+  const baseMatterDocs: Array<LinkableDocumentSummary & { archived?: boolean }> =
     lockedMatterId && matterDocuments !== undefined
       ? matterDocuments
       : activeDocsMatterId
       ? (fetchedDocsByMatter[activeDocsMatterId] ?? [])
       : [];
+  const extraMatterDocsMap = activeDocsMatterId ? (knownDocsByMatter[activeDocsMatterId] ?? {}) : {};
+  const rawMatterDocs: Array<LinkableDocumentSummary & { archived?: boolean }> = (() => {
+    const map = new Map<string, LinkableDocumentSummary & { archived?: boolean }>();
+    for (const d of baseMatterDocs) {
+      map.set(d.id, d);
+    }
+    for (const [id, d] of Object.entries(extraMatterDocsMap)) {
+      if (!map.has(id)) {
+        map.set(id, d);
+      }
+    }
+    return Array.from(map.values());
+  })();
   const isProceedingCompatible = (doc: LinkableDocumentSummary) =>
     !doc.proceedingId || !proceedingId || doc.proceedingId === proceedingId;
   const scopedMatterDocs = rawMatterDocs.filter(isProceedingCompatible);
@@ -1628,41 +1843,59 @@ export function DeadlinesView({
       }
     }
   };
-  const isExistingSourceDocMissingFromRaw =
-    Boolean(existingSourceDoc) &&
-    !isLoadingMatterDocs &&
-    !docsLoadError &&
-    (hasPreloadedDocs || activeDocsMatterId in fetchedDocsByMatter) &&
-    !rawMatterDocs.some((doc) => doc.id === existingSourceDoc?.id);
+  const resolvedExistingDocMeta =
+    existingSourceDoc && activeDocsMatterId
+      ? extraMatterDocsMap[existingSourceDoc.id]
+      : undefined;
+  const knownDocsTotal = activeDocsMatterId ? docsTotalByMatter[activeDocsMatterId] : undefined;
+  const isPageDocsComplete =
+    hasPreloadedDocs ||
+    (Boolean(activeDocsMatterId && activeDocsMatterId in fetchedDocsByMatter) &&
+      (knownDocsTotal === undefined || knownDocsTotal <= baseMatterDocs.length));
+  const isExistingSourceDocMissingFromRaw = Boolean(
+    existingSourceDoc &&
+      (resolvedExistingDocMeta
+        ? resolvedExistingDocMeta.archived === true
+        : !isLoadingMatterDocs &&
+          !docsLoadError &&
+          isPageDocsComplete &&
+          !(
+            activeDocsMatterId &&
+            !docLookupAttempted[`${activeDocsMatterId}:${existingSourceDoc.id}`]
+          ) &&
+          !rawMatterDocs.some((doc) => doc.id === existingSourceDoc.id))
+  );
   const shouldPreserveExistingSourceDoc =
     Boolean(existingSourceDoc) &&
     (isProceedingCompatible(existingSourceDoc!) || sourceDocumentId === existingSourceDoc!.id) &&
     !scopedMatterDocs.some((doc) => doc.id === existingSourceDoc!.id);
-  const availableSourceDocs =
+  const availableSourceDocs: Array<LinkableDocumentSummary & { archived?: boolean }> =
     shouldPreserveExistingSourceDoc && existingSourceDoc
-      ? [existingSourceDoc, ...scopedMatterDocs]
+      ? [
+          {
+            ...existingSourceDoc,
+            ...(resolvedExistingDocMeta?.archived !== undefined
+              ? { archived: resolvedExistingDocMeta.archived }
+              : {}),
+          },
+          ...scopedMatterDocs,
+        ]
       : scopedMatterDocs;
 
-  if (
-    isDraftModalOpen &&
-    !isFrozenDraftRetry &&
-    !isSubmittingDraftModal &&
-    sourceDocumentId &&
-    canReadDocuments &&
-    activeDocsMatterId &&
-    !isLoadingMatterDocs &&
-    !docsLoadError &&
-    (hasPreloadedDocs || activeDocsMatterId in fetchedDocsByMatter)
-  ) {
-    const inScopedDocs = scopedMatterDocs.some((doc) => doc.id === sourceDocumentId);
-    const isCompatibleExisting =
-      Boolean(existingSourceDoc) &&
-      existingSourceDoc!.id === sourceDocumentId &&
-      isProceedingCompatible(existingSourceDoc!);
-    if (!inScopedDocs && !isCompatibleExisting) {
-      setSourceDocumentId('');
-    }
-  }
+  const missingProceeding = Boolean(
+    !pendingDraftResolveId && proceedingId && !selectedMatterProceedings.some((p) => p.id === proceedingId)
+  );
+  const linkedDocument = rawMatterDocs.find((doc) => doc.id === sourceDocumentId);
+  const incompatibleDocument = Boolean(
+    canReadDocuments && linkedDocument &&
+      (!isProceedingCompatible(linkedDocument) ||
+        (linkedDocument.archived && existingSourceDoc?.id !== linkedDocument.id))
+  );
+  const pendingDraftLinks = !isFrozenDraftRetry && Boolean(
+    pendingDraftResolveId || directDocResolveKey || missingProceeding || incompatibleDocument
+  );
+  const matterFailed = Boolean(pendingDraftResolveId && pendingDraftResolveId === matterLookupFailure);
+  const docFailed = Boolean(directDocResolveKey && directDocResolveKey === docLookupFailure);
 
   const executePendingDraftOp = async (op: PendingDeadlineDraftOp) => {
     if (draftModalSubmittingRef.current) return;
@@ -1927,7 +2160,7 @@ export function DeadlinesView({
   };
 
   const handleSaveDraft = async () => {
-    if (draftModalSubmittingRef.current || isSubmittingDraftModal) return;
+    if (draftModalSubmittingRef.current || pendingDraftLinks || isSubmittingDraftModal) return;
     setDraftFormError(null);
     setDraftFieldErrors({});
 
@@ -2031,7 +2264,7 @@ export function DeadlinesView({
   };
 
   const handleConfirmDeadline = async () => {
-    if (draftModalSubmittingRef.current || isSubmittingDraftModal) return;
+    if (draftModalSubmittingRef.current || pendingDraftLinks || isSubmittingDraftModal) return;
     setDraftFormError(null);
     setDraftFieldErrors({});
 
@@ -3254,7 +3487,8 @@ export function DeadlinesView({
               {!editingDeadline &&
                 !lockedMatterId &&
                 requestedMatterId &&
-                !selectableMatters.some((m) => m.id === requestedMatterId) && (
+                !requestedMatterIsAvailable &&
+                !isResolvingRequestedMatter && (
                   <div
                     role="alert"
                     data-testid="deadline-matter-unavailable-banner"
@@ -3493,34 +3727,84 @@ export function DeadlinesView({
                   )}
                 </div>
 
+                {pendingDraftLinks && (
+                  <div role="status" className="space-y-1 text-sm font-medium">
+                    {(matterFailed || docFailed) ? (
+                      <p>
+                        {matterFailed ? 'تعذر التحقق من ملف القضية.' : 'تعذر التحقق من المستند المرتبط.'}{' '}
+                        <button type="button" className="underline min-h-[44px]" onClick={() => {
+                          setMatterLookupFailure(null);
+                          setDocLookupFailure(null);
+                        }}>إعادة المحاولة</button>
+                      </p>
+                    ) : (pendingDraftResolveId || directDocResolveKey) && 'جارٍ التحقق من روابط الموعد…'}
+                    {missingProceeding && (
+                      <p>
+                        القيد المرتبط غير متاح.{' '}
+                        <button type="button" disabled={isDraftFieldsDisabled} className="underline min-h-[44px]"
+                          onClick={() => changeProceeding('')}>إلغاء ربط القيد</button>
+                      </p>
+                    )}
+                    {(incompatibleDocument || docFailed) && (
+                      <p>
+                        {incompatibleDocument && 'المستند غير متاح لهذا الموعد. '}
+                        <button type="button" disabled={isDraftFieldsDisabled} className="underline min-h-[44px]"
+                          onClick={() => setSourceDocumentId('')}>إلغاء ربط المستند</button>
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {!lockedMatterId && (
                   <div className="space-y-1">
                     <label htmlFor="deadline-matter-select" className="block text-sm font-bold text-[#182E2A]">
                       ملف القضية <span className="text-[#A4262C]">*</span>
                     </label>
-                    <select
+                    <SearchableRecordPicker<
+                      SelectableMatterOptionDTO & { primaryClientName?: string | null; status?: string }
+                    >
                       id="deadline-matter-select"
-                      data-testid="deadline-matter-select"
+                      testId="deadline-matter-select"
+                      endpoint="/api/pickers/matters?context=productivity"
+                      label="ملف القضية"
                       value={matterId}
-                      onChange={(e) => {
-                        setMatterId(e.target.value);
+                      options={knownMatters}
+                      initialTotal={initialMattersTotal}
+                      required
+                      allowEmpty
+                      emptyLabel="— اختر ملف القضية —"
+                      disabled={Boolean(editingDeadline) || isDraftFieldsDisabled}
+                      ariaInvalid={Boolean(draftFieldErrors.matterId)}
+                      ariaDescribedBy={draftFieldErrors.matterId ? 'deadline-matter-error' : undefined}
+                      selectClassName="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)]"
+                      searchPlaceholder="ابحث برقم الملف أو العنوان أو اسم الموكل..."
+                      renderOptionLabel={(m) => `${m.fileCode} — ${m.title}`}
+                      mapItem={(m) => ({
+                        id: m.id,
+                        code: m.fileCode,
+                        label: m.title,
+                        secondaryLabel: m.primaryClientName ?? undefined,
+                        archived: m.status === 'ARCHIVED',
+                      })}
+                      onChangeValue={(nextId) => {
+                        setMatterId(nextId);
                         setProceedingId('');
                         setSourceDocumentId('');
                       }}
-                      disabled={Boolean(editingDeadline) || isDraftFieldsDisabled}
-                      aria-invalid={Boolean(draftFieldErrors.matterId)}
-                      aria-describedby={draftFieldErrors.matterId ? 'deadline-matter-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
-                    >
-                      <option value="">— اختر ملف القضية —</option>
-                      {selectableMatters.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.fileCode} — {m.title}
-                        </option>
-                      ))}
-                    </select>
+                      onSelect={(item) => {
+                        if (item) {
+                          setExtraMattersById((prev) => ({ ...prev, [item.id]: item }));
+                          setMatterId(item.id);
+                        } else {
+                          setMatterId('');
+                        }
+                        setProceedingId('');
+                        setSourceDocumentId('');
+                      }}
+                      onAuthError={() => setDraftSessionExpired(true)}
+                    />
                     {draftFieldErrors.matterId && (
-                      <p id="deadline-matter-error" className="text-xs text-[#A4262C] font-medium mt-1">
+                      <p id="deadline-matter-error" role="alert" className="text-xs text-[#A4262C] font-medium mt-1">
                         {draftFieldErrors.matterId}
                       </p>
                     )}
@@ -3644,34 +3928,64 @@ export function DeadlinesView({
                     <label htmlFor="deadline-source-document-select" className="block text-sm font-bold text-[#182E2A]">
                       المستند المصدري المرتبط (اختياري)
                     </label>
-                    <select
+                    <SearchableRecordPicker<LinkableDocumentSummary & { archived?: boolean }>
                       id="deadline-source-document-select"
-                      data-testid="deadline-source-document-select"
+                      testId="deadline-source-document-select"
+                      endpoint={
+                        activeDocsMatterId
+                          ? `/api/pickers/documents?matterId=${encodeURIComponent(activeDocsMatterId)}${proceedingId ? `&proceedingId=${encodeURIComponent(proceedingId)}` : ''}`
+                          : '/api/pickers/documents'
+                      }
+                      label="المستند المصدري المرتبط"
                       value={sourceDocumentId}
-                      onChange={(e) => setSourceDocumentId(e.target.value)}
+                      options={availableSourceDocs}
+                      initialTotal={activeDocsMatterId && !proceedingId ? docsTotalByMatter[activeDocsMatterId] : undefined}
+                      pageSize={50}
+                      allowEmpty
+                      emptyLabel="بدون مستند مصدري مرتبط (اختياري)"
                       disabled={isDraftFieldsDisabled}
-                      aria-invalid={Boolean(draftFieldErrors.sourceDocumentId)}
-                      aria-describedby={
+                      searchDisabled={!activeDocsMatterId}
+                      ariaInvalid={Boolean(draftFieldErrors.sourceDocumentId)}
+                      ariaDescribedBy={
                         draftFieldErrors.sourceDocumentId
                           ? 'deadline-source-document-error'
                           : docsLoadError
                           ? 'deadline-source-docs-error'
                           : undefined
                       }
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
-                    >
-                      <option value="">بدون مستند مصدري مرتبط (اختياري)</option>
-                      {availableSourceDocs.map((doc) => {
+                      selectClassName="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)]"
+                      searchPlaceholder="ابحث بعنوان المستند..."
+                      renderOptionLabel={(doc) => {
                         const isArchivedPreserved =
-                          isExistingSourceDocMissingFromRaw && doc.id === existingSourceDoc?.id;
-                        return (
-                          <option key={doc.id} value={doc.id}>
-                            {doc.title} — {DOCUMENT_TYPE_LABELS_AR[doc.documentType]}
-                            {isArchivedPreserved ? ' (مؤرشف)' : ''}
-                          </option>
-                        );
+                          doc.archived === true ||
+                          (isExistingSourceDocMissingFromRaw && doc.id === existingSourceDoc?.id);
+                        return `${doc.title} — ${DOCUMENT_TYPE_LABELS_AR[doc.documentType]}${isArchivedPreserved ? ' (مؤرشف)' : ''}`;
+                      }}
+                      mapItem={(doc) => ({
+                        id: doc.id,
+                        label: doc.title,
+                        secondaryLabel: DOCUMENT_TYPE_LABELS_AR[doc.documentType],
+                        archived:
+                          doc.archived === true ||
+                          (isExistingSourceDocMissingFromRaw && doc.id === existingSourceDoc?.id),
                       })}
-                    </select>
+                      onChangeValue={(nextId) => setSourceDocumentId(nextId)}
+                      onSelect={(item) => {
+                        if (item && activeDocsMatterId) {
+                          setKnownDocsByMatter((prev) => ({
+                            ...prev,
+                            [activeDocsMatterId]: {
+                              ...(prev[activeDocsMatterId] ?? {}),
+                              [item.id]: item,
+                            },
+                          }));
+                          setSourceDocumentId(item.id);
+                        } else {
+                          setSourceDocumentId('');
+                        }
+                      }}
+                      onAuthError={() => setDraftSessionExpired(true)}
+                    />
                     {draftFieldErrors.sourceDocumentId && (
                       <p
                         id="deadline-source-document-error"
@@ -3800,7 +4114,7 @@ export function DeadlinesView({
                           type="button"
                           data-testid="save-deadline-draft-button"
                           data-modal-retry={isFrozenDraftSaveOp ? 'true' : undefined}
-                          disabled={isSubmittingDraftModal || hasStaleReviewConflict}
+                          disabled={isSubmittingDraftModal || pendingDraftLinks || hasStaleReviewConflict}
                           onClick={handleSaveDraft}
                           className="px-4 py-2 bg-amber-100 hover:bg-amber-200 text-[#805C24] text-sm font-bold rounded-[9px] border border-amber-300 min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                         >
@@ -3816,7 +4130,7 @@ export function DeadlinesView({
                           type="button"
                           data-testid="confirm-deadline-button"
                           data-modal-retry={isFrozenConfirmOp ? 'true' : undefined}
-                          disabled={isSubmittingDraftModal || hasStaleReviewConflict}
+                          disabled={isSubmittingDraftModal || pendingDraftLinks || hasStaleReviewConflict}
                           onClick={handleConfirmDeadline}
                           className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                         >

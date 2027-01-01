@@ -33,6 +33,8 @@ export type RevalidateCreateDraftOptions = {
   lockedMatterId?: string;
   lockedMatterProceedings?: Array<{ id: string }>;
   selectableMatters: SelectableMatterOptionDTO[];
+  /** The caller must resolve unlisted IDs before allowing submission. */
+  deferUnlistedMatter?: boolean;
   canReadDocuments: boolean;
   isReadOnly?: boolean;
   now?: number;
@@ -44,6 +46,8 @@ export type RevalidateReviewDraftOptions = {
   lockedMatterId?: string;
   lockedMatterProceedings?: Array<{ id: string }>;
   selectableMatters: SelectableMatterOptionDTO[];
+  /** The caller must resolve unlisted IDs before allowing submission. */
+  deferUnlistedMatter?: boolean;
   canReadDocuments: boolean;
   isReadOnly?: boolean;
   now?: number;
@@ -70,9 +74,18 @@ export function revalidateCreateDraft(
     return null;
   }
 
+  const listedMatter = opts.selectableMatters.find((m) => m.id === draft.matterId);
+  if (opts.deferUnlistedMatter && !opts.lockedMatterId && draft.matterId && !listedMatter) {
+    // A paginated list cannot invalidate the draft while its exact lookup is pending.
+    return {
+      ...draft,
+      baseVersion: null,
+      sourceDocumentId: opts.canReadDocuments ? draft.sourceDocumentId : '',
+    };
+  }
   const validMatterId = opts.lockedMatterId
     ? opts.lockedMatterId
-    : opts.selectableMatters.some((m) => m.id === draft.matterId)
+    : listedMatter
     ? draft.matterId
     : '';
   const proceedings = opts.lockedMatterId
@@ -108,11 +121,12 @@ export function revalidateReviewDraft(
     return { status: 'none' };
   }
 
+  const listedMatter = opts.selectableMatters.find((m) => m.id === draft.matterId);
   const validMatterId = opts.targetDeadline
     ? opts.targetDeadline.matterId
     : opts.lockedMatterId
     ? opts.lockedMatterId
-    : opts.selectableMatters.some((m) => m.id === draft.matterId)
+    : listedMatter
     ? draft.matterId
     : '';
   const proceedings = opts.lockedMatterId
@@ -120,12 +134,16 @@ export function revalidateReviewDraft(
     : validMatterId
     ? (opts.selectableMatters.find((m) => m.id === validMatterId)?.proceedings ?? [])
     : [];
+  const pendingMatter = opts.deferUnlistedMatter && !opts.lockedMatterId &&
+    !listedMatter && validMatterId === draft.matterId;
   const validProceedingId =
-    validMatterId && draft.proceedingId && proceedings.some((p) => p.id === draft.proceedingId)
+    validMatterId && draft.proceedingId &&
+    (pendingMatter || proceedings.some((p) => p.id === draft.proceedingId))
       ? draft.proceedingId
       : '';
   const validSourceDocumentId =
-    opts.canReadDocuments && validMatterId ? draft.sourceDocumentId : '';
+    opts.canReadDocuments && validMatterId && validMatterId === draft.matterId
+      ? draft.sourceDocumentId : '';
   const normalizedBaseVersion =
     typeof draft.baseVersion === 'number' &&
     Number.isInteger(draft.baseVersion) &&

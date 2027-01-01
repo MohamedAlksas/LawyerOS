@@ -1429,3 +1429,6 @@ describe('T15c Integration Tests: Multi-Client Distribution, Statements & Openin
     expect(ovArchived.totals.feesDuePiastres).toBe('100000');
   }, 30000);
 });
+
+import { registerT20CRecordPickersSuite } from './t20-c-record-pickers.suite';
+registerT20CRecordPickersSuite();

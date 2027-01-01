@@ -3,17 +3,24 @@ import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { authorize } from '@/modules/identity/authorize';
-import { listDocuments } from '@/modules/documents/document-service';
 import { listDeadlinesPage } from '@/modules/scheduling';
 import { getDeadline } from '@/modules/scheduling/deadline-service';
 import type {
   DeadlineDTO,
   DeadlineListPageDTO,
   DeadlineTab,
-  LinkableDocumentSummary,
 } from '@/modules/scheduling/deadline-types';
-import { listSelectableMatters } from '@/modules/productivity';
-import type { SelectableMatterOptionDTO } from '@/modules/productivity/productivity-types';
+import {
+  listPickerDeadlineDocuments,
+  listPickerProductivityMatters,
+  resolvePickerDeadlineDocument,
+  resolvePickerProductivityMatter,
+} from '@/modules/pickers/picker-service';
+import {
+  MAX_PICKER_LIMIT,
+  type DeadlineDocumentPickerItemDTO,
+  type ProductivityMatterPickerItemDTO,
+} from '@/modules/pickers/picker-types';
 import { readParam } from '@/lib/search-params';
 import { sanitizeContextualReturnTo } from '@/lib/sanitize-return-to';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
@@ -71,15 +78,18 @@ export default async function DeadlinesPage({ searchParams }: DeadlinesPageProps
   let initialDeadlines: DeadlineDTO[] = [];
   let initialDeadlinesMeta: Omit<DeadlineListPageDTO, 'items'> | undefined;
   let initialReviewDeadline: DeadlineDTO | null = null;
-  let selectableMatters: SelectableMatterOptionDTO[] = [];
-  let initialDocumentsByMatter: Record<string, LinkableDocumentSummary[]> | undefined;
+  let selectableMatters: ProductivityMatterPickerItemDTO[] = [];
+  let initialMattersTotal = 0;
+  let initialRequestedMatter: ProductivityMatterPickerItemDTO | null = null;
+  let initialDocumentsByMatter: Record<string, DeadlineDocumentPickerItemDTO[]> | undefined;
+  let initialDocumentsTotalByMatter: Record<string, number> | undefined;
   let documentsLoadError: string | undefined;
   let initialError: string | undefined;
 
   try {
-    const [deadlinesPage, matters] = await Promise.all([
+    const [deadlinesPage, mattersPage] = await Promise.all([
       listDeadlinesPage(actor, { tab: initialTab, page: initialPage, limit: 50 }),
-      listSelectableMatters(actor),
+      listPickerProductivityMatters(actor, { page: 1, limit: MAX_PICKER_LIMIT }),
     ]);
     initialDeadlines = deadlinesPage.items;
     initialDeadlinesMeta = {
@@ -89,7 +99,21 @@ export default async function DeadlinesPage({ searchParams }: DeadlinesPageProps
       totalPages: deadlinesPage.totalPages,
       counts: deadlinesPage.counts,
     };
-    selectableMatters = matters;
+    selectableMatters = [...mattersPage.items];
+    initialMattersTotal = mattersPage.total;
+
+    if (initialMatterId) {
+      const fromPage = selectableMatters.find((m) => m.id === initialMatterId) ?? null;
+      if (fromPage) {
+        initialRequestedMatter = fromPage;
+      } else {
+        const resolved = await resolvePickerProductivityMatter(actor, initialMatterId);
+        if (resolved.item) {
+          selectableMatters.unshift(resolved.item);
+          initialRequestedMatter = resolved.item;
+        }
+      }
+    }
 
     if (reviewId) {
       const fromPage = deadlinesPage.items.find((d) => d.id === reviewId) ?? null;
@@ -106,23 +130,34 @@ export default async function DeadlinesPage({ searchParams }: DeadlinesPageProps
         : undefined;
     if (reviewTarget && canReadDocuments) {
       try {
-        const docsRes = await listDocuments(actor, { matterId: reviewTarget.matterId, limit: 100 });
+        const docsRes = await listPickerDeadlineDocuments(actor, {
+          matterId: reviewTarget.matterId,
+          page: 1,
+          limit: MAX_PICKER_LIMIT,
+        });
+        const docsItems: DeadlineDocumentPickerItemDTO[] = [...docsRes.items];
+        if (
+          reviewTarget.sourceDocumentId &&
+          !docsItems.some((d) => d.id === reviewTarget.sourceDocumentId)
+        ) {
+          const resolvedDoc = await resolvePickerDeadlineDocument(
+            actor,
+            reviewTarget.sourceDocumentId,
+            reviewTarget.matterId
+          );
+          if (resolvedDoc.item) {
+            docsItems.unshift(resolvedDoc.item);
+          }
+        }
         initialDocumentsByMatter = {
-          [reviewTarget.matterId]: docsRes.documents
-            .filter((d) => !d.archivedAt && d.currentVersionId && d.currentVersion?.isReady)
-            .map((d) => ({
-              id: d.id,
-              title: d.title,
-              documentType: d.documentType,
-              currentVersionId: d.currentVersionId,
-              scanStatus: d.currentVersion!.scanStatus,
-              scanStatusLabel: d.currentVersion!.scanStatusLabel,
-              proceedingId: d.proceedingId,
-              hearingId: d.hearingId,
-            })),
+          [reviewTarget.matterId]: docsItems,
+        };
+        initialDocumentsTotalByMatter = {
+          [reviewTarget.matterId]: docsRes.total,
         };
       } catch {
         initialDocumentsByMatter = undefined;
+        initialDocumentsTotalByMatter = undefined;
         documentsLoadError = 'تعذر تحميل مستندات الملف من الخادم.';
       }
     }
@@ -143,9 +178,13 @@ export default async function DeadlinesPage({ searchParams }: DeadlinesPageProps
         initialReviewDeadline={initialReviewDeadline}
         initialTodayDate={getCairoTodayDateString()}
         selectableMatters={selectableMatters}
+        initialMattersTotal={initialMattersTotal}
+        initialRequestedMatter={initialRequestedMatter}
+        initialRequestedMatterResolved={Boolean(initialMatterId)}
         canReadDocuments={canReadDocuments}
         isReadOnly={!canWriteClientData}
         initialDocumentsByMatter={initialDocumentsByMatter}
+        initialDocumentsTotalByMatter={initialDocumentsTotalByMatter}
         documentsLoadError={documentsLoadError}
         initialError={initialError}
         initialReviewDeadlineId={reviewId}

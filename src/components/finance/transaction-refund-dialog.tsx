@@ -11,6 +11,7 @@ import type {
 import { PaymentMethod } from '@/modules/finance/finance-types';
 import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
 import { ArabicDateField } from '@/components/ui/arabic-date-picker';
+import { SearchableRecordPicker } from '@/components/ui/searchable-record-picker';
 import {
   parseEgpToPiastres,
   piastresToEgpDecimalString,
@@ -40,6 +41,7 @@ export interface TransactionRefundDialogProps {
   transaction: TransactionDTO;
   transactionKindLabel: string;
   selectableParties?: Array<{ id: string; name: string }>;
+  initialPartiesTotal?: number;
   scopedMatterId?: string;
   scopedPartyId?: string;
   returnFocusRef: React.RefObject<HTMLElement | null>;
@@ -53,6 +55,7 @@ export function TransactionRefundDialog({
   transaction,
   transactionKindLabel,
   selectableParties = [],
+  initialPartiesTotal,
   scopedMatterId,
   scopedPartyId,
   returnFocusRef,
@@ -69,6 +72,9 @@ export function TransactionRefundDialog({
   const [amountEgp, setAmountEgp] = useState('');
   const [selectedSourceLineId, setSelectedSourceLineId] = useState('');
   const [payeePartyId, setPayeePartyId] = useState('');
+  const [extraPartiesById, setExtraPartiesById] = useState<
+    Record<string, { id: string; name: string; archived?: boolean; primaryMatterFileCode?: string | null }>
+  >({});
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
     transaction.paymentMethod ?? PaymentMethod.CASH
   );
@@ -395,20 +401,32 @@ export function TransactionRefundDialog({
   );
 
   const payeeOptions = useMemo(() => {
-    const map = new Map<string, string>();
+    const map = new Map<
+      string,
+      { id: string; name: string; archived?: boolean; primaryMatterFileCode?: string | null }
+    >();
     for (const p of selectableParties) {
-      if (p.id && !map.has(p.id)) map.set(p.id, p.name);
+      if (p.id && !map.has(p.id)) map.set(p.id, { id: p.id, name: p.name });
     }
     for (const line of preview?.refundableLines ?? []) {
       if (line.clientPartyId && !map.has(line.clientPartyId)) {
-        map.set(line.clientPartyId, line.clientName ?? 'موكل');
+        map.set(line.clientPartyId, {
+          id: line.clientPartyId,
+          name: line.clientName ?? 'موكل',
+        });
       }
     }
     if (preview?.defaultPayeePartyId && !map.has(preview.defaultPayeePartyId)) {
-      map.set(preview.defaultPayeePartyId, preview.defaultPayeeName ?? 'المستفيد الافتراضي');
+      map.set(preview.defaultPayeePartyId, {
+        id: preview.defaultPayeePartyId,
+        name: preview.defaultPayeeName ?? 'المستفيد الافتراضي',
+      });
     }
-    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
-  }, [selectableParties, preview]);
+    for (const [id, p] of Object.entries(extraPartiesById)) {
+      map.set(id, { ...(map.get(id) ?? {}), ...p });
+    }
+    return Array.from(map.values());
+  }, [selectableParties, preview, extraPartiesById]);
 
   const effectiveLimitPiastres =
     activePreviewLine?.refundableRemainingPiastres ?? preview?.refundableRemainingPiastres ?? '0';
@@ -696,21 +714,43 @@ export function TransactionRefundDialog({
                     >
                       المستفيد من الرد
                     </label>
-                    <select
+                    <SearchableRecordPicker<{
+                      id: string;
+                      name: string;
+                      archived?: boolean;
+                      primaryMatterFileCode?: string | null;
+                    }>
                       id="refund-payee-party"
-                      data-testid="refund-payee-select"
-                      disabled={isSubmitting || frozenPayload !== null}
+                      testId="refund-payee-select"
+                      endpoint="/api/pickers/parties?context=finance_payer"
+                      label="المستفيد من الرد"
                       value={payeePartyId}
-                      onChange={(e) => setPayeePartyId(e.target.value)}
-                      className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
-                    >
-                      <option value="">— اختر المستفيد —</option>
-                      {payeeOptions.map((party) => (
-                        <option key={party.id} value={party.id}>
-                          {party.name}
-                        </option>
-                      ))}
-                    </select>
+                      options={payeeOptions}
+                      initialTotal={initialPartiesTotal}
+                      allowEmpty
+                      emptyLabel="— اختر المستفيد —"
+                      disabled={isSubmitting || frozenPayload !== null}
+                      selectClassName="w-full px-3 py-2 text-base border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)] disabled:bg-[#F3F6F8]"
+                      searchPlaceholder="ابحث باسم المستفيد..."
+                      renderOptionLabel={(party) => party.name}
+                      mapItem={(party) => ({
+                        id: party.id,
+                        label: party.name,
+                        secondaryLabel: party.primaryMatterFileCode ?? undefined,
+                        secondaryDir: 'ltr',
+                        archived: party.archived === true,
+                      })}
+                      onChangeValue={(nextId) => setPayeePartyId(nextId)}
+                      onSelect={(item) => {
+                        if (item) {
+                          setExtraPartiesById((prev) => ({ ...prev, [item.id]: item }));
+                          setPayeePartyId(item.id);
+                        } else {
+                          setPayeePartyId('');
+                        }
+                      }}
+                      onAuthError={() => setSessionExpired(true)}
+                    />
                   </div>
                 ) : (
                   <div className="flex flex-col justify-end text-xs text-[#586B65] pb-2">

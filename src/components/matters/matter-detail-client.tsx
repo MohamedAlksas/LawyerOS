@@ -3,7 +3,7 @@
 import { RecoveryControl } from '@/components/recovery/control';
 import { toLocalizedErrorMessage } from '@/lib/localized-error';
 import { formatEgpPiastres } from '@/lib/egp-money';
-import { formatCairoDateArabic, formatCairoInstantArabic, formatTimeOrUnspecified } from '@/lib/cairo-date';
+import { getCairoTodayDateString, formatCairoDateArabic, formatCairoInstantArabic, formatTimeOrUnspecified } from '@/lib/cairo-date';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
 import {
   DiwanDetailsDisclosure,
@@ -808,9 +808,19 @@ export function MatterDetailClient({
     () => proceedings.filter((p) => !p.archivedAt && p.status !== 'CLOSED'),
     [proceedings]
   );
+  const [cairoToday, setCairoToday] = useState(() => initialTodayDate ?? getCairoTodayDateString());
+  useEffect(() => {
+    const syncToday = () => setCairoToday(getCairoTodayDateString());
+    const timer = window.setInterval(syncToday, 30_000);
+    window.addEventListener('focus', syncToday);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', syncToday);
+    };
+  }, []);
   const scheduledHearings = useMemo(
-    () => matterHearings.filter((h) => h.status === 'SCHEDULED'),
-    [matterHearings]
+    () => matterHearings.filter((h) => h.status === 'SCHEDULED' && h.hearingDate <= cairoToday),
+    [matterHearings, cairoToday]
   );
   const chosenScheduleProceeding = useMemo(
     () =>
@@ -859,7 +869,9 @@ export function MatterDetailClient({
   const openRecordResultFlow = useCallback(() => {
     setShortcutAlertMessage(null);
     if (scheduledHearings.length === 0) {
-      setShortcutAlertMessage('لا توجد جلسات مجدولة حالياً لتسجيل نتيجتها في هذا الملف.');
+      setShortcutAlertMessage(matterHearings.some((h) => h.status === 'SCHEDULED')
+        ? 'تُسجّل النتيجة يوم الجلسة بتوقيت القاهرة.'
+        : 'لا توجد جلسات مجدولة حالياً لتسجيل نتيجتها في هذا الملف.');
       return;
     }
     if (scheduledHearings.length === 1) {
@@ -868,7 +880,7 @@ export function MatterDetailClient({
       return;
     }
     setShowResultHearingPicker(true);
-  }, [matter.id, router, scheduledHearings]);
+  }, [matter.id, router, matterHearings, scheduledHearings]);
 
   const handleMatterSearchParams = useCallback(
     ({ tab, create, recordResult }: { tab: string | null; create: boolean; recordResult: boolean }) => {
@@ -3137,13 +3149,19 @@ export function MatterDetailClient({
                       <bdi dir="ltr" className="font-mono">{upcomingHearing.proceedingLabel}</bdi>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      <Link
-                        href={`/hearings/${upcomingHearing.id}/result?returnTo=${encodeURIComponent(`/matters/${matter.id}`)}`}
-                        className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-sm font-bold diwan-pressable"
-                      >
-                        <IconGavel className="w-4 h-4" />
-                        <span>تسجيل النتيجة</span>
-                      </Link>
+                      {upcomingHearing.hearingDate > cairoToday ? (
+                        <span data-testid="matter-future-hearing-hint" className="self-center text-xs font-semibold text-[var(--diwan-pending)]">
+                          تُسجّل النتيجة يوم الجلسة بتوقيت القاهرة
+                        </span>
+                      ) : (
+                        <Link
+                          href={`/hearings/${upcomingHearing.id}/result?returnTo=${encodeURIComponent(`/matters/${matter.id}`)}`}
+                          className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-sm font-bold diwan-pressable"
+                        >
+                          <IconGavel className="w-4 h-4" />
+                          <span>تسجيل النتيجة</span>
+                        </Link>
+                      )}
                       <button
                         type="button"
                         onClick={() => switchMatterTab('hearings')}
@@ -3449,13 +3467,19 @@ export function MatterDetailClient({
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     {canWriteClientData && !isMatterArchived && h.status === "SCHEDULED" && <RecoveryControl kind="Hearing" id={h.id} title={h.courtName+" · "+h.hearingDate} version={h.version} manageHref={"/matters/"+matter.id+"/proceedings/"+h.proceedingId+"#hearing-actions-"+h.id} />}
-                    <Link
-                      href={`/hearings/${h.id}/result?returnTo=${encodeURIComponent(`/matters/${matter.id}?tab=hearings`)}`}
-                      className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] bg-[#E9F3ED] hover:bg-[#D5EBDF] text-[#145C4A] text-xs font-bold diwan-pressable"
-                    >
-                      <IconGavel className="w-3.5 h-3.5" />
-                      <span>تسجيل / تحديث النتيجة</span>
-                    </Link>
+                    {h.status === 'SCHEDULED' && h.hearingDate > cairoToday ? (
+                      <span data-testid={`matter-future-hearing-${h.id}`} className="self-center text-xs font-semibold text-[var(--diwan-pending)]">
+                        تُسجّل النتيجة يوم الجلسة بتوقيت القاهرة
+                      </span>
+                    ) : (
+                      <Link
+                        href={`/hearings/${h.id}/result?returnTo=${encodeURIComponent(`/matters/${matter.id}?tab=hearings`)}`}
+                        className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] bg-[#E9F3ED] hover:bg-[#D5EBDF] text-[#145C4A] text-xs font-bold diwan-pressable"
+                      >
+                        <IconGavel className="w-3.5 h-3.5" />
+                        <span>تسجيل / تحديث النتيجة</span>
+                      </Link>
+                    )}
                     <Link
                       href={`/hearings/${h.id}?from=history`}
                       className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] border border-[#DFE6DF] bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-xs font-semibold diwan-pressable"

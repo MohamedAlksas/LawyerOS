@@ -2,9 +2,16 @@ import React from 'react';
 import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
-import { listSelectableMatters, listTasksPage, ProductivityValidationError } from '@/modules/productivity';
+import { listTasksPage, ProductivityValidationError } from '@/modules/productivity';
+import {
+  listPickerProductivityMatters,
+  resolvePickerProductivityMatter,
+} from '@/modules/pickers/picker-service';
+import {
+  MAX_PICKER_LIMIT,
+  type ProductivityMatterPickerItemDTO,
+} from '@/modules/pickers/picker-types';
 import type {
-  SelectableMatterOptionDTO,
   TaskFilterMode,
   TaskItemDTO,
   TaskListPageDTO,
@@ -60,13 +67,15 @@ export default async function TasksPage({ searchParams }: TasksPageProps) {
 
   let initialTasks: TaskItemDTO[] = [];
   let initialTasksMeta: Omit<TaskListPageDTO, 'items'> | undefined;
-  let selectableMatters: SelectableMatterOptionDTO[] = [];
+  let selectableMatters: ProductivityMatterPickerItemDTO[] = [];
+  let initialMattersTotal = 0;
+  let initialRequestedMatter: ProductivityMatterPickerItemDTO | null = null;
   let initialError: string | undefined;
 
   try {
-    const [tasksPage, matters] = await Promise.all([
+    const [tasksPage, mattersPage] = await Promise.all([
       listTasksPage(actor, { filterMode: initialFilterMode, page: initialPage, limit: 50 }),
-      listSelectableMatters(actor),
+      listPickerProductivityMatters(actor, { page: 1, limit: MAX_PICKER_LIMIT }),
     ]);
     initialTasks = tasksPage.items;
     initialTasksMeta = {
@@ -76,7 +85,21 @@ export default async function TasksPage({ searchParams }: TasksPageProps) {
       totalPages: tasksPage.totalPages,
       counts: tasksPage.counts,
     };
-    selectableMatters = matters;
+    selectableMatters = [...mattersPage.items];
+    initialMattersTotal = mattersPage.total;
+
+    if (initialMatterId) {
+      const fromPage = selectableMatters.find((m) => m.id === initialMatterId) ?? null;
+      if (fromPage) {
+        initialRequestedMatter = fromPage;
+      } else {
+        const resolved = await resolvePickerProductivityMatter(actor, initialMatterId);
+        if (resolved.item) {
+          selectableMatters.unshift(resolved.item);
+          initialRequestedMatter = resolved.item;
+        }
+      }
+    }
   } catch (error) {
     if (error instanceof ProductivityValidationError) {
       initialError = error.message;
@@ -99,6 +122,9 @@ export default async function TasksPage({ searchParams }: TasksPageProps) {
         initialMatterId={initialMatterId}
         initialReturnTo={initialReturnTo}
         selectableMatters={selectableMatters}
+        initialMattersTotal={initialMattersTotal}
+        initialRequestedMatter={initialRequestedMatter}
+        initialRequestedMatterResolved={Boolean(initialMatterId)}
         initialError={initialError}
       />
     </div>

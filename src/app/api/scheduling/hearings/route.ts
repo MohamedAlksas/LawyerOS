@@ -9,7 +9,7 @@ import {
   schedulingHttpErrorResponse,
 } from '@/modules/scheduling/deadline-http';
 import { hearingError } from '@/modules/scheduling/hearing-errors';
-import { listHearingsForProceeding } from '@/modules/scheduling/hearing-service';
+import { listHearingsForProceeding, scheduledOnDate } from '@/modules/scheduling/hearing-service';
 import { SchedulingValidationError } from '@/modules/scheduling/hearing-types';
 
 const uuidSchema = z.string().uuid('المعرف غير صالح.');
@@ -47,6 +47,15 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const proceedingIds = url.searchParams.getAll('proceedingId');
     const matterIds = url.searchParams.getAll('matterId');
+    const dates = url.searchParams.getAll('scheduledOn');
+    const excluded = url.searchParams.getAll('excludeId');
+    if (dates.length || excluded.length) {
+      if (dates.length !== 1 || proceedingIds.length !== 1 || matterIds.length || excluded.length > 1) {
+        throw new SchedulingValidationError('معاملات فحص تاريخ الجلسة غير صالحة.');
+      }
+      const summary = await scheduledOnDate(actor, proceedingIds[0], dates[0], excluded[0]);
+      return NextResponse.json({ success: true, summary }, { headers: PRIVATE_NO_STORE_HEADERS });
+    }
 
     if (proceedingIds.length > 1 || matterIds.length > 1) {
       throw new SchedulingValidationError('لا يمكن تكرار نفس المعامل في الطلب.');
