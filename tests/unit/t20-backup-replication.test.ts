@@ -1245,19 +1245,20 @@ describe('R1-01 OCI live integrity verification, repair, and budget reconciliati
     const now = '2026-11-03T00:00:00.000Z';
     const target = 'oci_object_storage';
     const old = createEmptyStatusLedger({ now });
-    Object.assign(old.targets[target], { lastDeliveredAt: now, stale: false });
-    Reflect.deleteProperty(old.targets[target], 'lastDeliveredSnapshotAt');
+    const entry = (old.targets as Record<string, Record<string, unknown>>)[target]!;
+    Object.assign(entry, { lastDeliveredAt: now, stale: false });
+    Reflect.deleteProperty(entry, 'lastDeliveredSnapshotAt');
     const file = path.join(makeTempDir(), 'legacy.json');
     fs.writeFileSync(file, JSON.stringify(old));
     const legacy = readStatusLedger(file);
-    expect(evaluateTargetFreshness(legacy, target, { now })).toMatchObject({
+    expect(evaluateTargetFreshness(legacy, target, { now: new Date(now) })).toMatchObject({
       ageHours: null, deliveryAgeHours: 0, stale: true,
     });
     const snapshot = '2026-11-02T00:00:00.000Z';
     const good = updateTargetStatus(legacy, target, {
       lastStatus: 'HEALTHY', lastDeliveredAt: now, lastDeliveredSnapshotAt: snapshot,
     }, { now });
-    expect(evaluateTargetFreshness(good, target, { now }).stale).toBe(false);
+    expect(evaluateTargetFreshness(good, target, { now: new Date(now) }).stale).toBe(false);
     for (const lastStatus of ['FAILED', 'INTEGRITY_BLOCKED', 'BUDGET_BLOCKED', 'DISABLED']) {
       const failed = updateTargetStatus(good, target, {
         lastStatus, lastDeliveredAt: null, lastDeliveredSnapshotAt: now, stale: false, ageHours: 0,
@@ -1267,7 +1268,7 @@ describe('R1-01 OCI live integrity verification, repair, and budget reconciliati
     const skew = updateTargetStatus(good, target, {
       lastStatus: 'HEALTHY', lastDeliveredAt: now, lastDeliveredSnapshotAt: '2026-11-03T01:00:00.000Z',
     }, { now });
-    expect(evaluateTargetFreshness(skew, target, { now })).toMatchObject({ stale: true, clockSkewDetected: true });
+    expect(evaluateTargetFreshness(skew, target, { now: new Date(now) })).toMatchObject({ stale: true, clockSkewDetected: true });
   });
 
   it('bounds inventory memory for 64 MiB of unchanged packs and rechecks the selected upload after LIST', async () => {
