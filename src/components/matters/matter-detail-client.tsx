@@ -3407,7 +3407,7 @@ export function MatterDetailClient({
             <div className="space-y-3">
               {hearingCount > matterHearings.length && (
                 <p className="text-sm text-[#435E56]">
-                  معروض أحدث {matterHearings.length.toLocaleString('ar-EG')} من {hearingCount.toLocaleString('ar-EG')} جلسة. راجع القيد القضائي للجلسات الأقدم.
+                  معروض أحدث {matterHearings.length.toLocaleString('ar-EG')} من {hearingCount.toLocaleString('ar-EG')} جلسة. الجلسات الأقدم لا تظهر في هذه القائمة.
                 </p>
               )}
               {matterHearings.map((h) => (

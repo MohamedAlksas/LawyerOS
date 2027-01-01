@@ -36,6 +36,7 @@ export default async function TodayPage({ searchParams }: {
 
   let initialOverview: TodayOverviewDTO | null = null;
   let initialError: string | undefined;
+  let list: React.ComponentProps<typeof TodayListPage> | undefined;
   try {
     const params = await searchParams;
     const section = params?.list;
@@ -43,9 +44,10 @@ export default async function TodayPage({ searchParams }: {
       const rawPage = Number(params?.page);
       const page = Number.isSafeInteger(rawPage) && rawPage >= 1 && rawPage <= 1_000_000 ? rawPage : 1;
       const data = await listTodaySection(actor, section as TodayList, page);
-      return <TodayListPage section={section as TodayList} page={page} data={data} />;
+      list = { section: section as TodayList, page, data };
+    } else {
+      initialOverview = await getTodayOverview(actor);
     }
-    initialOverview = await getTodayOverview(actor);
   } catch (error) {
     if (error instanceof ProductivityValidationError) {
       initialError = error.message;
@@ -55,6 +57,7 @@ export default async function TodayPage({ searchParams }: {
     }
   }
 
+  if (list) return <TodayListPage {...list} />;
   const initialServerNowIso = initialOverview?.generatedAtIso ?? new Date().toISOString();
 
   return (
