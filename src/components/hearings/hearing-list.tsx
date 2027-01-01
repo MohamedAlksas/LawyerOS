@@ -12,12 +12,15 @@ import {
   type LocalHearingMutation,
 } from './hearing-recovery';
 import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
+import { getCairoTodayDateString } from '@/lib/cairo-date';
 import {
   HearingDTO,
   HEARING_STATUS_LABELS,
   HEARING_STATUS_CLASSES,
+  formatDuplicateDateSavedWarning,
   formatHearingDateDisplay,
   formatHearingTimeDisplay,
+  isHearingDateInFutureCairo,
 } from './hearing-ui-types';
 import { ScheduleHearingModal } from './schedule-hearing-modal';
 import { RescheduleHearingModal } from './reschedule-hearing-modal';
@@ -31,6 +34,7 @@ interface HearingListProps {
   courtName?: string | null;
   circuit?: string | null;
   isReadOnly?: boolean;
+  serverCairoToday?: string;
 }
 
 function sortHearingsForProceeding(a: HearingDTO, b: HearingDTO): number {
@@ -52,9 +56,11 @@ export function HearingList({
   courtName,
   circuit,
   isReadOnly = false,
+  serverCairoToday,
 }: HearingListProps) {
   const router = useRouter();
   const { showToast } = useDiwanPreferences();
+  const effectiveCairoToday = serverCairoToday ?? getCairoTodayDateString();
   const [hearings, setHearings] = useState<HearingDTO[]>(initialHearings);
   const hearingsRef = useRef<HearingDTO[]>(initialHearings);
   useEffect(() => {
@@ -62,6 +68,8 @@ export function HearingList({
   }, [hearings]);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [duplicateDateBanner, setDuplicateDateBanner] = useState<{ message: string } | null>(null);
+  const duplicateBannerRef = useRef<HTMLDivElement | null>(null);
   const refreshGenRef = useRef(0);
   const mutationSeqRef = useRef(0);
   const localMutationsRef = useRef<Map<string, LocalHearingMutation<HearingDTO>>>(new Map());
@@ -78,6 +86,7 @@ export function HearingList({
       setHearings(initialHearings);
       setRefreshError(null);
       setIsRefreshing(false);
+      setDuplicateDateBanner(null);
       return;
     }
     if (prevInitialHearingsRef.current !== initialHearings) {
@@ -122,6 +131,20 @@ export function HearingList({
         trigger.focus();
       } else if (scheduleButtonRef.current?.isConnected) {
         scheduleButtonRef.current.focus();
+      } else {
+        document.getElementById('main-content')?.focus();
+      }
+    });
+  }, []);
+
+  const dismissDuplicateDateBanner = useCallback(() => {
+    const trigger = lastTriggerRef.current;
+    setDuplicateDateBanner(null);
+    requestAnimationFrame(() => {
+      if (scheduleButtonRef.current?.isConnected) {
+        scheduleButtonRef.current.focus();
+      } else if (trigger?.isConnected) {
+        trigger.focus();
       } else {
         document.getElementById('main-content')?.focus();
       }
@@ -186,9 +209,20 @@ export function HearingList({
     (created: HearingDTO) => {
       recordLocalHearingMutation(created);
       setHearings((prev) => mergeHearingIntoList(prev, created));
-      requestAnimationFrame(() => {
-        showToast('تمت جدولة الجلسة بنجاح');
-      });
+      if (created.duplicateDateWarning) {
+        const message = formatDuplicateDateSavedWarning(created.hearingDate, 'schedule');
+        setDuplicateDateBanner({ message });
+        requestAnimationFrame(() => {
+          showToast(message);
+          requestAnimationFrame(() => {
+            duplicateBannerRef.current?.focus();
+          });
+        });
+      } else {
+        requestAnimationFrame(() => {
+          showToast('تمت جدولة الجلسة بنجاح');
+        });
+      }
       void refreshHearingsList();
     },
     [recordLocalHearingMutation, refreshHearingsList, showToast]
@@ -210,9 +244,20 @@ export function HearingList({
         const next = supersededRow ? mergeHearingIntoList(prev, supersededRow) : prev;
         return mergeHearingIntoList(next, replacement);
       });
-      requestAnimationFrame(() => {
-        showToast('تم تعديل موعد الجلسة بنجاح');
-      });
+      if (replacement.duplicateDateWarning) {
+        const message = formatDuplicateDateSavedWarning(replacement.hearingDate, 'reschedule');
+        setDuplicateDateBanner({ message });
+        requestAnimationFrame(() => {
+          showToast(message);
+          requestAnimationFrame(() => {
+            duplicateBannerRef.current?.focus();
+          });
+        });
+      } else {
+        requestAnimationFrame(() => {
+          showToast('تم تعديل موعد الجلسة بنجاح');
+        });
+      }
       void refreshHearingsList();
     },
     [recordLocalHearingMutation, refreshHearingsList, showToast]
@@ -267,6 +312,28 @@ export function HearingList({
           </button>
         )}
       </div>
+
+      {duplicateDateBanner && (
+        <div
+          ref={duplicateBannerRef}
+          tabIndex={-1}
+          role="alert"
+          data-testid="hearing-duplicate-date-warning-banner"
+          className="flex flex-wrap items-start justify-between gap-2 rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] p-3 text-xs text-[var(--diwan-pending)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--diwan-pending)]"
+        >
+          <p className="font-semibold leading-relaxed [overflow-wrap:anywhere] min-w-0 flex-1">
+            {duplicateDateBanner.message}
+          </p>
+          <button
+            type="button"
+            onClick={dismissDuplicateDateBanner}
+            aria-label="إغلاق التنبيه"
+            className="min-h-[44px] min-w-[44px] shrink-0 rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-paper)] text-[var(--diwan-pending)] font-bold hover:opacity-90 flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--diwan-pending)]"
+          >
+            <span aria-hidden="true">✕</span>
+          </button>
+        </div>
+      )}
 
       {refreshError && (
         <div
@@ -324,6 +391,8 @@ export function HearingList({
             const isCompleted = hearing.status === 'COMPLETED';
             const isCancelled = hearing.status === 'CANCELLED';
             const isRescheduled = hearing.status === 'RESCHEDULED';
+            const isFutureScheduled =
+              isScheduled && isHearingDateInFutureCairo(hearing.hearingDate, effectiveCairoToday);
             const pendingReschedule = hasDraft(
               actorId,
               hearingActionDraftScope('reschedule', matterId, proceedingId, hearing.id, 'proceeding')
@@ -373,7 +442,7 @@ export function HearingList({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span
                       data-testid={`hearing-status-badge-${hearing.id}`}
                       className={`text-xs font-bold px-2.5 py-0.5 rounded border ${
@@ -382,19 +451,27 @@ export function HearingList({
                     >
                       {HEARING_STATUS_LABELS[hearing.status]}
                     </span>
+                    {isScheduled && hearing.duplicateDateWarning && (
+                      <span
+                        data-testid={`hearing-duplicate-date-badge-${hearing.id}`}
+                        className="text-xs font-bold px-2.5 py-0.5 rounded border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] text-[var(--diwan-pending)] [overflow-wrap:anywhere]"
+                      >
+                        توجد جلسة أخرى في نفس اليوم
+                      </span>
+                    )}
                   </div>
                 </div>
 
                 {/* Hearing Purpose and Court Location */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                   {hearing.purpose && (
-                    <div className="text-[#182E2A]">
+                    <div className="text-[#182E2A] [overflow-wrap:anywhere]">
                       <span className="font-semibold text-[#586B65]">الغرض / المطلوب: </span>
                       <span>{hearing.purpose}</span>
                     </div>
                   )}
                   {hearing.locationRoom && (
-                    <div className="text-[#182E2A]">
+                    <div className="text-[#182E2A] [overflow-wrap:anywhere]">
                       <span className="font-semibold text-[#586B65]">القاعة / الدور: </span>
                       <span>{hearing.locationRoom}</span>
                     </div>
@@ -407,7 +484,7 @@ export function HearingList({
                     data-testid={`hearing-result-section-${hearing.id}`}
                     className="p-3.5 bg-emerald-50/60 border border-emerald-200 rounded-[9px] text-xs space-y-2 text-emerald-950"
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-bold text-emerald-900 flex items-center gap-1">
                         <span>
                           {latestResult.revision > 1
@@ -416,22 +493,22 @@ export function HearingList({
                         </span>
                       </span>
                       {latestResult.correctionReason && (
-                        <span className="text-[11px] bg-amber-100 text-amber-900 px-2 py-0.5 rounded border border-amber-300 font-semibold">
+                        <span className="text-[11px] bg-amber-100 text-amber-900 px-2 py-0.5 rounded border border-amber-300 font-semibold [overflow-wrap:anywhere]">
                           مصحح: {latestResult.correctionReason}
                         </span>
                       )}
                     </div>
-                    <p className="font-bold text-[#182E2A] bg-white p-2.5 rounded border border-emerald-200 leading-relaxed">
+                    <p className="font-bold text-[#182E2A] bg-white p-2.5 rounded border border-emerald-200 leading-relaxed [overflow-wrap:anywhere]">
                       {latestResult.courtDecision || latestResult.decisionText}
                     </p>
                     {latestResult.attendance && (
-                      <div className="text-emerald-900">
+                      <div className="text-emerald-900 [overflow-wrap:anywhere]">
                         <span className="font-semibold">حضور الجلسة: </span>
                         <span>{latestResult.attendance}</span>
                       </div>
                     )}
                     {latestResult.summary && (
-                      <div className="text-emerald-900">
+                      <div className="text-emerald-900 [overflow-wrap:anywhere]">
                         <span className="font-semibold">ملخص ما تم: </span>
                         <span>{latestResult.summary}</span>
                       </div>
@@ -441,7 +518,7 @@ export function HearingList({
 
                 {/* Reschedule Reason */}
                 {isRescheduled && hearing.rescheduleReason && (
-                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-[9px] text-xs text-amber-900">
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-[9px] text-xs text-amber-900 [overflow-wrap:anywhere]">
                     <span className="font-bold">سبب تعديل الموعد: </span>
                     <span>{hearing.rescheduleReason}</span>
                   </div>
@@ -449,7 +526,7 @@ export function HearingList({
 
                 {/* Cancellation Reason */}
                 {isCancelled && hearing.cancellationReason && (
-                  <div className="p-3 bg-stone-100 border border-stone-300 rounded-[9px] text-xs text-stone-800">
+                  <div className="p-3 bg-stone-100 border border-stone-300 rounded-[9px] text-xs text-stone-800 [overflow-wrap:anywhere]">
                     <span className="font-bold">سبب الإلغاء: </span>
                     <span>{hearing.cancellationReason}</span>
                   </div>
@@ -468,13 +545,22 @@ export function HearingList({
                     <>
                       {isScheduled && <RecoveryControl kind="Hearing" title={hearing.hearingDate} id={hearing.id} version={hearing.version}/>}
                       {isScheduled && (
-                        <Link
-                          href={`/hearings/${hearing.id}/result`}
-                          data-testid={`record-result-button-${hearing.id}`}
-                          className="px-3.5 py-1.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] transition-colors diwan-pressable min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
-                        >
-                          <span>تسجيل النتيجة</span>
-                        </Link>
+                        isFutureScheduled ? (
+                          <span
+                            data-testid={`future-hearing-result-hint-${hearing.id}`}
+                            className="px-3 py-1.5 rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] text-[var(--diwan-pending)] text-xs font-semibold min-h-[44px] inline-flex items-center [overflow-wrap:anywhere]"
+                          >
+                            النتيجة تُسجَّل يوم الجلسة
+                          </span>
+                        ) : (
+                          <Link
+                            href={`/hearings/${hearing.id}/result`}
+                            data-testid={`record-result-button-${hearing.id}`}
+                            className="px-3.5 py-1.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] transition-colors diwan-pressable min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
+                          >
+                            <span>تسجيل النتيجة</span>
+                          </Link>
+                        )
                       )}
                       {(isScheduled || pendingReschedule) && (
                         <button
@@ -536,6 +622,8 @@ export function HearingList({
           onClose={() => closeAndRestoreFocus(() => setShowScheduleModal(false))}
           defaultCourtName={courtName}
           defaultCircuit={circuit}
+          existingHearings={hearings}
+          handlesDuplicateWarning
           onSuccess={handleScheduleSuccess}
         />
       )}
@@ -550,6 +638,8 @@ export function HearingList({
           isOpen={Boolean(selectedHearingForReschedule)}
           onClose={() => closeAndRestoreFocus(() => setSelectedHearingForReschedule(null))}
           hearing={selectedHearingForReschedule}
+          existingHearings={hearings}
+          handlesDuplicateWarning
           onSuccess={handleRescheduleSuccess}
         />
       )}

@@ -38,6 +38,7 @@ import {
   SchedulingValidationError,
 } from '@/modules/scheduling';
 import { schedulingHttpErrorResponse } from '@/modules/scheduling/deadline-http';
+import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
 import {
   cancelTask,
   completeTask,
@@ -1050,7 +1051,7 @@ describe('T09 Integration Tests: Deadlines, Tasks, Agenda & Archive Guards (PG)'
 
     const hearing = await scheduleHearing(owner, {
       proceedingId: proceedingAId,
-      hearingDate: '2027-05-01',
+      hearingDate: formatCairoOffsetYmd(0),
       idempotencyKey: crypto.randomUUID(),
     });
 

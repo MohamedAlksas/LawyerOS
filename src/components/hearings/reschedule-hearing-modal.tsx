@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useState, useRef } from 'react';
+import { useHearingDateWarning } from './use-hearing-date-warning';
 import { usePathname } from 'next/navigation';
 import { rescheduleHearingAction } from '@/modules/scheduling/hearing-actions';
 import type { RescheduleHearingInput } from '@/modules/scheduling/hearing-types';
+import { useDiwanPreferences } from '@/components/diwan-preferences';
 import { useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import {
   hearingActionDraftScope,
@@ -15,7 +17,12 @@ import {
   AccessibleDialogDescription,
   AccessibleDialogTitle,
 } from '@/components/accessible-dialog';
-import { HearingDTO, formatHearingDateDisplay } from './hearing-ui-types';
+import {
+  HearingDTO,
+  type DuplicateHearingCandidate,
+  formatDuplicateDateSavedWarning,
+  formatHearingDateDisplay,
+} from './hearing-ui-types';
 import { generateClientRequestId, getCairoTodayDate, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { ArabicDateField } from '@/components/ui/arabic-date-picker';
 
@@ -29,6 +36,8 @@ interface RescheduleHearingModalProps {
   instanceToken?: string | number;
   returnFocusRef?: React.RefObject<HTMLElement | null>;
   shouldRestoreFocusRef?: React.RefObject<boolean>;
+  existingHearings?: ReadonlyArray<DuplicateHearingCandidate>;
+  handlesDuplicateWarning?: boolean;
   onSuccess: (newHearing: HearingDTO) => void;
 }
 
@@ -42,9 +51,12 @@ export function RescheduleHearingModal({
   instanceToken,
   returnFocusRef,
   shouldRestoreFocusRef,
+  existingHearings,
+  handlesDuplicateWarning = false,
   onSuccess,
 }: RescheduleHearingModalProps) {
   const pathname = usePathname();
+  const { showToast } = useDiwanPreferences();
   const firstInputRef = useRef<HTMLInputElement>(null);
   const errorSummaryRef = useRef<HTMLDivElement>(null);
   const closedOnceRef = useRef(false);
@@ -86,6 +98,10 @@ export function RescheduleHearingModal({
     newHearingDate !== initialDate
   );
   useLeaveGuard(dirty || isFrozenRetry, isSubmitting);
+
+  const duplicateWarning = useHearingDateWarning(
+    proceedingId, isOpen ? newHearingDate : '', hearing.id, existingHearings
+  );
 
   const closeOnce = () => {
     if (closedOnceRef.current) return;
@@ -185,9 +201,17 @@ export function RescheduleHearingModal({
         return;
       }
 
+      const replacement = res.data.newHearing || res.data.replacementHearing;
       pending.current = undefined;
-      onSuccess(res.data.newHearing || res.data.replacementHearing);
+      onSuccess(replacement);
       closeOnce();
+      if (replacement.duplicateDateWarning && !handlesDuplicateWarning) {
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() =>
+            showToast(formatDuplicateDateSavedWarning(replacement.hearingDate, 'reschedule'))
+          )
+        );
+      }
     } catch {
       if (!draft.isGuardCurrent(guard)) return;
       setIsFrozenRetry(true);
@@ -211,7 +235,7 @@ export function RescheduleHearingModal({
       shouldRestoreFocusRef={shouldRestoreFocusRef}
       ariaLabelledBy="reschedule-modal-title"
       initialFocusRef={firstInputRef}
-      contentClassName="bg-white rounded-[8px] border border-[#E1E5DF] shadow-lg max-w-lg p-6 space-y-5 text-right"
+      contentClassName="bg-white rounded-[8px] border border-[#E1E5DF] shadow-lg max-w-lg p-4 sm:p-6 space-y-5 text-right"
     >
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#E8F2ED]">
@@ -236,12 +260,12 @@ export function RescheduleHearingModal({
 
         {/* Current Hearing Context */}
         <div className="p-3 bg-[#F7F8F5] rounded-[9px] border border-[#E1E5DF] text-xs space-y-1">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[#586B65]">الموعد الحالي المسجل:</span>
-            <span className="font-bold text-[#182E2A]">{formatHearingDateDisplay(hearing.hearingDate)}</span>
+            <span className="font-bold text-[#182E2A] [overflow-wrap:anywhere]">{formatHearingDateDisplay(hearing.hearingDate)}</span>
           </div>
           {hearing.purpose && (
-            <div className="text-[11px] text-[#586B65]">
+            <div className="text-[11px] text-[#586B65] [overflow-wrap:anywhere]">
               <span>الغرض: </span>
               <span>{hearing.purpose}</span>
             </div>
@@ -351,6 +375,16 @@ export function RescheduleHearingModal({
               <p id="reschedule-new-date-error" className="text-red-700 text-xs font-semibold [overflow-wrap:anywhere]">
                 {fieldErrors.newHearingDate}
               </p>
+            )}
+            {duplicateWarning && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="reschedule-duplicate-date-warning"
+                className="mt-1.5 rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] p-2.5 text-xs font-medium text-[var(--diwan-pending)] leading-relaxed [overflow-wrap:anywhere]"
+              >
+                {duplicateWarning}
+              </div>
             )}
           </div>
 

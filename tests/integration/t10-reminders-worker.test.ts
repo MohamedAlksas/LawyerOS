@@ -54,6 +54,7 @@ import {
 } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import { createDedicatedTestDatabase, deleteAuditEventsForTest } from '../helpers/test-db';
+import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
 
 function runPrismaMigrateDeploy(dbUrl: string, schema?: string) {
   const prismaJs = path.resolve(process.cwd(), 'node_modules/prisma/build/index.js');
@@ -2069,9 +2070,13 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
     }
 
     // rescheduleHearing clearing linked task dueDate -> disable TASK rules -> updateTask restoring same dueDate -> re-enable TASK rules still schedules a new PENDING JobRun
+    const baseDate = formatCairoOffsetYmd(0);
+    const nextDate = formatCairoOffsetYmd(15);
+    const taskDate = formatCairoOffsetYmd(13);
+    const reschedDate = formatCairoOffsetYmd(20);
     const hBase = await scheduleHearing(owner, {
       proceedingId,
-      hearingDate: '2027-10-05',
+      hearingDate: baseDate,
       idempotencyKey: crypto.randomUUID(),
     });
     createdHearingIds.push(hBase.id);
@@ -2081,8 +2086,8 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
       expectedVersion: hBase.version,
       courtDecision: 'تأجيل مع تكليف بمهمة متابعة',
       nextDateDisposition: 'KNOWN',
-      nextHearing: { hearingDate: '2027-10-20' },
-      tasks: [{ title: 'مهمة مرتبطة بالجلسة لاختبار الاستعادة', dueDate: '2027-10-18' }],
+      nextHearing: { hearingDate: nextDate },
+      tasks: [{ title: 'مهمة مرتبطة بالجلسة لاختبار الاستعادة', dueDate: taskDate }],
       idempotencyKey: crypto.randomUUID(),
     });
     createdHearingIds.push(resultWithTask.nextHearing!.id);
@@ -2092,7 +2097,7 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
     const reschedCleared = await rescheduleHearing(owner, {
       hearingId: resultWithTask.nextHearing!.id,
       expectedVersion: resultWithTask.nextHearing!.version,
-      newHearingDate: '2027-10-25',
+      newHearingDate: reschedDate,
       reason: 'إعادة جدولة مع إزالة تاريخ المهمة',
       taskChanges: [{ taskId: linkedTask.id, expectedVersion: linkedTask.version, dueDate: null }],
       idempotencyKey: crypto.randomUUID(),
@@ -2120,7 +2125,7 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
       const restored = await updateTask(owner, {
         taskId: linkedTask.id,
         expectedVersion: clearedTask.version,
-        dueDate: '2027-10-18',
+        dueDate: taskDate,
         idempotencyKey: crypto.randomUUID(),
       });
       restoredTaskVersion = restored.version;

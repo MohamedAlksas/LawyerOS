@@ -183,7 +183,7 @@ test.describe('T20 UX-B E2E: Court roll heading, Home print removal, Hearing sum
     const resultH = await prisma.hearing.create({
       data: {
         proceedingId,
-        hearingDate: new Date(`${addCairoDays(cairoToday, 4)}T00:00:00.000Z`),
+        hearingDate: new Date(`${addCairoDays(cairoToday, -2)}T00:00:00.000Z`),
         hearingTime: null,
         status: 'SCHEDULED',
         createdById: owner.id,
@@ -196,7 +196,7 @@ test.describe('T20 UX-B E2E: Court roll heading, Home print removal, Hearing sum
     const mutationH = await prisma.hearing.create({
       data: {
         proceedingId,
-        hearingDate: new Date(`${addCairoDays(cairoToday, 5)}T00:00:00.000Z`),
+        hearingDate: new Date(`${addCairoDays(cairoToday, -1)}T00:00:00.000Z`),
         hearingTime: null,
         status: 'SCHEDULED',
         createdById: owner.id,

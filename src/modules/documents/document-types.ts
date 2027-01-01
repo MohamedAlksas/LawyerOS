@@ -368,6 +368,7 @@ export interface FinalizeUploadInput {
 
 export interface ListDocumentsParams {
   matterId?: string;
+  decisionForHearingId?: string;
   partyId?: string;
   proceedingId?: string;
   hearingId?: string;
@@ -517,6 +518,7 @@ export const finalizeUploadSchema = z
 export const listDocumentsSchema = z
   .object({
     matterId: z.string().uuid('معرف ملف القضية غير صالح.').optional(),
+  decisionForHearingId: z.string().uuid('معرف الجلسة غير صالح.').optional(),
     partyId: z.string().uuid('معرف الطرف غير صالح.').optional(),
     proceedingId: z.string().uuid('معرف القيد القضائي غير صالح.').optional(),
     hearingId: z.string().uuid('معرف الجلسة غير صالح.').optional(),

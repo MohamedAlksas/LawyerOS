@@ -592,7 +592,7 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
     const hearing = await prisma.hearing.create({
       data: {
         proceedingId: proceeding.id,
-        hearingDate: new Date(`${formatCairoOffsetYmd(10)}T00:00:00.000Z`),
+        hearingDate: new Date(`${formatCairoOffsetYmd(0)}T00:00:00.000Z`),
         hearingTime: null, // Unknown time
         status: 'SCHEDULED',
         createdById: owner.id,

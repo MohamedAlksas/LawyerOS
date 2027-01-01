@@ -18,6 +18,7 @@ import {
 import { listHearingsForProceeding } from '@/modules/scheduling/hearing-service';
 import { HearingList } from '@/components/hearings/hearing-list';
 import type { HearingDTO } from '@/components/hearings/hearing-ui-types';
+import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { normalizeArabicDigits } from '@/lib/normalization';
 
 interface ProceedingDetailPageProps {
@@ -119,6 +120,7 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
   const isProcArchived = Boolean(proceeding.archivedAt);
   const isParentMatterArchived = matter.status === 'ARCHIVED' || Boolean(matter.archivedAt);
   const isReadOnly = isProcArchived || isParentMatterArchived;
+  const serverCairoToday = getCairoTodayDateString();
 
   let hearings: HearingDTO[] = [];
   let hearingsLoadError: string | null = null;
@@ -317,9 +319,9 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
         {proceeding.parentProceedingSummary && (
           <div
             data-testid="parent-proceeding-link"
-            className="mt-4 p-3 bg-blue-50/70 border border-blue-200 rounded-[9px] text-xs text-blue-900 flex items-center justify-between gap-3"
+            className="mt-4 p-3 bg-blue-50/70 border border-blue-200 rounded-[9px] text-xs text-blue-900 flex flex-wrap items-center justify-between gap-3"
           >
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0 [overflow-wrap:anywhere]">
               <span className="font-bold">مرتبط بالدعوى السابقة:</span>
               <span>{proceeding.parentProceedingSummary}</span>
             </div>
@@ -405,6 +407,7 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
           courtName={proceeding.courtName}
           circuit={proceeding.circuit}
           isReadOnly={isReadOnly || !canWriteClientData}
+          serverCairoToday={serverCairoToday}
         />
       </div>
 

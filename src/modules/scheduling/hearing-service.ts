@@ -7,7 +7,9 @@ import { assertWritesAllowed, assertWritesAllowedInTx } from '@/modules/operatio
 import { recordAuditEvent } from '@/lib/audit';
 import {
   formatUtcDateToIsoDate,
+  getCairoTodayDateString,
   parseCalendarDateToUtcDate,
+  validateStrictCalendarDate,
   validateOptionalCalendarTime,
 } from '@/lib/cairo-date';
 import { claimIdempotencyKey, completeIdempotencyKey, resolveConcurrentIdempotency, runWithIdempotencyRetry } from '@/lib/idempotency';
@@ -46,6 +48,7 @@ import {
   MatterArchivedError,
   ProceedingArchivedError,
   UnauthorizedError,
+  isFutureHearingDate,
   validateAndNormalizeHearingTime,
   scheduleHearingSchema,
   recordHearingResultSchema,
@@ -482,6 +485,7 @@ export async function scheduleHearing(
         proceedingId: input.proceedingId,
         hearingDate: hearingDateUtc,
         status: 'SCHEDULED',
+        trashedAt: null,
       },
     });
     const duplicateWarning = Boolean(existingSameDay);
@@ -549,7 +553,8 @@ export async function scheduleHearing(
 
 export async function recordHearingResult(
   actor: Actor,
-  rawInput: RecordHearingResultInput
+  rawInput: RecordHearingResultInput,
+  options?: { now?: Date }
 ): Promise<RecordHearingResultResult> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
   await assertWritesAllowed();
@@ -652,6 +657,18 @@ export async function recordHearingResult(
       throw new UnsupportedTransitionError(`لا يمكن تسجيل نتيجة لجلسة غير مجدولة (الحالة الحالية: ${hearing.status}).`);
     }
 
+    const txNow = options?.now ?? new Date();
+    const cairoToday = getCairoTodayDateString(txNow);
+    const persistedHearingDate = formatUtcDateToIsoDate(hearing.hearingDate);
+    if (persistedHearingDate && isFutureHearingDate(persistedHearingDate, cairoToday)) {
+      throw new SchedulingValidationError(
+        'لا يمكن تسجيل نتيجة جلسة لم يحن موعدها بعد؛ يجب أن يكون تاريخ الجلسة اليوم أو سابقاً بتوقيت القاهرة.',
+        {
+          hearingDate: 'لا يمكن تسجيل نتيجة لجلسة في تاريخ مستقبلي قبل موعدها.',
+        }
+      );
+    }
+
     if (input.decisionDocumentId) {
       await assertLinkableDocument(tx, input.decisionDocumentId, {
         kind: 'MATTER',
@@ -676,7 +693,7 @@ export async function recordHearingResult(
     });
 
     // 3. Create HearingResult
-    const recordedAt = new Date();
+    const recordedAt = txNow;
     const hearingResult = await tx.hearingResult.create({
       data: {
         hearingId: hearing.id,
@@ -767,7 +784,8 @@ export async function recordHearingResult(
             recipientUserId: actor.id,
           },
         },
-        enabledHearingRules
+        enabledHearingRules,
+        txNow
       );
 
       const nextSameDay = await tx.hearing.findFirst({
@@ -776,6 +794,7 @@ export async function recordHearingResult(
           proceedingId: hearing.proceedingId,
           hearingDate: nextDateUtc,
           status: 'SCHEDULED',
+          trashedAt: null,
         },
         select: { id: true },
       });
@@ -843,7 +862,8 @@ export async function recordHearingResult(
                 recipientUserId: actor.id,
               },
             },
-            enabledTaskRules
+            enabledTaskRules,
+            txNow
           );
         }
         createdTasksDTO.push(mapTaskToDTO(task));
@@ -1376,6 +1396,7 @@ export async function rescheduleHearing(
         proceedingId: hearing.proceedingId,
         hearingDate: newDateUtc,
         status: 'SCHEDULED',
+        trashedAt: null,
       },
       select: { id: true },
     });
@@ -1573,6 +1594,25 @@ export async function getHearingPageData(actor: Actor, hearingId: string) {
   };
 }
 
+/** Date-specific read, independent of the bounded proceeding history. */
+export async function scheduledOnDate(
+  actor: Actor, proceedingId: string, date: string, excludeId?: string
+) {
+  assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+  if (!z.string().uuid().safeParse(proceedingId).success || !validateStrictCalendarDate(date)
+    || (excludeId !== undefined && !z.string().uuid().safeParse(excludeId).success)) {
+    throw new SchedulingValidationError('تاريخ الجلسة أو معرّف القيد غير صالح.');
+  }
+  const result = await prisma.hearing.aggregate({
+    where: {
+      proceedingId, hearingDate: parseCalendarDateToUtcDate(date)!, status: 'SCHEDULED', trashedAt: null,
+      ...(excludeId ? { id: { not: excludeId } } : {}),
+    },
+    _count: { _all: true }, _min: { hearingTime: true },
+  });
+  return { count: result._count._all, time: result._count._all === 1 ? result._min.hearingTime : null };
+}
+
 export async function listHearingsForProceeding(
   actor: Actor,
   proceedingId: string
@@ -1584,7 +1624,7 @@ export async function listHearingsForProceeding(
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
 
   const hearings = await prisma.hearing.findMany({
-    where: { proceedingId },
+    where: { proceedingId, trashedAt: null },
     include: {
       proceeding: {
         include: { court: true },
@@ -1661,6 +1701,13 @@ export async function listHearingsForProceeding(
     }
   }
 
+  // Ordered by date and id. Only the last date can straddle the history limit.
+  if (hearings.length === 500) {
+    const last = formatUtcDateToIsoDate(hearings[hearings.length - 1].hearingDate)!;
+    if (scheduledDateCounts.get(last) === 1) {
+      scheduledDateCounts.set(last, (await scheduledOnDate(actor, proceedingId, last)).count);
+    }
+  }
   return hearings.map((hearing) => {
     const ymd = formatUtcDateToIsoDate(hearing.hearingDate);
     const hasDupDate =
