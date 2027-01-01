@@ -2,7 +2,7 @@
 # Run only on a fresh GitHub-hosted VM. Never pass registry credentials to tests.
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
-case "${1:-}" in integration|e2e|release) ;; *) exit 2 ;; esac
+case "${1:-}" in integration|e2e|release|recovery) ;; *) exit 2 ;; esac
 
 export DOCKER_CONFIG
 DOCKER_CONFIG="$(mktemp -d)"
@@ -37,10 +37,10 @@ pull() {
 }
 
 pg="$(pull 'postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c')"
-if [[ "$1" != e2e ]]; then
+if [[ "$1" != e2e && "$1" != recovery ]]; then
   pull 'node:26.13.0-bookworm-slim@sha256:add5c17c14752c54d2f3d519ec46a3815684d41c33f198bcb09fb998f7dcbf68' >/dev/null
 fi
-if [[ "$1" == release ]]; then exit 0; fi
+if [[ "$1" == release || "$1" == recovery ]]; then exit 0; fi
 
 # Actions services start before steps and cannot retry with a different registry.
 id="$(docker run --detach --pull=never --rm -p 127.0.0.1:5432:5432 \
