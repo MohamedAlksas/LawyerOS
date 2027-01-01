@@ -45,11 +45,18 @@ export function buildPickerListUrl(
   });
 }
 
-export function buildPickerResolveUrl(endpoint: string, id: string): string {
+export function buildPickerResolveUrl(
+  endpoint: string,
+  id: string,
+  options?: { includeArchived?: boolean }
+): string {
   return toRelativeUrl(endpoint, (sp) => {
     sp.delete('q');
     sp.delete('page');
     sp.delete('limit');
+    if (options?.includeArchived) {
+      sp.set('includeArchived', 'true');
+    }
     sp.set('id', id);
   });
 }
@@ -57,13 +64,14 @@ export function buildPickerResolveUrl(endpoint: string, id: string): string {
 export async function fetchPickerRecordById<T>(
   endpoint: string,
   id: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { includeArchived?: boolean }
 ): Promise<
   | { ok: true; item: T | null }
   | { ok: false; aborted?: boolean; authExpired: boolean; error: string }
 > {
   try {
-    const url = buildPickerResolveUrl(endpoint, id);
+    const url = buildPickerResolveUrl(endpoint, id, options);
     const res = await fetch(url, { method: 'GET', cache: 'no-store', signal });
     const body = (await res.json().catch(() => null)) as
       | { success: true; data: { item: T | null } }
@@ -120,7 +128,7 @@ export interface SearchableRecordPickerProps<T> {
   renderOptionLabel: (item: T) => string;
   mapItem: (item: T) => PickerOptionRecord;
   onChangeValue: (nextId: string) => void;
-  onSelect: (item: T | null) => void;
+  onSelect: (item: T | null) => boolean | void;
   onAuthError?: () => void;
 }
 
@@ -153,6 +161,7 @@ export function SearchableRecordPicker<T>({
   const reactId = useId();
   const panelId = `${id || reactId}-search-panel`;
   const listboxId = `${id || reactId}-search-listbox`;
+  const hintId = `${id || reactId}-search-hint`;
   const accessibleName = ariaLabel ?? label;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -188,6 +197,18 @@ export function SearchableRecordPicker<T>({
   const [prevEndpoint, setPrevEndpoint] = useState(endpoint);
   if (endpoint !== prevEndpoint) {
     setPrevEndpoint(endpoint);
+    setUnfilteredTotal(initialTotal);
+    setFetchState((prev) => ({
+      ...prev,
+      isLoading: isOpen,
+      error: null,
+      items: [],
+      page: 1,
+      total: 0,
+      totalPages: 1,
+      hasMore: false,
+      query: '',
+    }));
     if (isOpen) {
       setQueryInput('');
       setActiveIndex(-1);
@@ -396,16 +417,15 @@ export function SearchableRecordPicker<T>({
     [options, value, mergedResolvedById, getId]
   );
 
-  const displayItems = useMemo(
-    () =>
-      mergePinnedOptions({
-        visibleOptions: fetchState.items,
-        selectedId: value,
-        resolvedById: mergedResolvedById,
-        getId,
-      }),
-    [fetchState.items, value, mergedResolvedById, getId]
-  );
+  const displayItems = useMemo(() => {
+    const visible = fetchState.error ? [] : fetchState.items;
+    return mergePinnedOptions({
+      visibleOptions: visible,
+      selectedId: value,
+      resolvedById: mergedResolvedById,
+      getId,
+    });
+  }, [fetchState.error, fetchState.items, value, mergedResolvedById, getId]);
 
   useEffect(() => {
     if (!effectiveOpen || activeIndex < 0 || activeIndex >= displayItems.length) return;
@@ -417,19 +437,27 @@ export function SearchableRecordPicker<T>({
 
   const handleSelectOption = (item: T) => {
     const mapped = mapItem(item);
+    const applied = onSelect(item);
+    if (applied === false) {
+      closePanel(true);
+      return;
+    }
     setLocalResolvedById((prev) => {
       const next = new Map(prev);
       next.set(mapped.id, item);
       return next;
     });
     setSelectionAnnouncement(`تم اختيار: ${mapped.label}`);
-    onSelect(item);
     closePanel(true);
   };
 
   const handleClearSelection = () => {
+    const applied = onSelect(null);
+    if (applied === false) {
+      closePanel(true);
+      return;
+    }
     setSelectionAnnouncement('تم إلغاء الاختيار.');
-    onSelect(null);
     closePanel(true);
   };
 
@@ -470,6 +498,10 @@ export function SearchableRecordPicker<T>({
     Number.isFinite(effectiveTotal) &&
     effectiveTotal > loadedCount;
 
+  const mergedDescribedBy = [ariaDescribedBy, showHint ? hintId : undefined]
+    .filter(Boolean)
+    .join(' ') || undefined;
+
   const activeOptionId =
     effectiveOpen && activeIndex >= 0 && displayItems[activeIndex]
       ? `${listboxId}-opt-${getId(displayItems[activeIndex])}`
@@ -483,8 +515,15 @@ export function SearchableRecordPicker<T>({
         ? 'لا توجد نتائج مطابقة.'
         : `تم العثور على ${fetchState.total} نتيجة — صفحة ${fetchState.page} من ${fetchState.totalPages}`;
 
+  const isPrevDisabled = fetchState.isLoading || fetchState.page <= 1;
+  const isNextDisabled =
+    fetchState.isLoading || !fetchState.hasMore || fetchState.page >= fetchState.totalPages;
+
+  const focusVisibleClass =
+    'focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)]';
+
   const defaultSelectClass =
-    'w-full min-h-[44px] rounded-[9px] border border-[var(--diwan-input-border)] bg-[var(--diwan-paper)] px-3 py-2 text-base sm:text-sm text-[var(--diwan-ink)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--diwan-focus-light)] disabled:bg-[var(--diwan-canvas)] disabled:text-[var(--diwan-muted)] disabled:cursor-not-allowed';
+    `w-full min-h-[44px] rounded-[9px] border border-[var(--diwan-input-border)] bg-[var(--diwan-paper)] px-3 py-2 text-base text-[var(--diwan-ink)] ${focusVisibleClass} disabled:bg-[var(--diwan-canvas)] disabled:text-[var(--diwan-muted)] disabled:cursor-not-allowed`;
 
   return (
     <div ref={containerRef} className="space-y-1.5 min-w-0 max-w-full" dir="rtl" lang="ar-EG">
@@ -497,7 +536,7 @@ export function SearchableRecordPicker<T>({
           required={required}
           disabled={disabled}
           aria-invalid={ariaInvalid}
-          aria-describedby={ariaDescribedBy}
+          aria-describedby={mergedDescribedBy}
           onChange={(e) => onChangeValue(e.target.value)}
           className={`${selectClassName ?? defaultSelectClass} flex-1 min-w-0 max-w-full`}
         >
@@ -519,9 +558,9 @@ export function SearchableRecordPicker<T>({
           disabled={panelDisabled}
           aria-label={`بحث في ${accessibleName}`}
           aria-expanded={effectiveOpen}
-          aria-controls={panelId}
+          aria-controls={effectiveOpen ? panelId : undefined}
           onClick={handleToggle}
-          className="inline-flex items-center justify-center gap-1 px-3 min-h-[44px] min-w-[44px] shrink-0 rounded-[9px] border border-[var(--diwan-input-border)] bg-[var(--diwan-paper)] text-[var(--diwan-ink)] text-sm font-semibold hover:bg-[var(--soft)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--diwan-focus-light)] focus-visible:outline-offset-2 disabled:opacity-50 disabled:cursor-not-allowed"
+          className={`inline-flex items-center justify-center gap-1 px-3 min-h-[44px] min-w-[44px] shrink-0 rounded-[9px] border border-[var(--diwan-input-border)] bg-[var(--diwan-paper)] text-[var(--diwan-ink)] text-sm font-semibold hover:bg-[var(--soft)] ${focusVisibleClass} disabled:opacity-50 disabled:cursor-not-allowed`}
         >
           <span>بحث</span>
         </button>
@@ -529,18 +568,17 @@ export function SearchableRecordPicker<T>({
 
       {showHint && (
         <p
+          id={hintId}
           data-testid={`${testId}-hint`}
-          className="text-xs text-[var(--diwan-muted)] leading-snug"
+          className="text-sm text-[var(--diwan-muted)] leading-snug"
         >
           معروض {loadedCount} من {effectiveTotal} — استخدم البحث للوصول لجميع السجلات
         </p>
       )}
 
-      {selectionAnnouncement && !effectiveOpen && (
-        <p role="status" aria-live="polite" className="sr-only">
-          {selectionAnnouncement}
-        </p>
-      )}
+      <p role="status" aria-live="polite" className="sr-only">
+        {selectionAnnouncement}
+      </p>
 
       {effectiveOpen && (
         <div
@@ -555,7 +593,7 @@ export function SearchableRecordPicker<T>({
               role="combobox"
               aria-autocomplete="list"
               aria-expanded={effectiveOpen}
-              aria-controls={listboxId}
+              aria-controls={displayItems.length > 0 ? listboxId : undefined}
               aria-activedescendant={activeOptionId}
               aria-label={`ابحث في ${accessibleName}`}
               data-testid={`${testId}-search-input`}
@@ -568,7 +606,7 @@ export function SearchableRecordPicker<T>({
                 scheduleFetch(endpoint, nextQuery, 1);
               }}
               onKeyDown={handleInputKeyDown}
-              className="flex-1 min-w-[10rem] max-w-full min-h-[44px] rounded-[9px] border border-[var(--diwan-input-border)] bg-[var(--diwan-canvas)] px-3 py-2 text-base sm:text-sm text-[var(--diwan-ink)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--diwan-focus-light)]"
+              className={`flex-1 min-w-[10rem] max-w-full min-h-[44px] rounded-[9px] border border-[var(--diwan-input-border)] bg-[var(--diwan-canvas)] px-3 py-2 text-base text-[var(--diwan-ink)] ${focusVisibleClass}`}
             />
 
             <button
@@ -580,7 +618,7 @@ export function SearchableRecordPicker<T>({
                 executeFetch(endpoint, '', 1);
                 searchInputRef.current?.focus();
               }}
-              className="inline-flex items-center justify-center px-3 min-h-[44px] min-w-[44px] rounded-[9px] border border-[var(--diwan-divider)] bg-[var(--diwan-canvas)] text-[var(--diwan-ink)] text-xs font-semibold hover:bg-[var(--soft)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--diwan-focus-light)]"
+              className={`inline-flex items-center justify-center px-3 min-h-[44px] min-w-[44px] rounded-[9px] border border-[var(--diwan-divider)] bg-[var(--diwan-canvas)] text-[var(--diwan-ink)] text-sm font-semibold hover:bg-[var(--soft)] ${focusVisibleClass}`}
             >
               مسح
             </button>
@@ -590,7 +628,7 @@ export function SearchableRecordPicker<T>({
                 type="button"
                 data-testid={`${testId}-clear-selection`}
                 onClick={handleClearSelection}
-                className="inline-flex items-center justify-center px-3 min-h-[44px] rounded-[9px] border border-[var(--diwan-divider)] bg-[var(--diwan-paper)] text-[var(--diwan-ink)] text-xs font-semibold hover:bg-[var(--diwan-danger-bg)] hover:text-[var(--diwan-danger)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--diwan-focus-light)]"
+                className={`inline-flex items-center justify-center px-3 min-h-[44px] rounded-[9px] border border-[var(--diwan-divider)] bg-[var(--diwan-paper)] text-[var(--diwan-ink)] text-sm font-semibold hover:bg-[var(--diwan-danger-bg)] hover:text-[var(--diwan-danger)] ${focusVisibleClass}`}
               >
                 إلغاء الاختيار
               </button>
@@ -601,7 +639,7 @@ export function SearchableRecordPicker<T>({
               data-testid={`${testId}-close`}
               aria-label="إغلاق البحث"
               onClick={() => closePanel(true)}
-              className="inline-flex items-center justify-center px-3 min-h-[44px] min-w-[44px] rounded-[9px] border border-[var(--diwan-divider)] bg-[var(--diwan-paper)] text-[var(--diwan-muted)] text-xs font-semibold hover:bg-[var(--diwan-canvas)] hover:text-[var(--diwan-ink)] focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--diwan-focus-light)]"
+              className={`inline-flex items-center justify-center px-3 min-h-[44px] min-w-[44px] rounded-[9px] border border-[var(--diwan-divider)] bg-[var(--diwan-paper)] text-[var(--diwan-muted)] text-sm font-semibold hover:bg-[var(--diwan-canvas)] hover:text-[var(--diwan-ink)] ${focusVisibleClass}`}
             >
               إغلاق
             </button>
@@ -611,7 +649,7 @@ export function SearchableRecordPicker<T>({
             role="status"
             aria-live="polite"
             data-testid={`${testId}-status`}
-            className="text-xs text-[var(--diwan-muted)] min-h-[1.25rem]"
+            className="text-sm text-[var(--diwan-muted)] min-h-[1.25rem]"
           >
             {statusText}
           </p>
@@ -620,33 +658,33 @@ export function SearchableRecordPicker<T>({
             <div
               role="alert"
               data-testid={`${testId}-error`}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-[var(--diwan-danger)] bg-[var(--diwan-danger-bg)] px-3 py-2 text-xs text-[var(--diwan-danger)]"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-[var(--diwan-danger)] bg-[var(--diwan-danger-bg)] px-3 py-2 text-sm text-[var(--diwan-danger)]"
             >
               <span className="font-semibold">{fetchState.error}</span>
               <button
                 type="button"
                 data-testid={`${testId}-retry`}
-                onClick={() => executeFetch(endpoint, queryInput, fetchState.page)}
-                className="inline-flex items-center justify-center px-3 min-h-[44px] rounded-[9px] border border-[var(--diwan-danger)] bg-[var(--diwan-paper)] text-[var(--diwan-danger)] text-xs font-bold hover:opacity-90 focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--diwan-focus-light)]"
+                onClick={() => {
+                  searchInputRef.current?.focus();
+                  executeFetch(endpoint, queryInput, fetchState.page);
+                }}
+                className={`inline-flex items-center justify-center px-3 min-h-[44px] rounded-[9px] border border-[var(--diwan-danger)] bg-[var(--diwan-paper)] text-[var(--diwan-danger)] text-sm font-bold hover:opacity-90 ${focusVisibleClass}`}
               >
                 إعادة المحاولة
               </button>
             </div>
           )}
 
-          <ul
-            id={listboxId}
-            role="listbox"
-            aria-label={accessibleName}
-            data-testid={`${testId}-listbox`}
-            className="max-h-60 overflow-y-auto rounded-[9px] border border-[var(--diwan-divider)] bg-[var(--diwan-canvas)] divide-y divide-[var(--diwan-divider)]"
-          >
-            {displayItems.length === 0 && !fetchState.isLoading && !fetchState.error ? (
-              <li className="px-3 py-3 text-sm text-[var(--diwan-muted)] text-center">
-                لا توجد نتائج مطابقة.
-              </li>
-            ) : (
-              displayItems.map((item, idx) => {
+          {displayItems.length > 0 ? (
+            <ul
+              id={listboxId}
+              role="listbox"
+              aria-label={accessibleName}
+              aria-busy={fetchState.isLoading || undefined}
+              data-testid={`${testId}-listbox`}
+              className="max-h-60 overflow-y-auto rounded-[9px] border border-[var(--diwan-divider)] bg-[var(--diwan-canvas)] divide-y divide-[var(--diwan-divider)]"
+            >
+              {displayItems.map((item, idx) => {
                 const mapped = mapItem(item);
                 const isSelected = mapped.id === value;
                 const isActive = idx === activeIndex;
@@ -670,9 +708,9 @@ export function SearchableRecordPicker<T>({
                     onClick={() => handleSelectOption(item)}
                     className={`min-h-[44px] px-3 py-2 cursor-pointer flex items-center justify-between gap-2 text-sm transition-colors ${
                       isActive
-                        ? 'bg-[var(--soft)] border-s-4 border-[var(--diwan-action)] text-[var(--diwan-ink)]'
+                        ? 'bg-[var(--soft)] border-s-4 border-[var(--pine)] text-[var(--diwan-ink)]'
                         : isSelected
-                          ? 'bg-[var(--diwan-paper)] border-s-4 border-[var(--diwan-action)] text-[var(--diwan-ink)]'
+                          ? 'bg-[var(--diwan-paper)] border-s-4 border-[var(--pine)] text-[var(--diwan-ink)]'
                           : 'bg-[var(--diwan-paper)] border-s-4 border-transparent text-[var(--diwan-ink)] hover:bg-[var(--soft)]'
                     }`}
                   >
@@ -681,7 +719,7 @@ export function SearchableRecordPicker<T>({
                         {mapped.code && (
                           <bdi
                             dir="ltr"
-                            className="text-xs font-bold text-[var(--diwan-action)] shrink-0"
+                            className="text-sm font-bold text-[var(--pine)] shrink-0"
                           >
                             {mapped.code}
                           </bdi>
@@ -690,43 +728,58 @@ export function SearchableRecordPicker<T>({
                           {mapped.label}
                         </span>
                         {mapped.archived && (
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-semibold border border-[var(--diwan-pending)] bg-[var(--diwan-pending-bg)] text-[var(--diwan-pending)]">
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-sm font-semibold border border-[var(--diwan-pending)] bg-[var(--diwan-pending-bg)] text-[var(--diwan-pending)]">
                             مؤرشف
                           </span>
                         )}
                         {mapped.inactive && (
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-semibold border border-[var(--diwan-divider)] bg-[var(--diwan-canvas)] text-[var(--diwan-muted)]">
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-sm font-semibold border border-[var(--diwan-divider)] bg-[var(--diwan-canvas)] text-[var(--diwan-muted)]">
                             غير نشطة
                           </span>
                         )}
                       </div>
                       {mapped.secondaryLabel && (
-                        <p className="text-xs text-[var(--diwan-muted)] [overflow-wrap:anywhere]">
-                          {mapped.secondaryLabel}
+                        <p className="text-sm text-[var(--diwan-muted)] [overflow-wrap:anywhere]">
+                          <bdi dir={mapped.secondaryDir ?? 'auto'}>{mapped.secondaryLabel}</bdi>
                         </p>
                       )}
                     </div>
                     {isSelected && (
                       <span
                         aria-hidden="true"
-                        className="shrink-0 text-sm font-bold text-[var(--diwan-action)] px-1"
+                        className="shrink-0 text-sm font-bold text-[var(--pine)] px-1"
                       >
                         ✓
                       </span>
                     )}
                   </li>
                 );
-              })
-            )}
-          </ul>
+              })}
+            </ul>
+          ) : (
+            !fetchState.isLoading &&
+            !fetchState.error && (
+              <p
+                data-testid={`${testId}-empty`}
+                className="px-3 py-3 text-sm text-[var(--diwan-muted)] text-center rounded-[9px] border border-[var(--diwan-divider)] bg-[var(--diwan-canvas)]"
+              >
+                لا توجد نتائج مطابقة.
+              </p>
+            )
+          )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-[var(--diwan-muted)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-sm text-[var(--diwan-muted)]">
             <button
               type="button"
               data-testid={`${testId}-prev-page`}
-              disabled={fetchState.isLoading || fetchState.page <= 1}
-              onClick={() => executeFetch(endpoint, queryInput, Math.max(1, fetchState.page - 1))}
-              className="inline-flex items-center justify-center px-3 min-h-[44px] rounded-[9px] border border-[var(--diwan-divider)] bg-[var(--diwan-paper)] text-[var(--diwan-ink)] font-semibold hover:bg-[var(--soft)] disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--diwan-focus-light)]"
+              aria-disabled={isPrevDisabled}
+              onClick={() => {
+                if (isPrevDisabled) return;
+                executeFetch(endpoint, queryInput, Math.max(1, fetchState.page - 1));
+              }}
+              className={`inline-flex items-center justify-center px-3 min-h-[44px] rounded-[9px] border border-[var(--diwan-divider)] bg-[var(--diwan-paper)] text-[var(--diwan-ink)] text-sm font-semibold hover:bg-[var(--soft)] ${focusVisibleClass} ${
+                isPrevDisabled ? 'opacity-50 cursor-not-allowed' : ''
+              }`}
             >
               السابق
             </button>
@@ -736,9 +789,14 @@ export function SearchableRecordPicker<T>({
             <button
               type="button"
               data-testid={`${testId}-next-page`}
-              disabled={fetchState.isLoading || !fetchState.hasMore || fetchState.page >= fetchState.totalPages}
-              onClick={() => executeFetch(endpoint, queryInput, fetchState.page + 1)}
-              className="inline-flex items-center justify-center px-3 min-h-[44px] rounded-[9px] border border-[var(--diwan-divider)] bg-[var(--diwan-paper)] text-[var(--diwan-ink)] font-semibold hover:bg-[var(--soft)] disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus-visible:outline-2 focus-visible:outline-[var(--diwan-focus-light)]"
+              aria-disabled={isNextDisabled}
+              onClick={() => {
+                if (isNextDisabled) return;
+                executeFetch(endpoint, queryInput, fetchState.page + 1);
+              }}
+              className={`inline-flex items-center justify-center px-3 min-h-[44px] rounded-[9px] border border-[var(--diwan-divider)] bg-[var(--diwan-paper)] text-[var(--diwan-ink)] text-sm font-semibold hover:bg-[var(--soft)] ${focusVisibleClass} ${
+                isNextDisabled ? 'opacity-50 cursor-not-allowed' : ''
+              }`}
             >
               التالي
             </button>

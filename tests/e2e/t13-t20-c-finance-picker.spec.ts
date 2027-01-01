@@ -16,15 +16,26 @@ import { deleteT04Owner, seedT04Owner, signInWithTotp, type T04Owner } from '../
 async function toggleThemeAndAssert(page: Page): Promise<void> {
   const toggle = page.getByTestId('appearance-toggle');
   await expect(toggle).toBeVisible();
-  const initialTheme = await page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light');
+  const snapshotTheme = () =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.body);
+      return {
+        theme: document.documentElement.dataset.diwanTheme ?? 'light',
+        color: style.color,
+        backgroundColor: style.backgroundColor,
+      };
+    });
+  const initial = await snapshotTheme();
   await toggle.click();
-  await expect
-    .poll(() => page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light'))
-    .toBe(initialTheme === 'dark' ? 'light' : 'dark');
+  await expect.poll(snapshotTheme).not.toEqual(initial);
+  const toggled = await snapshotTheme();
+  expect(toggled.theme).toBe(initial.theme === 'dark' ? 'light' : 'dark');
+  expect(
+    toggled.color !== initial.color || toggled.backgroundColor !== initial.backgroundColor,
+    'Theme toggle must change computed body color or backgroundColor'
+  ).toBe(true);
   await toggle.click();
-  await expect
-    .poll(() => page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light'))
-    .toBe(initialTheme);
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light')).toBe(initial.theme);
 }
 
 test.describe('T20-C E2E: T13 Finance Searchable Matter & Party Pickers', () => {
@@ -184,6 +195,11 @@ test.describe('T20-C E2E: T13 Finance Searchable Matter & Party Pickers', () => 
     await signInWithTotp(page, owner);
     await page.goto('/finance');
 
+    // Immediate initialTotal hints visible on load with 255 seeded records
+    await expect(page.getByTestId('pay-matter-select-hint')).toBeVisible();
+    await expect(page.getByTestId('mixed-payer-select-hint')).toBeVisible();
+    await expect(page.getByTestId('statement-party-select-hint')).toBeVisible();
+
     // 1. Unfiltered pay-matter-select finds #255 and loads open charge targets
     await page.getByTestId('pay-matter-select-search-toggle').click();
     await page.getByTestId('pay-matter-select-search-input').fill(oldestActiveFileCode);
@@ -249,9 +265,15 @@ test.describe('T20-C E2E: T13 Finance Searchable Matter & Party Pickers', () => 
     await signInWithTotp(page, owner);
     await page.goto('/finance');
 
-    await page.getByTestId('pay-matter-select-search-toggle').click();
+    const toggleBtn = page.getByTestId('pay-matter-select-search-toggle');
+    await page.getByTestId('pay-matter-select').focus();
+    await page.keyboard.press('Tab');
+    await expect(toggleBtn).toBeFocused();
+    await expect.poll(() => toggleBtn.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe('none');
+    await page.keyboard.press('Enter');
     const searchInput = page.getByTestId('pay-matter-select-search-input');
     await expect(searchInput).toBeFocused();
+    await expect.poll(() => searchInput.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe('none');
     await expect(page.getByTestId('pay-matter-select-status')).toHaveAttribute('role', 'status');
     await expect(page.getByTestId('pay-matter-select-status')).toContainText('صفحة 1');
 
@@ -261,6 +283,17 @@ test.describe('T20-C E2E: T13 Finance Searchable Matter & Party Pickers', () => 
       () => document.documentElement.scrollWidth - window.innerWidth
     );
     expect(overflow).toBeLessThanOrEqual(1);
+
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const zoomOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(zoomOverflow).toBeLessThanOrEqual(2);
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '';
+    });
 
     await searchInput.press('ArrowDown');
     await searchInput.press('ArrowUp');

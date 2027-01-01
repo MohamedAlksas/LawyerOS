@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import type { DocumentScanStatus, DocumentType } from '@/modules/documents/document-types';
 
@@ -115,8 +115,9 @@ export interface DeadlineDocumentPickerItemDTO {
 }
 
 export interface PickerQueryOptions {
-  prisma?: PrismaClient;
+  prisma?: PrismaClient | Prisma.TransactionClient;
   onQuery?: (label: string) => void;
+  includeArchived?: boolean;
 }
 
 export class PickerValidationError extends Error {

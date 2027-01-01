@@ -27,6 +27,7 @@ function createClientIdempotencyKey(): string {
 
 export interface OpeningBalanceSectionProps {
   selectableMatters: SelectableFinanceMatterDTO[];
+  initialMattersTotal?: number;
   canWriteFinance: boolean;
   initialTodayDate?: string;
   defaultMatterId?: string;
@@ -39,6 +40,7 @@ export interface OpeningBalanceSectionProps {
 
 export function OpeningBalanceSection({
   selectableMatters,
+  initialMattersTotal,
   canWriteFinance,
   initialTodayDate,
   defaultMatterId,
@@ -380,10 +382,11 @@ export function OpeningBalanceSection({
                   ? knownMatters.filter((m) => m.matterId === lockedMatterId)
                   : knownMatters
               }
+              initialTotal={lockedMatterId ? undefined : initialMattersTotal}
               allowEmpty={knownMatters.length === 0}
               emptyLabel="اختر الملف..."
               disabled={Boolean(lockedMatterId) || isSubmitting || frozenPayload !== null}
-              selectClassName="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              selectClassName="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base text-[#182E2A] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)] disabled:bg-[#F3F6F8]"
               searchPlaceholder="ابحث برقم الملف أو العنوان أو الموكل..."
               renderOptionLabel={(m) => `${m.fileCode} — ${m.title}`}
               mapItem={(m) => ({

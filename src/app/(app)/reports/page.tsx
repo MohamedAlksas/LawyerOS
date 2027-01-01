@@ -112,7 +112,9 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
 
   const matters = [...mattersPage.items];
   if (isUuid(initialMatterId) && !matters.some((m) => m.id === initialMatterId)) {
-    const extraMatter = await resolvePickerReportMatter(actor, initialMatterId, matterContext);
+    const extraMatter = await resolvePickerReportMatter(actor, initialMatterId, matterContext, {
+      includeArchived: matterContext === 'reports_all',
+    });
     if (extraMatter.item) matters.unshift(extraMatter.item);
   }
 

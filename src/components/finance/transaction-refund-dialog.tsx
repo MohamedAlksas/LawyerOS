@@ -41,6 +41,7 @@ export interface TransactionRefundDialogProps {
   transaction: TransactionDTO;
   transactionKindLabel: string;
   selectableParties?: Array<{ id: string; name: string }>;
+  initialPartiesTotal?: number;
   scopedMatterId?: string;
   scopedPartyId?: string;
   returnFocusRef: React.RefObject<HTMLElement | null>;
@@ -54,6 +55,7 @@ export function TransactionRefundDialog({
   transaction,
   transactionKindLabel,
   selectableParties = [],
+  initialPartiesTotal,
   scopedMatterId,
   scopedPartyId,
   returnFocusRef,
@@ -724,16 +726,18 @@ export function TransactionRefundDialog({
                       label="المستفيد من الرد"
                       value={payeePartyId}
                       options={payeeOptions}
+                      initialTotal={initialPartiesTotal}
                       allowEmpty
                       emptyLabel="— اختر المستفيد —"
                       disabled={isSubmitting || frozenPayload !== null}
-                      selectClassName="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
+                      selectClassName="w-full px-3 py-2 text-base border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)] disabled:bg-[#F3F6F8]"
                       searchPlaceholder="ابحث باسم المستفيد..."
                       renderOptionLabel={(party) => party.name}
                       mapItem={(party) => ({
                         id: party.id,
                         label: party.name,
                         secondaryLabel: party.primaryMatterFileCode ?? undefined,
+                        secondaryDir: 'ltr',
                         archived: party.archived === true,
                       })}
                       onChangeValue={(nextId) => setPayeePartyId(nextId)}

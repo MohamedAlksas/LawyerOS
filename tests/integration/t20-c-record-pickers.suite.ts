@@ -2,13 +2,20 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { NextRequest } from 'next/server';
+import { PrismaClient } from '@prisma/client';
+import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getAuth, getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { getEnv } from '@/lib/env';
 import { normalizeArabicText } from '@/lib/normalization';
+import { createPrismaPgAdapter } from '@/lib/prisma-pg-adapter';
+import { visibleClient } from '@/lib/visible-entries';
 import { AuthorizationError } from '@/modules/identity/types';
+import { MatterArchivedError, NotFoundError } from '@/modules/matters/matter-types';
 import {
+  FinanceValidationError,
+  ScopeMismatchError,
   approveFeeAgreement,
   getClientStatement,
   postMixedReceipt,
@@ -111,6 +118,10 @@ export function registerT20CRecordPickersSuite(): void {
     let ownerCookie = '';
     let maintainerCookie = '';
     let prevTestDbUrl: string | undefined;
+    let sqlPool: Pool | undefined;
+    let rawLoggedPrisma: PrismaClient | undefined;
+    let loggedScopedPrisma: PrismaClient | undefined;
+    let sqlQueryCount = 0;
 
     const prevEnv = {
       DATABASE_URL: process.env.DATABASE_URL,
@@ -153,12 +164,16 @@ export function registerT20CRecordPickersSuite(): void {
     let fillerClientMpId = '';
     let oldestMatterChargeId = '';
 
-    function makeReq(urlPath: string, opts?: { cookie?: string; secFetchSite?: string }): NextRequest {
+    function makeReq(
+      urlPath: string,
+      opts?: { cookie?: string; secFetchSite?: string; host?: string; origin?: string }
+    ): NextRequest {
       const headers: Record<string, string> = {
-        host: new URL(trustedOrigin).host,
+        host: opts?.host ?? new URL(trustedOrigin).host,
       };
       if (opts?.cookie) headers.cookie = opts.cookie;
       if (opts?.secFetchSite) headers['sec-fetch-site'] = opts.secFetchSite;
+      if (opts?.origin) headers.origin = opts.origin;
       return new NextRequest(`${trustedOrigin}${urlPath}`, { method: 'GET', headers });
     }
 
@@ -184,6 +199,16 @@ export function registerT20CRecordPickersSuite(): void {
       const env = getEnv();
       const prisma = getPrismaClient();
       await getAuth();
+
+      sqlPool = new Pool({ connectionString: dedicated.url, max: 2 });
+      rawLoggedPrisma = new PrismaClient({
+        adapter: createPrismaPgAdapter(sqlPool),
+        log: [{ emit: 'event', level: 'query' }],
+      });
+      (rawLoggedPrisma as unknown as { $on: (event: 'query', cb: () => void) => void }).$on('query', () => {
+        sqlQueryCount += 1;
+      });
+      loggedScopedPrisma = visibleClient(rawLoggedPrisma);
 
       const ownerId = crypto.randomUUID();
       const maintId = crypto.randomUUID();
@@ -633,6 +658,8 @@ export function registerT20CRecordPickersSuite(): void {
       }
     }, 120_000);
     afterAll(async () => {
+      await rawLoggedPrisma?.$disconnect?.().catch(() => {});
+      await sqlPool?.end?.().catch(() => {});
       await clearGlobalSingletons();
       if (prevTestDbUrl === undefined) delete process.env.TEST_DATABASE_URL;
       else process.env.TEST_DATABASE_URL = prevTestDbUrl;
@@ -651,16 +678,23 @@ export function registerT20CRecordPickersSuite(): void {
     }, 60_000);
 
     it('reaches oldest active matter #260, 150th/250th parties, 105th court, 60th receipt, and 110th/archived docs (LOGIC-001, FIN-001, LOGIC-002)', async () => {
+      // Legacy default call with NO options preserves 200 active matter capacity (e.g., /documents)
+      const legacy200 = await listSelectableMatters(owner);
+      expect(legacy200).toHaveLength(200);
+
       const selectable = await listSelectableMatters(owner, { matterId: oldestMatterId, limit: 25 });
       expect(selectable[0]?.id).toBe(oldestMatterId);
       expect(selectable.filter((m) => m.id === oldestMatterId)).toHaveLength(1);
 
       const prodQueries: string[] = [];
+      sqlQueryCount = 0;
       const prodResolved = await resolvePickerProductivityMatter(owner, oldestMatterId, {
+        prisma: loggedScopedPrisma,
         onQuery: (label) => prodQueries.push(label),
       });
       expect(prodResolved.item?.id).toBe(oldestMatterId);
       expect(prodQueries).toHaveLength(1);
+      expect(sqlQueryCount).toBe(1);
       assertNoForbiddenKeys(prodResolved, 'resolvePickerProductivityMatter');
 
       expect((await resolvePickerProductivityMatter(owner, archivedMatterId)).item).toBeNull();
@@ -671,7 +705,9 @@ export function registerT20CRecordPickersSuite(): void {
       expect((await resolvePickerFinanceMatter(owner, oldestMatterId, 'finance_filter')).item?.matterId).toBe(oldestMatterId);
       expect((await resolvePickerFinanceMatter(owner, archivedClientOnlyMatterId, 'finance_write')).item).toBeNull();
       expect((await resolvePickerFinanceMatter(owner, opponentOnlyMatterId, 'finance_write')).item).toBeNull();
-      expect((await resolvePickerFinanceMatter(owner, archivedMatterId, 'finance_filter')).item?.archived).toBe(true);
+      expect((await resolvePickerFinanceMatter(owner, archivedMatterId, 'finance_filter', { includeArchived: false })).item).toBeNull();
+      expect((await resolvePickerFinanceMatter(owner, archivedMatterId, 'finance_filter', { includeArchived: true })).item?.archived).toBe(true);
+      expect((await resolvePickerFinanceMatter(owner, archivedMatterId, 'finance_filter')).item).toBeNull();
 
       expect((await resolvePickerParty(owner, client150Id, 'finance_payer')).item?.id).toBe(client150Id);
       expect((await resolvePickerParty(owner, client250Id, 'finance_payer')).item?.id).toBe(client250Id);
@@ -680,7 +716,10 @@ export function registerT20CRecordPickersSuite(): void {
       expect((await resolvePickerParty(owner, opponentOnlyPartyId, 'finance_statement')).item).toBeNull();
       expect((await resolvePickerParty(owner, mixedRolePartyId, 'finance_statement')).item?.id).toBe(mixedRolePartyId);
       expect((await resolvePickerParty(owner, trashedPartyId, 'finance_statement')).item).toBeNull();
-      expect((await resolvePickerParty(owner, archivedClientPartyId, 'finance_statement')).item?.archived).toBe(true);
+      expect((await resolvePickerParty(owner, archivedClientPartyId, 'finance_statement', { includeArchived: false })).item).toBeNull();
+      expect((await resolvePickerParty(owner, archivedClientPartyId, 'finance_statement', { includeArchived: true })).item?.archived).toBe(true);
+      expect((await resolvePickerParty(owner, archivedClientPartyId, 'reports_client', { includeArchived: false })).item).toBeNull();
+      expect((await resolvePickerParty(owner, archivedClientPartyId, 'reports_client', { includeArchived: true })).item?.archived).toBe(true);
 
       expect((await resolvePickerParty(owner, client150Id, 'reports_client')).item?.id).toBe(client150Id);
       expect((await resolvePickerCourt(owner, court105Id)).item?.id).toBe(court105Id);
@@ -690,11 +729,16 @@ export function registerT20CRecordPickersSuite(): void {
       expect((await resolvePickerReceipt(owner, oldestReceiptId)).item?.id).toBe(oldestReceiptId);
       expect((await resolvePickerReportMatter(owner, oldestMatterId, 'reports_active')).item?.id).toBe(oldestMatterId);
       expect((await resolvePickerReportMatter(owner, archivedMatterId, 'reports_active')).item).toBeNull();
+      expect((await resolvePickerReportMatter(owner, archivedMatterId, 'reports_all', { includeArchived: false })).item).toBeNull();
+      expect((await resolvePickerReportMatter(owner, archivedMatterId, 'reports_all', { includeArchived: true })).item?.archived).toBe(true);
       expect((await resolvePickerReportMatter(owner, archivedMatterId, 'reports_all')).item?.archived).toBe(true);
 
       const doc110 = await resolvePickerDeadlineDocument(owner, doc110Id, oldestMatterId);
       expect(doc110.item?.id).toBe(doc110Id);
       expect(doc110.item?.archived).toBe(false);
+
+      // Cross-matter document resolve must return null
+      expect((await resolvePickerDeadlineDocument(owner, doc110Id, newestMatterId)).item).toBeNull();
 
       const archDoc = await resolvePickerDeadlineDocument(owner, archivedDocId, oldestMatterId);
       expect(archDoc.item?.id).toBe(archivedDocId);
@@ -706,12 +750,18 @@ export function registerT20CRecordPickersSuite(): void {
       let page = 1;
       while (true) {
         const queries: string[] = [];
+        sqlQueryCount = 0;
         const res = await listPickerProductivityMatters(
           owner,
           { page, limit: 50 },
-          { onQuery: (label) => queries.push(label) }
+          {
+            prisma: loggedScopedPrisma,
+            onQuery: (label) => queries.push(label),
+          }
         );
         expect(queries.length).toBeLessThanOrEqual(2);
+        expect(sqlQueryCount).toBeGreaterThan(0);
+        expect(sqlQueryCount).toBeLessThanOrEqual(2);
         expect(res.items.length).toBeLessThanOrEqual(50);
         seenMatterIds.push(...res.items.map((m) => m.id));
         if (!res.hasMore) break;
@@ -726,12 +776,17 @@ export function registerT20CRecordPickersSuite(): void {
       expect(new Set(seenMatterIds.slice(198, 201))).toEqual(new Set(activeMatterIdsInOrder.slice(198, 201)));
 
       const oorQueries: string[] = [];
+      sqlQueryCount = 0;
       const oorPage = await listPickerProductivityMatters(
         owner,
         { page: 7, limit: 50 },
-        { onQuery: (label) => oorQueries.push(label) }
+        {
+          prisma: loggedScopedPrisma,
+          onQuery: (label) => oorQueries.push(label),
+        }
       );
       expect(oorQueries).toHaveLength(1);
+      expect(sqlQueryCount).toBe(1);
       expect(oorPage.items).toEqual([]);
       expect(oorPage.hasMore).toBe(false);
       expect(oorPage.page).toBe(7);
@@ -796,6 +851,53 @@ export function registerT20CRecordPickersSuite(): void {
 
       const byNormParty = await listPickerParties(owner, { context: 'reports_client', q: 'احمد ابراهيم الموكل المئه' });
       expect(byNormParty.items.map((p) => p.id)).toContain(client150Id);
+
+      // Mixed-role party (CLIENT on M-2026-001, OPPONENT on M-2026-002) must NOT match opponent-only matter fileCode in client contexts
+      const reportsByClientMatter = await listPickerParties(owner, { context: 'reports_client', q: 'M-2026-001' });
+      expect(reportsByClientMatter.items.map((p) => p.id)).toContain(mixedRolePartyId);
+      const reportsByOppMatter = await listPickerParties(owner, { context: 'reports_client', q: 'M-2026-002' });
+      expect(reportsByOppMatter.items.map((p) => p.id)).not.toContain(mixedRolePartyId);
+      const stmtByOppMatter = await listPickerParties(owner, { context: 'finance_statement', q: 'M-2026-002' });
+      expect(stmtByOppMatter.items.map((p) => p.id)).not.toContain(mixedRolePartyId);
+
+      // proceedingId filter on deadline documents returns only general + matching-proceeding docs
+      const prisma = getPrismaClient();
+      const procFilterMatter = await prisma.matter.create({
+        data: { fileCode: 'M-2026-PRCDOC', title: 'ملف تصفية مستندات قيد', titleNormalized: normalizeArabicText('ملف تصفية مستندات قيد'), kind: 'LITIGATION', status: 'ACTIVE', createdById: owner.id, updatedById: owner.id },
+      });
+      const [procA, procB] = await Promise.all([
+        prisma.proceeding.create({
+          data: { matterId: procFilterMatter.id, courtId: activeCourtIdsInOrder[0]!, instance: 'FIRST_INSTANCE', numberText: '701', numberNormalized: '701', yearLabel: '2026', yearNormalized: '2026', status: 'ACTIVE', createdById: owner.id, updatedById: owner.id },
+        }),
+        prisma.proceeding.create({
+          data: { matterId: procFilterMatter.id, courtId: activeCourtIdsInOrder[0]!, instance: 'APPEAL', numberText: '702', numberNormalized: '702', yearLabel: '2026', yearNormalized: '2026', status: 'ACTIVE', createdById: owner.id, updatedById: owner.id },
+        }),
+      ]);
+      const mkReadyDoc = async (title: string, proceedingId: string | null) => {
+        const docId = crypto.randomUUID();
+        await prisma.document.create({
+          data: { id: docId, matterId: procFilterMatter.id, proceedingId, title, titleNormalized: normalizeArabicText(title), documentType: 'PLEADING', createdById: owner.id, updatedById: owner.id },
+        });
+        const ver = await prisma.documentVersion.create({
+          data: { documentId: docId, versionNumber: 1, objectKey: `synthetic/t20c-proc/${docId}.pdf`, originalFilename: `${docId}.pdf`, declaredMime: 'application/pdf', detectedMime: 'application/pdf', sizeBytes: 256, sha256: 'd'.repeat(64), uploadStatus: 'READY', scanStatus: 'NOT_SCANNED_POLICY', inlinePreviewSafe: true, createdById: owner.id },
+        });
+        await prisma.document.update({ where: { id: docId }, data: { currentVersionId: ver.id } });
+        return docId;
+      };
+      const [generalDocId, procADocId, procBDocId] = await Promise.all([
+        mkReadyDoc('مستند عام', null),
+        mkReadyDoc('مستند قيد أ', procA.id),
+        mkReadyDoc('مستند قيد ب', procB.id),
+      ]);
+      const filteredDocs = await listPickerDeadlineDocuments(owner, {
+        matterId: procFilterMatter.id,
+        proceedingId: procA.id,
+        limit: 50,
+      });
+      const filteredIds = filteredDocs.items.map((d) => d.id);
+      expect(filteredIds).toContain(generalDocId);
+      expect(filteredIds).toContain(procADocId);
+      expect(filteredIds).not.toContain(procBDocId);
     }, 30_000);
 
     it('enforces auth, MAINTAINER non-leakage, cross-site rejection, no-store headers, strict params, and minimal projections on services & route handlers', async () => {
@@ -811,7 +913,7 @@ export function registerT20CRecordPickersSuite(): void {
         {
           name: 'matters',
           handler: mattersGET,
-          validUrl: '/api/pickers/matters?context=productivity&limit=5',
+          validUrl: '/api/pickers/matters?context=productivity&limit=50',
           existingIdUrl: `/api/pickers/matters?context=productivity&id=${oldestMatterId}`,
           archivedIdUrl: `/api/pickers/matters?context=productivity&id=${archivedMatterId}`,
           missingIdUrl: `/api/pickers/matters?context=productivity&id=${missingId}`,
@@ -821,7 +923,7 @@ export function registerT20CRecordPickersSuite(): void {
         {
           name: 'parties',
           handler: partiesGET,
-          validUrl: '/api/pickers/parties?context=reports_client&limit=5',
+          validUrl: '/api/pickers/parties?context=reports_client&limit=50',
           existingIdUrl: `/api/pickers/parties?context=reports_client&id=${client150Id}`,
           archivedIdUrl: `/api/pickers/parties?context=reports_client&id=${archivedClientPartyId}`,
           missingIdUrl: `/api/pickers/parties?context=reports_client&id=${missingId}`,
@@ -831,7 +933,7 @@ export function registerT20CRecordPickersSuite(): void {
         {
           name: 'courts',
           handler: courtsGET,
-          validUrl: '/api/pickers/courts?limit=5',
+          validUrl: '/api/pickers/courts?limit=50',
           existingIdUrl: `/api/pickers/courts?id=${court105Id}`,
           archivedIdUrl: `/api/pickers/courts?id=${inactiveCourtId}`,
           missingIdUrl: `/api/pickers/courts?id=${missingId}`,
@@ -841,7 +943,7 @@ export function registerT20CRecordPickersSuite(): void {
         {
           name: 'receipts',
           handler: receiptsGET,
-          validUrl: '/api/pickers/receipts?limit=5',
+          validUrl: '/api/pickers/receipts?limit=50',
           existingIdUrl: `/api/pickers/receipts?id=${oldestReceiptId}`,
           missingIdUrl: `/api/pickers/receipts?id=${missingId}`,
           dupParamUrl: '/api/pickers/receipts?limit=5&limit=10',
@@ -850,7 +952,7 @@ export function registerT20CRecordPickersSuite(): void {
         {
           name: 'documents',
           handler: documentsGET,
-          validUrl: `/api/pickers/documents?matterId=${oldestMatterId}&limit=5`,
+          validUrl: `/api/pickers/documents?matterId=${oldestMatterId}&limit=50`,
           existingIdUrl: `/api/pickers/documents?matterId=${oldestMatterId}&id=${doc110Id}`,
           archivedIdUrl: `/api/pickers/documents?matterId=${oldestMatterId}&id=${archivedDocId}`,
           missingIdUrl: `/api/pickers/documents?matterId=${oldestMatterId}&id=${missingId}`,
@@ -867,6 +969,14 @@ export function registerT20CRecordPickersSuite(): void {
         const xsiteRes = await ep.handler(makeReq(ep.validUrl, { cookie: ownerCookie, secFetchSite: 'cross-site' }));
         expect(xsiteRes.status, `${ep.name} cross-site`).toBe(403);
         assertPrivateNoStoreHeaders(xsiteRes, `${ep.name} cross-site`);
+
+        const untrustedHostRes = await ep.handler(makeReq(ep.validUrl, { cookie: ownerCookie, host: 'evil.example' }));
+        expect(untrustedHostRes.status, `${ep.name} untrusted host`).toBe(403);
+        assertPrivateNoStoreHeaders(untrustedHostRes, `${ep.name} untrusted host`);
+
+        const untrustedOriginRes = await ep.handler(makeReq(ep.validUrl, { cookie: ownerCookie, origin: 'https://evil.example' }));
+        expect(untrustedOriginRes.status, `${ep.name} untrusted origin`).toBe(403);
+        assertPrivateNoStoreHeaders(untrustedOriginRes, `${ep.name} untrusted origin`);
 
         const mExist = await ep.handler(makeReq(ep.existingIdUrl, { cookie: maintainerCookie }));
         const mMiss = await ep.handler(makeReq(ep.missingIdUrl, { cookie: maintainerCookie }));
@@ -886,7 +996,9 @@ export function registerT20CRecordPickersSuite(): void {
         const okRes = await ep.handler(makeReq(ep.validUrl, { cookie: ownerCookie }));
         expect(okRes.status, `${ep.name} ok`).toBe(200);
         assertPrivateNoStoreHeaders(okRes, `${ep.name} ok`);
-        const okJson = await okRes.json();
+        const okText = await okRes.text();
+        expect(Buffer.byteLength(okText, 'utf8'), `${ep.name} limit=50 payload <= 65536 bytes`).toBeLessThanOrEqual(65_536);
+        const okJson = JSON.parse(okText);
         expect(okJson.success).toBe(true);
         assertNoForbiddenKeys(okJson, `${ep.name} route ok`);
       }
@@ -959,48 +1071,48 @@ export function registerT20CRecordPickersSuite(): void {
         matterId: mutMatter.id, clientMatterPartyId: mutMp.id, description: 'يجب أن يُرفض',
         totalAmountPiastres: '100000', agreementDate: '2026-12-02', chargingMethod: 'FIXED',
         idempotencyKey: `t20c-mut-sd-${crypto.randomUUID()}`,
-      })).rejects.toThrow();
+      })).rejects.toBeInstanceOf(FinanceValidationError);
       await expect(approveFeeAgreement(owner, {
         feeAgreementId: draftAg.id, expectedVersion: draftAg.version, transactionDate: '2026-12-02',
         idempotencyKey: `t20c-mut-app-${crypto.randomUUID()}`,
-      })).rejects.toThrow();
+      })).rejects.toBeInstanceOf(ScopeMismatchError);
       await expect(postTransaction(owner, {
         kind: 'ADVANCE_RECEIPT', matterId: mutMatter.id, clientMatterPartyId: mutMp.id,
         transactionDate: '2026-12-02', paymentMethod: 'CASH', totalAmountPiastres: '50000',
         idempotencyKey: `t20c-mut-tx-${crypto.randomUUID()}`,
-      })).rejects.toThrow();
+      })).rejects.toBeInstanceOf(FinanceValidationError);
       await expect(postMixedReceipt(owner, {
         kind: 'MIXED_RECEIPT', payerPartyId: mutParty.id, transactionDate: '2026-12-02',
         paymentMethod: 'CASH', totalAmountPiastres: '50000', description: 'إيصال مختلط مرفوض',
         distributions: [{ matterId: mutMatter.id, clientMatterPartyId: mutMp.id, targetKind: 'CLIENT_ADVANCE', amountPiastres: '50000' }],
         idempotencyKey: `t20c-mut-mix-${crypto.randomUUID()}`,
-      })).rejects.toThrow();
+      })).rejects.toBeInstanceOf(ScopeMismatchError);
       await expect(postOpeningBalance(owner, {
         kind: 'OPENING_BALANCE', matterId: mutMatter.id, clientMatterPartyId: mutMp.id,
         cutoverDate: '2026-12-01', sourceReference: 'MUT-OPEN-01', ownerReviewConfirmed: true,
         openingFeesPiastres: '50000', idempotencyKey: `t20c-mut-open-${crypto.randomUUID()}`,
-      })).rejects.toThrow();
+      })).rejects.toBeInstanceOf(FinanceValidationError);
 
       await prisma.matterParty.update({ where: { id: mutMp.id }, data: { role: 'CLIENT' } });
       await prisma.matter.update({ where: { id: mutMatter.id }, data: { status: 'ARCHIVED', archivedAt: new Date() } });
       await expect(createTask(owner, {
         title: 'مهمة على ملف مؤرشف', matterId: mutMatter.id, dueDate: '2026-12-20',
         priority: 'NORMAL', idempotencyKey: `t20c-mut-task-arch-${crypto.randomUUID()}`,
-      })).rejects.toThrow();
+      })).rejects.toBeInstanceOf(MatterArchivedError);
       await expect(createDeadline(owner, {
         matterId: mutMatter.id, title: 'ميعاد على ملف مؤرشف', dueDate: '2026-12-20',
         idempotencyKey: `t20c-mut-dl-arch-${crypto.randomUUID()}`,
-      })).rejects.toThrow();
+      })).rejects.toBeInstanceOf(MatterArchivedError);
 
       await prisma.matter.update({ where: { id: mutMatter.id }, data: { status: 'ACTIVE', archivedAt: null, trashedAt: new Date() } });
       await expect(createTask(owner, {
         title: 'مهمة على ملف محذوف', matterId: mutMatter.id, dueDate: '2026-12-20',
         priority: 'NORMAL', idempotencyKey: `t20c-mut-task-trash-${crypto.randomUUID()}`,
-      })).rejects.toThrow();
+      })).rejects.toBeInstanceOf(NotFoundError);
       await expect(createDeadline(owner, {
         matterId: mutMatter.id, title: 'ميعاد على ملف محذوف', dueDate: '2026-12-20',
         idempotencyKey: `t20c-mut-dl-trash-${crypto.randomUUID()}`,
-      })).rejects.toThrow();
+      })).rejects.toBeInstanceOf(NotFoundError);
     }, 30_000);
   });
 }

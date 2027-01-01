@@ -141,7 +141,8 @@ interface FinanceWorkspaceProps {
   initialPartyId?: string;
   initialTodayDate?: string;
   initialMattersTotal?: number;
-  initialPartiesTotal?: number;
+  initialPayerPartiesTotal?: number;
+  initialStatementPartiesTotal?: number;
   lockedMatterId?: string;
   isReadOnly?: boolean;
   canWriteFinance: boolean;
@@ -162,7 +163,8 @@ export function FinanceWorkspace({
   initialPartyId,
   initialTodayDate,
   initialMattersTotal,
-  initialPartiesTotal,
+  initialPayerPartiesTotal,
+  initialStatementPartiesTotal,
   lockedMatterId,
   isReadOnly = false,
   canWriteFinance,
@@ -656,7 +658,8 @@ export function FinanceWorkspace({
     void fetchPickerRecordById<PartyPickerItemDTO>(
       '/api/pickers/parties?context=finance_statement&includeArchived=true',
       statementPartyToResolve,
-      controller.signal
+      controller.signal,
+      { includeArchived: true }
     ).then((result) => {
       if (controller.signal.aborted) return;
       setStatementPartyLookupAttempted((prev) => ({ ...prev, [statementPartyToResolve]: true }));
@@ -1791,80 +1794,82 @@ export function FinanceWorkspace({
             <label htmlFor="finance-matter-filter" className="text-sm font-bold text-[#182E2A]">
               عرض حسابات
             </label>
-            <SearchableRecordPicker<SelectableFinanceMatterDTO & { archived?: boolean }>
-              id="finance-matter-filter"
-              testId="finance-matter-filter"
-              endpoint="/api/pickers/matters?context=finance_filter"
-              label="تصفية عرض الحسابات حسب الملف"
-              value={selectedMatterId}
-              options={matterOptions}
-              initialTotal={initialMattersTotal}
-              allowEmpty
-              emptyLabel="كل الملفات"
-              selectClassName="w-full sm:w-auto max-w-full min-w-0 px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
-              searchPlaceholder="ابحث برقم الملف أو العنوان أو الموكل..."
-              renderOptionLabel={(m) =>
-                `${m.fileCode} — ${m.title}${m.status === 'ARCHIVED' || m.archived ? ' (مؤرشف)' : ''}`
-              }
-              mapItem={(m) => ({
-                id: m.matterId,
-                code: m.fileCode,
-                label: m.title,
-                secondaryLabel: m.clients[0]?.partyName,
-                archived: m.status === 'ARCHIVED' || m.archived === true,
-              })}
-              onChangeValue={(nextId) => {
-                if (
-                  frozenPaymentPayload !== null ||
-                  frozenDraftPayload !== null ||
-                  frozenApprovePayload !== null ||
-                  expensesPending ||
-                  feeAdjPending ||
-                  mixedPending ||
-                  openingPending ||
-                  reversalPending ||
-                  refundPending
-                ) {
-                  promptReturnFocusRef.current = document.getElementById('finance-matter-filter');
-                  setPromptModal({ kind: 'pendingOpAlert' });
-                  return;
+            <div className="w-full sm:w-auto sm:min-w-[16rem] sm:flex-1 max-w-full min-w-0">
+              <SearchableRecordPicker<SelectableFinanceMatterDTO & { archived?: boolean }>
+                id="finance-matter-filter"
+                testId="finance-matter-filter"
+                endpoint="/api/pickers/matters?context=finance_filter"
+                label="تصفية عرض الحسابات حسب الملف"
+                value={selectedMatterId}
+                options={matterOptions}
+                initialTotal={initialMattersTotal}
+                allowEmpty
+                emptyLabel="كل الملفات"
+                selectClassName="w-full sm:w-auto max-w-full min-w-0 px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base text-[#182E2A] min-h-[44px] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)]"
+                searchPlaceholder="ابحث برقم الملف أو العنوان أو الموكل..."
+                renderOptionLabel={(m) =>
+                  `${m.fileCode} — ${m.title}${m.status === 'ARCHIVED' || m.archived ? ' (مؤرشف)' : ''}`
                 }
-                if (hasUnsavedInput) {
-                  promptReturnFocusRef.current = document.getElementById('finance-matter-filter');
-                  setPromptModal({ kind: 'confirmMatterChange', nextMatterId: nextId });
-                  return;
-                }
-                applyMatterFilterChange(nextId);
-              }}
-              onSelect={(item) => {
-                if (item) {
-                  setExtraMattersById((prev) => ({ ...prev, [item.matterId]: item }));
-                }
-                const nextId = item?.matterId ?? '';
-                if (
-                  frozenPaymentPayload !== null ||
-                  frozenDraftPayload !== null ||
-                  frozenApprovePayload !== null ||
-                  expensesPending ||
-                  feeAdjPending ||
-                  mixedPending ||
-                  openingPending ||
-                  reversalPending ||
-                  refundPending
-                ) {
-                  promptReturnFocusRef.current = document.getElementById('finance-matter-filter');
-                  setPromptModal({ kind: 'pendingOpAlert' });
-                  return;
-                }
-                if (hasUnsavedInput) {
-                  promptReturnFocusRef.current = document.getElementById('finance-matter-filter');
-                  setPromptModal({ kind: 'confirmMatterChange', nextMatterId: nextId });
-                  return;
-                }
-                applyMatterFilterChange(nextId, item ?? undefined);
-              }}
-              onAuthError={() => setSessionExpired(true)}
-            />
+                mapItem={(m) => ({
+                  id: m.matterId,
+                  code: m.fileCode,
+                  label: m.title,
+                  secondaryLabel: m.clients[0]?.partyName,
+                  archived: m.status === 'ARCHIVED' || m.archived === true,
+                })}
+                onChangeValue={(nextId) => {
+                  if (
+                    frozenPaymentPayload !== null ||
+                    frozenDraftPayload !== null ||
+                    frozenApprovePayload !== null ||
+                    expensesPending ||
+                    feeAdjPending ||
+                    mixedPending ||
+                    openingPending ||
+                    reversalPending ||
+                    refundPending
+                  ) {
+                    promptReturnFocusRef.current = document.getElementById('finance-matter-filter');
+                    setPromptModal({ kind: 'pendingOpAlert' });
+                    return;
+                  }
+                  if (hasUnsavedInput) {
+                    promptReturnFocusRef.current = document.getElementById('finance-matter-filter');
+                    setPromptModal({ kind: 'confirmMatterChange', nextMatterId: nextId });
+                    return;
+                  }
+                  applyMatterFilterChange(nextId);
+                }}
+                onSelect={(item) => {
+                  if (item) {
+                    setExtraMattersById((prev) => ({ ...prev, [item.matterId]: item }));
+                  }
+                  const nextId = item?.matterId ?? '';
+                  if (
+                    frozenPaymentPayload !== null ||
+                    frozenDraftPayload !== null ||
+                    frozenApprovePayload !== null ||
+                    expensesPending ||
+                    feeAdjPending ||
+                    mixedPending ||
+                    openingPending ||
+                    reversalPending ||
+                    refundPending
+                  ) {
+                    promptReturnFocusRef.current = document.getElementById('finance-matter-filter');
+                    setPromptModal({ kind: 'pendingOpAlert' });
+                    return false;
+                  }
+                  if (hasUnsavedInput) {
+                    promptReturnFocusRef.current = document.getElementById('finance-matter-filter');
+                    setPromptModal({ kind: 'confirmMatterChange', nextMatterId: nextId });
+                    return false;
+                  }
+                  applyMatterFilterChange(nextId, item ?? undefined);
+                }}
+                onAuthError={() => setSessionExpired(true)}
+              />
+            </div>
             {scopedPartyId && (
               <div
                 data-testid="finance-party-scope-banner"
@@ -2321,13 +2326,14 @@ export function FinanceWorkspace({
                     label="ملف القضية"
                     value={draftMatterId}
                     options={matterOptions}
+                    initialTotal={initialMattersTotal}
                     allowEmpty
                     emptyLabel="-- اختر ملف القضية --"
                     required
                     disabled={editingAgreementId !== null || isSavingDraft || Boolean(frozenDraftPayload)}
                     ariaInvalid={Boolean(fieldErrors['draft-matter-select'])}
                     ariaDescribedBy={fieldErrors['draft-matter-select'] ? 'draft-matter-select-error' : undefined}
-                    selectClassName="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white disabled:bg-[#F7F8F5] disabled:text-[#586B65] disabled:cursor-not-allowed text-base sm:text-sm text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                    selectClassName="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white disabled:bg-[#F7F8F5] disabled:text-[#586B65] disabled:cursor-not-allowed text-base text-[#182E2A] min-h-[44px] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)]"
                     searchPlaceholder="ابحث برقم الملف أو العنوان أو الموكل..."
                     renderOptionLabel={(m) => `${m.fileCode} — ${m.title}`}
                     mapItem={(m) => ({
@@ -3074,13 +3080,14 @@ export function FinanceWorkspace({
                           ? matterOptions.filter((m) => m.matterId === selectedMatterId)
                           : matterOptions
                       }
+                      initialTotal={selectedMatterId ? undefined : initialMattersTotal}
                       allowEmpty
                       emptyLabel="-- اختر الملف --"
                       disabled={isPostingPayment || Boolean(frozenPaymentPayload)}
                       searchDisabled={Boolean(selectedMatterId)}
                       ariaInvalid={Boolean(fieldErrors['pay-matter-select'])}
                       ariaDescribedBy={fieldErrors['pay-matter-select'] ? 'pay-matter-select-error' : undefined}
-                      selectClassName="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-60"
+                      selectClassName="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base min-h-[44px] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)] disabled:opacity-60"
                       searchPlaceholder="ابحث برقم الملف أو العنوان أو الموكل..."
                       renderOptionLabel={(m) => `${m.fileCode} — ${m.title}`}
                       mapItem={(m) => ({
@@ -3558,6 +3565,8 @@ export function FinanceWorkspace({
             key={`mixed-${lockedMatterId || 'all'}-${matterResetGen}`}
             selectableMatters={matterOptions}
             selectableParties={partyOptions}
+            initialMattersTotal={initialMattersTotal}
+            initialPayerPartiesTotal={initialPayerPartiesTotal}
             openCharges={overview.openCharges}
             openReimbursableExpenses={overview.openReimbursableExpenses}
             openingReceivableLines={overview.openingReceivableLines}
@@ -3584,6 +3593,7 @@ export function FinanceWorkspace({
           <OpeningBalanceSection
             key={`opening-${lockedMatterId || selectedMatterId}-${matterResetGen}`}
             selectableMatters={matterOptions}
+            initialMattersTotal={initialMattersTotal}
             canWriteFinance={canWriteFinance}
             initialTodayDate={defaultDate}
             defaultMatterId={selectedMatterId || undefined}
@@ -3629,40 +3639,43 @@ export function FinanceWorkspace({
               </div>
             )}
             {!lockedMatterId && partyOptions.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+              <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full w-full sm:w-auto sm:min-w-[16rem]">
                 <label htmlFor="statement-party-select" className="text-sm font-semibold text-[#586B65]">
                   كشف موكل موحد:
                 </label>
-                <SearchableRecordPicker<FinancePartyOption>
-                  id="statement-party-select"
-                  testId="statement-party-select"
-                  endpoint="/api/pickers/parties?context=finance_statement&includeArchived=true"
-                  label="كشف موكل موحد"
-                  value={activePartyId}
-                  options={partyOptions}
-                  initialTotal={initialPartiesTotal}
-                  allowEmpty
-                  emptyLabel="-- كشف موحد عبر الملفات --"
-                  selectClassName="w-full sm:w-auto max-w-full min-w-0 px-2.5 py-1.5 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
-                  searchPlaceholder="ابحث باسم الموكل..."
-                  renderOptionLabel={(p) => `${p.name}${p.archived === true ? ' (مؤرشف)' : ''}`}
-                  mapItem={(p) => ({
-                    id: p.id,
-                    label: p.name,
-                    secondaryLabel: p.primaryMatterFileCode ?? undefined,
-                    archived: p.archived === true,
-                  })}
-                  onChangeValue={(nextId) => void handleLoadPartyStatement(nextId)}
-                  onSelect={(item) => {
-                    if (item) {
-                      setExtraPartiesById((prev) => ({ ...prev, [item.id]: item }));
-                      void handleLoadPartyStatement(item.id);
-                    } else {
-                      void handleLoadPartyStatement('');
-                    }
-                  }}
-                  onAuthError={() => setSessionExpired(true)}
-                />
+                <div className="w-full sm:w-auto sm:min-w-[16rem] max-w-full min-w-0">
+                  <SearchableRecordPicker<FinancePartyOption>
+                    id="statement-party-select"
+                    testId="statement-party-select"
+                    endpoint="/api/pickers/parties?context=finance_statement&includeArchived=true"
+                    label="كشف موكل موحد"
+                    value={activePartyId}
+                    options={partyOptions}
+                    initialTotal={initialStatementPartiesTotal}
+                    allowEmpty
+                    emptyLabel="-- كشف موحد عبر الملفات --"
+                    selectClassName="w-full sm:w-auto max-w-full min-w-0 px-2.5 py-1.5 border border-[#E1E5DF] rounded-[9px] bg-white text-base min-h-[44px] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)]"
+                    searchPlaceholder="ابحث باسم الموكل..."
+                    renderOptionLabel={(p) => `${p.name}${p.archived === true ? ' (مؤرشف)' : ''}`}
+                    mapItem={(p) => ({
+                      id: p.id,
+                      label: p.name,
+                      secondaryLabel: p.primaryMatterFileCode ?? undefined,
+                      secondaryDir: 'ltr',
+                      archived: p.archived === true,
+                    })}
+                    onChangeValue={(nextId) => void handleLoadPartyStatement(nextId)}
+                    onSelect={(item) => {
+                      if (item) {
+                        setExtraPartiesById((prev) => ({ ...prev, [item.id]: item }));
+                        void handleLoadPartyStatement(item.id);
+                      } else {
+                        void handleLoadPartyStatement('');
+                      }
+                    }}
+                    onAuthError={() => setSessionExpired(true)}
+                  />
+                </div>
               </div>
             )}
           </div>
@@ -4691,6 +4704,7 @@ export function FinanceWorkspace({
           transaction={refundingTransaction}
           transactionKindLabel={TRANSACTION_KIND_LABELS[refundingTransaction.kind] || refundingTransaction.kind}
           selectableParties={partyOptions}
+          initialPartiesTotal={initialPayerPartiesTotal}
           scopedMatterId={lockedMatterId || selectedMatterId || undefined}
           scopedPartyId={scopedPartyId || undefined}
           returnFocusRef={refundTriggerRef}

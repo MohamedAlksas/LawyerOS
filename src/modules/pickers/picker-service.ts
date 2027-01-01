@@ -174,13 +174,20 @@ export async function resolvePickerFinanceMatter(
   opts?: PickerQueryOptions
 ): Promise<PickerResolveDTO<FinanceMatterPickerItemDTO>> {
   assertMatterContextAuthorized(actor, 'finance_write');
-  const parsed = parsePickerInput(matterPickerQuerySchema, { context, id });
+  const parsed = parsePickerInput(matterPickerQuerySchema, {
+    context,
+    id,
+    ...(opts?.includeArchived !== undefined ? { includeArchived: opts.includeArchived } : {}),
+  });
   if (parsed.context !== 'finance_write' && parsed.context !== 'finance_filter') {
     throw new PickerValidationError('سياق البحث عن ملفات الحسابات غير صالح.', {
       context: 'يجب تحديد finance_write أو finance_filter.',
     });
   }
-  return resolveFinanceMatterById(parsed.id!, parsed.context, opts);
+  return resolveFinanceMatterById(parsed.id!, parsed.context, {
+    ...opts,
+    includeArchived: parsed.includeArchived,
+  });
 }
 
 export async function listPickerReportMatters(
@@ -221,13 +228,20 @@ export async function resolvePickerReportMatter(
   opts?: PickerQueryOptions
 ): Promise<PickerResolveDTO<ReportMatterPickerItemDTO>> {
   assertMatterContextAuthorized(actor, 'reports_active');
-  const parsed = parsePickerInput(matterPickerQuerySchema, { context, id });
+  const parsed = parsePickerInput(matterPickerQuerySchema, {
+    context,
+    id,
+    ...(opts?.includeArchived !== undefined ? { includeArchived: opts.includeArchived } : {}),
+  });
   if (parsed.context !== 'reports_active' && parsed.context !== 'reports_all') {
     throw new PickerValidationError('سياق البحث عن ملفات التقارير غير صالح.', {
       context: 'يجب تحديد reports_active أو reports_all.',
     });
   }
-  return resolveReportMatterById(parsed.id!, parsed.context, opts);
+  return resolveReportMatterById(parsed.id!, parsed.context, {
+    ...opts,
+    includeArchived: parsed.includeArchived,
+  });
 }
 
 export async function searchPickerMatters(
@@ -267,7 +281,10 @@ export async function searchPickerMatters(
   }
   if (parsed.context === 'finance_write' || parsed.context === 'finance_filter') {
     if (parsed.id !== undefined) {
-      return resolveFinanceMatterById(parsed.id, parsed.context, opts);
+      return resolveFinanceMatterById(parsed.id, parsed.context, {
+        ...opts,
+        includeArchived: parsed.includeArchived,
+      });
     }
     return queryFinanceMattersPage(
       {
@@ -281,7 +298,10 @@ export async function searchPickerMatters(
     );
   }
   if (parsed.id !== undefined) {
-    return resolveReportMatterById(parsed.id, parsed.context, opts);
+    return resolveReportMatterById(parsed.id, parsed.context, {
+      ...opts,
+      includeArchived: parsed.includeArchived,
+    });
   }
   return queryReportMattersPage(
     {

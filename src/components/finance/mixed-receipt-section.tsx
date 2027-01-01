@@ -62,6 +62,8 @@ interface DistributionRowState {
 export interface MixedReceiptSectionProps {
   selectableMatters: SelectableFinanceMatterDTO[];
   selectableParties?: Array<{ id: string; name: string }>;
+  initialMattersTotal?: number;
+  initialPayerPartiesTotal?: number;
   openCharges: FeeChargeDTO[];
   openReimbursableExpenses: ExpenseDTO[];
   openingReceivableLines: OpeningReceivableLineDTO[];
@@ -81,6 +83,8 @@ export interface MixedReceiptSectionProps {
 export function MixedReceiptSection({
   selectableMatters,
   selectableParties,
+  initialMattersTotal,
+  initialPayerPartiesTotal,
   openCharges,
   openReimbursableExpenses,
   openingReceivableLines,
@@ -818,16 +822,18 @@ export function MixedReceiptSection({
               label="الدافع الفعلي"
               value={effectivePayerPartyId}
               options={payerOptions}
+              initialTotal={initialPayerPartiesTotal}
               allowEmpty
               emptyLabel="اختر الدافع الفعلي..."
               disabled={isSubmitting || frozenPayload !== null}
-              selectClassName="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              selectClassName="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base text-[#182E2A] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)] disabled:bg-[#F3F6F8]"
               searchPlaceholder="ابحث باسم الدافع..."
               renderOptionLabel={(p) => p.name}
               mapItem={(p) => ({
                 id: p.id,
                 label: p.name,
                 secondaryLabel: p.primaryMatterFileCode ?? undefined,
+                secondaryDir: 'ltr',
                 archived: p.archived === true,
               })}
               onChangeValue={(nextId) => {
@@ -1038,10 +1044,11 @@ export function MixedReceiptSection({
                       label={`ملف القضية في بند التوزيع ${idx + 1}`}
                       value={row.matterId}
                       options={knownMatters}
+                      initialTotal={initialMattersTotal}
                       allowEmpty
                       emptyLabel="اختر الملف..."
                       disabled={Boolean(lockedMatterId) || isSubmitting || frozenPayload !== null}
-                      selectClassName="w-full rounded-[9px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+                      selectClassName="w-full rounded-[9px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base text-[#182E2A] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)] disabled:bg-[#F3F6F8]"
                       searchPlaceholder="ابحث برقم الملف أو العنوان أو الموكل..."
                       renderOptionLabel={(m) => `${m.fileCode} — ${m.title}`}
                       mapItem={(m) => ({

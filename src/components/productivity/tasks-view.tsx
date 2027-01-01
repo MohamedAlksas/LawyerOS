@@ -1967,7 +1967,7 @@ export function TasksView({
                           allowEmpty
                           emptyLabel="مهمة عامة (بدون ربط بملف)"
                           disabled={isSubmittingCreate || isFrozenCreateRetry}
-                          selectClassName="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                          selectClassName="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)]"
                           searchPlaceholder="ابحث برقم الملف أو العنوان أو اسم الموكل..."
                           renderOptionLabel={(m) => `${m.fileCode} — ${m.title}`}
                           mapItem={(m) => ({

@@ -2,6 +2,7 @@ export interface PickerOptionRecord {
   id: string;
   label: string;
   secondaryLabel?: string;
+  secondaryDir?: 'ltr' | 'auto';
   code?: string;
   archived?: boolean;
   inactive?: boolean;

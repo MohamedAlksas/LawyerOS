@@ -3765,12 +3765,13 @@ export function DeadlinesView({
                       value={matterId}
                       options={knownMatters}
                       initialTotal={initialMattersTotal}
+                      required
                       allowEmpty
                       emptyLabel="— اختر ملف القضية —"
                       disabled={Boolean(editingDeadline) || isDraftFieldsDisabled}
                       ariaInvalid={Boolean(draftFieldErrors.matterId)}
                       ariaDescribedBy={draftFieldErrors.matterId ? 'deadline-matter-error' : undefined}
-                      selectClassName="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                      selectClassName="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)]"
                       searchPlaceholder="ابحث برقم الملف أو العنوان أو اسم الموكل..."
                       renderOptionLabel={(m) => `${m.fileCode} — ${m.title}`}
                       mapItem={(m) => ({
@@ -3798,7 +3799,7 @@ export function DeadlinesView({
                       onAuthError={() => setDraftSessionExpired(true)}
                     />
                     {draftFieldErrors.matterId && (
-                      <p id="deadline-matter-error" className="text-xs text-[#A4262C] font-medium mt-1">
+                      <p id="deadline-matter-error" role="alert" className="text-xs text-[#A4262C] font-medium mt-1">
                         {draftFieldErrors.matterId}
                       </p>
                     )}
@@ -3947,7 +3948,7 @@ export function DeadlinesView({
                           ? 'deadline-source-docs-error'
                           : undefined
                       }
-                      selectClassName="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                      selectClassName="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)]"
                       searchPlaceholder="ابحث بعنوان المستند..."
                       renderOptionLabel={(doc) => {
                         const isArchivedPreserved =

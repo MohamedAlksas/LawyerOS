@@ -18,15 +18,26 @@ import { expectNoSensitiveValues, sensitiveNeedles, snapshotStorage } from '../h
 async function toggleThemeAndAssert(page: Page): Promise<void> {
   const toggle = page.getByTestId('appearance-toggle');
   await expect(toggle).toBeVisible();
-  const initialTheme = await page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light');
+  const snapshotTheme = () =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.body);
+      return {
+        theme: document.documentElement.dataset.diwanTheme ?? 'light',
+        color: style.color,
+        backgroundColor: style.backgroundColor,
+      };
+    });
+  const initial = await snapshotTheme();
   await toggle.click();
-  await expect
-    .poll(() => page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light'))
-    .toBe(initialTheme === 'dark' ? 'light' : 'dark');
+  await expect.poll(snapshotTheme).not.toEqual(initial);
+  const toggled = await snapshotTheme();
+  expect(toggled.theme).toBe(initial.theme === 'dark' ? 'light' : 'dark');
+  expect(
+    toggled.color !== initial.color || toggled.backgroundColor !== initial.backgroundColor,
+    'Theme toggle must change computed body color or backgroundColor'
+  ).toBe(true);
   await toggle.click();
-  await expect
-    .poll(() => page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light'))
-    .toBe(initialTheme);
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light')).toBe(initial.theme);
 }
 
 test.describe('T20-C E2E: T16 Reports Searchable Pickers (110 Matters, 110 Courts, 160 Clients, 55 Receipts)', () => {
@@ -312,9 +323,15 @@ test.describe('T20-C E2E: T16 Reports Searchable Pickers (110 Matters, 110 Court
     await page.goto('/reports');
 
     await page.getByTestId('report-type-CLIENT_STATEMENT').click();
-    await page.getByTestId('filter-party-id-search-toggle').click();
+    const toggleBtn = page.getByTestId('filter-party-id-search-toggle');
+    await page.getByTestId('filter-party-id').focus();
+    await page.keyboard.press('Tab');
+    await expect(toggleBtn).toBeFocused();
+    await expect.poll(() => toggleBtn.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe('none');
+    await page.keyboard.press('Enter');
     const searchInput = page.getByTestId('filter-party-id-search-input');
     await expect(searchInput).toBeFocused();
+    await expect.poll(() => searchInput.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe('none');
     await expect(page.getByTestId('filter-party-id-status')).toHaveAttribute('role', 'status');
     await expect(page.getByTestId('filter-party-id-status')).toContainText('صفحة 1');
 

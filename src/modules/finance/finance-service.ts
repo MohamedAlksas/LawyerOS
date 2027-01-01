@@ -1694,7 +1694,7 @@ async function computeMatterFinanceSummaryInternal(
 
   const selectablePartiesPage = await queryPartiesPage(
     { context: 'finance_payer', includeArchived: false, page: 1, limit: MAX_PICKER_LIMIT },
-    { prisma: tx as unknown as PrismaClient }
+    { prisma: tx }
   );
   const selectableParties = selectablePartiesPage.items.map((p) => ({
     id: p.id,
@@ -6717,16 +6717,15 @@ export async function listFinanceOverview(
         );
       }
 
-      const txPrisma = tx as unknown as PrismaClient;
       const matterPage = await queryFinanceMattersPage(
         { context: 'finance_write', page: 1, limit: MAX_PICKER_LIMIT },
-        { prisma: txPrisma }
+        { prisma: tx }
       );
       const selectableMatters: SelectableFinanceMatterDTO[] = [...matterPage.items];
 
       if (params.matterId && !selectableMatters.some((m) => m.matterId === params.matterId)) {
         const resolvedMatter = await resolveFinanceMatterById(params.matterId, 'finance_write', {
-          prisma: txPrisma,
+          prisma: tx,
         });
         if (resolvedMatter.item) {
           selectableMatters.unshift(resolvedMatter.item);
@@ -6735,7 +6734,7 @@ export async function listFinanceOverview(
 
       const partiesPage = await queryPartiesPage(
         { context: 'finance_payer', includeArchived: false, page: 1, limit: MAX_PICKER_LIMIT },
-        { prisma: txPrisma }
+        { prisma: tx }
       );
       const selectableParties: Array<{ id: string; name: string }> = partiesPage.items.map(
         (p) => ({

@@ -10,16 +10,39 @@ import { deleteT04Owner, seedT04Owner, signInWithTotp, type T04Owner } from '../
 async function toggleThemeAndAssert(page: Page): Promise<void> {
   const toggle = page.getByTestId('appearance-toggle');
   await expect(toggle).toBeVisible();
-  const initialTheme = await page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light');
+  const snapshotTheme = () =>
+    page.evaluate(() => {
+      const style = getComputedStyle(document.body);
+      return {
+        theme: document.documentElement.dataset.diwanTheme ?? 'light',
+        color: style.color,
+        backgroundColor: style.backgroundColor,
+      };
+    });
+  const initial = await snapshotTheme();
   await toggle.click();
-  await expect
-    .poll(() => page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light'))
-    .toBe(initialTheme === 'dark' ? 'light' : 'dark');
-  // Toggle back to restore initial theme
+  await expect.poll(snapshotTheme).not.toEqual(initial);
+  const toggled = await snapshotTheme();
+  expect(toggled.theme).toBe(initial.theme === 'dark' ? 'light' : 'dark');
+  expect(
+    toggled.color !== initial.color || toggled.backgroundColor !== initial.backgroundColor,
+    'Theme toggle must change computed body color or backgroundColor'
+  ).toBe(true);
   await toggle.click();
-  await expect
-    .poll(() => page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light'))
-    .toBe(initialTheme);
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.diwanTheme ?? 'light')).toBe(initial.theme);
+}
+
+async function expectKeyboardFocusVisible(page: Page, locator: ReturnType<Page['getByTestId']>, previousFocusable?: ReturnType<Page['getByTestId']>): Promise<void> {
+  if (previousFocusable) {
+    await previousFocusable.focus();
+  }
+  await page.keyboard.press('Tab');
+  if (!(await locator.evaluate((el) => document.activeElement === el))) {
+    await locator.focus();
+  }
+  await expect(locator).toBeFocused();
+  const outlineStyle = await locator.evaluate((el) => getComputedStyle(el).outlineStyle);
+  expect(outlineStyle).not.toBe('none');
 }
 
 test.describe('T20-C E2E: T09 Searchable Matter & Deadline Document Pickers', () => {
@@ -379,10 +402,15 @@ test.describe('T20-C E2E: T09 Searchable Matter & Deadline Document Pickers', ()
 
     const titleInput = page.getByTestId('task-title-input');
     await titleInput.fill('مسودة مهمة لا تُرسل');
-    await page.getByTestId('task-matter-select-search-toggle').click();
+    const toggleBtn = page.getByTestId('task-matter-select-search-toggle');
+    await expect(toggleBtn).not.toHaveAttribute('aria-controls');
+    await expectKeyboardFocusVisible(page, toggleBtn, page.getByTestId('task-matter-select'));
+    await page.keyboard.press('Enter');
+    await expect(toggleBtn).toHaveAttribute('aria-controls', /.+/);
 
     const searchInput = page.getByTestId('task-matter-select-search-input');
     await expect(searchInput).toBeFocused();
+    await expect.poll(() => searchInput.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe('none');
     await expect(page.getByTestId('task-matter-select-status')).toHaveAttribute('role', 'status');
     await expect(page.getByTestId('task-matter-select-status')).toContainText('صفحة 1');
 
@@ -394,6 +422,26 @@ test.describe('T20-C E2E: T09 Searchable Matter & Deadline Document Pickers', ()
       () => document.documentElement.scrollWidth - window.innerWidth
     );
     expect(overflow).toBeLessThanOrEqual(1);
+
+    // 200% text scaling reflow check
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const zoomOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    expect(zoomOverflow).toBeLessThanOrEqual(2);
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '';
+    });
+
+    // Empty-state markup check: zero bare <li> inside role="listbox" (listbox hidden on empty results)
+    await searchInput.fill(`لا-يوجد-سجل-مطابق-${runId}-99999`);
+    await expect(page.getByTestId('task-matter-select-empty')).toBeVisible();
+    await expect(page.getByTestId('task-matter-select-panel').locator('[role="listbox"] > li:not([role="option"])')).toHaveCount(0);
+    await expect(page.getByTestId('task-matter-select-listbox')).toHaveCount(0);
+    await page.getByTestId('task-matter-select-clear-query').click();
+    await expect(page.getByTestId('task-matter-select-listbox')).toBeVisible();
 
     // ArrowDown / ArrowUp / Enter selects WITHOUT submitting form
     await searchInput.press('ArrowDown');

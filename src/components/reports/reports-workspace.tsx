@@ -1044,9 +1044,12 @@ export function ReportsWorkspace({
                   value={matterId}
                   options={knownMatters}
                   initialTotal={initialTotals?.matters}
+                  required={
+                    reportType === 'MATTER_SUMMARY' || reportType === 'MATTER_ARCHIVE_ZIP'
+                  }
                   allowEmpty
                   emptyLabel="— اختر القضية —"
-                  selectClassName="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                  selectClassName="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base text-[#182E2A] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)]"
                   searchPlaceholder="ابحث برقم الملف أو العنوان أو الموكل..."
                   renderOptionLabel={(m) =>
                     `${m.fileCode} — ${m.title}${m.archived === true || m.status === 'ARCHIVED' ? ' (مؤرشف)' : ''}`
@@ -1073,6 +1076,10 @@ export function ReportsWorkspace({
                       setMatterId(nextId);
                     }
                   }}
+                  onAuthError={() => {
+                    setPollStoppedAuth(true);
+                    setErrorMessage('انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى ثم إعادة المحاولة.');
+                  }}
                 />
               </div>
             )}
@@ -1092,7 +1099,7 @@ export function ReportsWorkspace({
                   initialTotal={initialTotals?.courts}
                   allowEmpty
                   emptyLabel="كل المحاكم"
-                  selectClassName="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                  selectClassName="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base text-[#182E2A] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)]"
                   searchPlaceholder="ابحث باسم المحكمة أو الكود..."
                   renderOptionLabel={(c) =>
                     `${c.nameAr}${c.isActive === false ? ' (غير نشطة)' : ''}`
@@ -1118,6 +1125,10 @@ export function ReportsWorkspace({
                       setCourtId(nextId);
                     }
                   }}
+                  onAuthError={() => {
+                    setPollStoppedAuth(true);
+                    setErrorMessage('انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى ثم إعادة المحاولة.');
+                  }}
                 />
               </div>
             )}
@@ -1137,7 +1148,7 @@ export function ReportsWorkspace({
                   initialTotal={initialTotals?.parties}
                   allowEmpty
                   emptyLabel="— اختر الموكل —"
-                  selectClassName="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                  selectClassName="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base text-[#182E2A] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)]"
                   searchPlaceholder="ابحث باسم الموكل..."
                   renderOptionLabel={(p) =>
                     `${p.name}${p.archived === true ? ' (مؤرشف)' : ''}`
@@ -1146,6 +1157,7 @@ export function ReportsWorkspace({
                     id: p.id,
                     label: p.name,
                     secondaryLabel: p.primaryMatterFileCode ?? undefined,
+                    secondaryDir: 'ltr',
                     archived: p.archived === true,
                   })}
                   onChangeValue={(nextId) => {
@@ -1162,6 +1174,10 @@ export function ReportsWorkspace({
                       invalidatePreviewScope();
                       setPartyId(nextId);
                     }
+                  }}
+                  onAuthError={() => {
+                    setPollStoppedAuth(true);
+                    setErrorMessage('انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى ثم إعادة المحاولة.');
                   }}
                 />
               </div>
@@ -1180,9 +1196,10 @@ export function ReportsWorkspace({
                   value={receiptId}
                   options={knownReceipts}
                   initialTotal={initialTotals?.receipts}
+                  required
                   allowEmpty
                   emptyLabel="— اختر الإيصال —"
-                  selectClassName="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                  selectClassName="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base text-[#182E2A] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)]"
                   searchPlaceholder="ابحث برقم الإيصال أو اسم الدافع..."
                   renderOptionLabel={(r) =>
                     `${r.receiptNumber} — ${r.payerName} (${formatMoney(r.amountPiastres, { showZeroDecimals: true })})`
@@ -1192,6 +1209,7 @@ export function ReportsWorkspace({
                     code: r.receiptNumber,
                     label: r.payerName,
                     secondaryLabel: formatMoney(r.amountPiastres, { showZeroDecimals: true }),
+                    secondaryDir: 'ltr',
                   })}
                   onChangeValue={(nextId) => {
                     if (nextId === receiptId) return;
@@ -1207,6 +1225,10 @@ export function ReportsWorkspace({
                       invalidatePreviewScope();
                       setReceiptId(nextId);
                     }
+                  }}
+                  onAuthError={() => {
+                    setPollStoppedAuth(true);
+                    setErrorMessage('انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى ثم إعادة المحاولة.');
                   }}
                 />
               </div>

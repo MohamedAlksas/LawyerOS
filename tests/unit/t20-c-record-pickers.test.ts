@@ -35,6 +35,7 @@ import {
   revalidateReviewDraft,
   type EditableDeadlineDraft,
 } from '@/components/deadlines/deadline-draft-revalidation';
+import { buildPickerResolveUrl } from '@/components/ui/searchable-record-picker';
 
 const VALID_UUID_1 = '11111111-1111-4111-8111-111111111111';
 const VALID_UUID_2 = '22222222-2222-4222-8222-222222222222';
@@ -398,5 +399,48 @@ describe('T20-C unit: deadline-draft-revalidation with out-of-page resolved acti
       expect(retainedReview.draft.proceedingId).toBe(VALID_UUID_3);
       expect(retainedReview.draft.sourceDocumentId).toBe('44444444-4444-4444-8444-444444444444');
     }
+
+    // Confirm compatibility without the removed resolvedMatterIds option field.
+    const optsWithoutLegacyField = {
+      tab: 'DRAFT' as const,
+      selectableMatters: [resolvedOutOfPageMatter],
+      canReadDocuments: true,
+      now,
+    };
+    expect('resolvedMatterIds' in optsWithoutLegacyField).toBe(false);
+    expect(revalidateCreateDraft(baseDraft, optsWithoutLegacyField)?.matterId).toBe(VALID_UUID_2);
+  });
+});
+
+describe('T20-C unit: buildPickerResolveUrl includeArchived handling', () => {
+  it('emits includeArchived=true only when explicitly requested and strips q/page/limit', () => {
+    const withArchived = buildPickerResolveUrl(
+      '/api/pickers/matters?context=reports_all&q=old&page=3&limit=50',
+      VALID_UUID_1,
+      { includeArchived: true }
+    );
+    const spWith = new URL(withArchived, 'http://127.0.0.1:3000').searchParams;
+    expect(spWith.get('context')).toBe('reports_all');
+    expect(spWith.get('id')).toBe(VALID_UUID_1);
+    expect(spWith.get('includeArchived')).toBe('true');
+    expect(spWith.get('q')).toBeNull();
+    expect(spWith.get('page')).toBeNull();
+    expect(spWith.get('limit')).toBeNull();
+
+    const withoutArchived = buildPickerResolveUrl(
+      '/api/pickers/parties?context=finance_statement&q=abc&page=2&limit=25',
+      VALID_UUID_2
+    );
+    const spWithout = new URL(withoutArchived, 'http://127.0.0.1:3000').searchParams;
+    expect(spWithout.get('context')).toBe('finance_statement');
+    expect(spWithout.get('id')).toBe(VALID_UUID_2);
+    expect(spWithout.get('includeArchived')).toBeNull();
+
+    const explicitFalse = buildPickerResolveUrl(
+      '/api/pickers/parties?context=reports_client',
+      VALID_UUID_2,
+      { includeArchived: false }
+    );
+    expect(new URL(explicitFalse, 'http://127.0.0.1:3000').searchParams.get('includeArchived')).toBeNull();
   });
 });

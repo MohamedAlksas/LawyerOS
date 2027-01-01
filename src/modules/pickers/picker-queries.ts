@@ -108,7 +108,13 @@ function normalizePagination(page: number, limit: number): {
   };
 }
 
-function resolveDb(opts?: PickerQueryOptions): PrismaClient {
+type PickerDbClient = PrismaClient | Prisma.TransactionClient;
+
+type PickerQueryCallOptions = Omit<PickerQueryOptions, 'prisma'> & {
+  prisma?: PickerDbClient;
+};
+
+function resolveDb(opts?: PickerQueryCallOptions): PickerDbClient {
   return opts?.prisma ?? getPrismaClient();
 }
 
@@ -523,7 +529,7 @@ function mapDeadlineDocument(row: DeadlineDocumentRow): DeadlineDocumentPickerIt
 // 1. Productivity matters (paged)
 export async function queryProductivityMattersPage(
   params: { q?: string; page: number; limit: number },
-  opts?: PickerQueryOptions
+  opts?: PickerQueryCallOptions
 ): Promise<PickerPageDTO<ProductivityMatterPickerItemDTO>> {
   const db = resolveDb(opts);
   const { page, limit, skip } = normalizePagination(params.page, params.limit);
@@ -554,7 +560,7 @@ export async function queryProductivityMattersPage(
 // 2. Productivity matter (direct ID resolve)
 export async function resolveProductivityMatterById(
   id: string,
-  opts?: PickerQueryOptions
+  opts?: PickerQueryCallOptions
 ): Promise<PickerResolveDTO<ProductivityMatterPickerItemDTO>> {
   const trimmedId = id.trim();
   if (!trimmedId) return { item: null };
@@ -581,7 +587,7 @@ export async function queryFinanceMattersPage(
     page: number;
     limit: number;
   },
-  opts?: PickerQueryOptions
+  opts?: PickerQueryCallOptions
 ): Promise<PickerPageDTO<FinanceMatterPickerItemDTO>> {
   const db = resolveDb(opts);
   const { page, limit, skip } = normalizePagination(params.page, params.limit);
@@ -627,13 +633,13 @@ export async function queryFinanceMattersPage(
 export async function resolveFinanceMatterById(
   id: string,
   context: 'finance_write' | 'finance_filter',
-  opts?: PickerQueryOptions
+  opts?: PickerQueryCallOptions & { includeArchived?: boolean }
 ): Promise<PickerResolveDTO<FinanceMatterPickerItemDTO>> {
   const trimmedId = id.trim();
   if (!trimmedId) return { item: null };
 
   const db = resolveDb(opts);
-  const includeArchived = context === 'finance_filter';
+  const includeArchived = context === 'finance_filter' && opts?.includeArchived === true;
 
   const where: Prisma.MatterWhereInput = includeArchived
     ? { id: trimmedId, trashedAt: null }
@@ -666,7 +672,7 @@ export async function queryReportMattersPage(
     page: number;
     limit: number;
   },
-  opts?: PickerQueryOptions
+  opts?: PickerQueryCallOptions
 ): Promise<PickerPageDTO<ReportMatterPickerItemDTO>> {
   const db = resolveDb(opts);
   const { page, limit, skip } = normalizePagination(params.page, params.limit);
@@ -704,13 +710,13 @@ export async function queryReportMattersPage(
 export async function resolveReportMatterById(
   id: string,
   context: 'reports_active' | 'reports_all',
-  opts?: PickerQueryOptions
+  opts?: PickerQueryCallOptions & { includeArchived?: boolean }
 ): Promise<PickerResolveDTO<ReportMatterPickerItemDTO>> {
   const trimmedId = id.trim();
   if (!trimmedId) return { item: null };
 
   const db = resolveDb(opts);
-  const includeArchived = context === 'reports_all';
+  const includeArchived = context === 'reports_all' ? (opts?.includeArchived ?? true) : false;
 
   opts?.onQuery?.('matter.findFirst');
   const row = await db.matter.findFirst({
@@ -723,7 +729,13 @@ export async function resolveReportMatterById(
   return { item: row ? mapReportMatter(row) : null };
 }
 
-function buildPartySearchClause(search: ParsedSearchQuery): Prisma.PartyWhereInput {
+function buildPartySearchClause(
+  search: ParsedSearchQuery,
+  context: PartyPickerContext,
+  includeArchived: boolean
+): Prisma.PartyWhereInput {
+  const isClientContext =
+    context === 'finance_statement' || context === 'reports_client';
   const orClauses: Prisma.PartyWhereInput[] = [
     { name: { contains: search.raw, mode: 'insensitive' } },
   ];
@@ -744,6 +756,7 @@ function buildPartySearchClause(search: ParsedSearchQuery): Prisma.PartyWhereInp
       proceedings: {
         some: {
           trashedAt: null,
+          ...(includeArchived ? {} : { archivedAt: null }),
           OR: buildProceedingSearchOr(search),
         },
       },
@@ -758,8 +771,10 @@ function buildPartySearchClause(search: ParsedSearchQuery): Prisma.PartyWhereInp
   orClauses.push({
     matterParties: {
       some: {
+        ...(isClientContext ? { role: 'CLIENT' as const } : {}),
         matter: {
           trashedAt: null,
+          ...(includeArchived ? {} : { archivedAt: null, status: { not: 'ARCHIVED' } }),
           OR: matterOr,
         },
       },
@@ -785,7 +800,7 @@ export async function queryPartiesPage(
     page: number;
     limit: number;
   },
-  opts?: PickerQueryOptions
+  opts?: PickerQueryCallOptions
 ): Promise<PickerPageDTO<PartyPickerItemDTO>> {
   const db = resolveDb(opts);
   const { page, limit, skip } = normalizePagination(params.page, params.limit);
@@ -811,7 +826,7 @@ export async function queryPartiesPage(
   };
 
   const where: Prisma.PartyWhereInput = search
-    ? { AND: [baseWhere, buildPartySearchClause(search)] }
+    ? { AND: [baseWhere, buildPartySearchClause(search, params.context, includeArchived)] }
     : baseWhere;
 
   opts?.onQuery?.('party.count');
@@ -836,7 +851,7 @@ export async function queryPartiesPage(
 export async function resolvePartyById(
   id: string,
   params: { context: PartyPickerContext; includeArchived?: boolean },
-  opts?: PickerQueryOptions
+  opts?: PickerQueryCallOptions
 ): Promise<PickerResolveDTO<PartyPickerItemDTO>> {
   const trimmedId = id.trim();
   if (!trimmedId) return { item: null };
@@ -844,11 +859,13 @@ export async function resolvePartyById(
   const db = resolveDb(opts);
   const isClientContext =
     params.context === 'finance_statement' || params.context === 'reports_client';
+  const includeArchived = isClientContext && params.includeArchived === true;
 
   const where: Prisma.PartyWhereInput = isClientContext
     ? {
         id: trimmedId,
         trashedAt: null,
+        ...(includeArchived ? {} : { archivedAt: null }),
         matterParties: {
           some: {
             role: 'CLIENT',
@@ -874,7 +891,7 @@ export async function resolvePartyById(
 // 9. Courts (paged)
 export async function queryCourtsPage(
   params: { includeInactive?: boolean; q?: string; page: number; limit: number },
-  opts?: PickerQueryOptions
+  opts?: PickerQueryCallOptions
 ): Promise<PickerPageDTO<CourtPickerItemDTO>> {
   const db = resolveDb(opts);
   const { page, limit, skip } = normalizePagination(params.page, params.limit);
@@ -918,7 +935,7 @@ export async function queryCourtsPage(
 export async function resolveCourtById(
   id: string,
   params: { includeInactive?: boolean },
-  opts?: PickerQueryOptions
+  opts?: PickerQueryCallOptions
 ): Promise<PickerResolveDTO<CourtPickerItemDTO>> {
   const trimmedId = id.trim();
   if (!trimmedId) return { item: null };
@@ -939,7 +956,7 @@ export async function resolveCourtById(
 // 11. Receipts (paged) — posted immutable receipts are NEVER filtered by matter/party trashedAt
 export async function queryReceiptsPage(
   params: { q?: string; page: number; limit: number },
-  opts?: PickerQueryOptions
+  opts?: PickerQueryCallOptions
 ): Promise<PickerPageDTO<ReceiptPickerItemDTO>> {
   const db = resolveDb(opts);
   const { page, limit, skip } = normalizePagination(params.page, params.limit);
@@ -1008,7 +1025,7 @@ export async function queryReceiptsPage(
 // 12. Receipt (direct ID resolve) — posted immutable receipts remain resolvable
 export async function resolveReceiptById(
   id: string,
-  opts?: PickerQueryOptions
+  opts?: PickerQueryCallOptions
 ): Promise<PickerResolveDTO<ReceiptPickerItemDTO>> {
   const trimmedId = id.trim();
   if (!trimmedId) return { item: null };
@@ -1032,7 +1049,7 @@ export async function queryDeadlineDocumentsPage(
     page: number;
     limit: number;
   },
-  opts?: PickerQueryOptions
+  opts?: PickerQueryCallOptions
 ): Promise<PickerPageDTO<DeadlineDocumentPickerItemDTO>> {
   const db = resolveDb(opts);
   const { page, limit, skip } = normalizePagination(params.page, params.limit);
@@ -1137,7 +1154,7 @@ export async function queryDeadlineDocumentsPage(
 export async function resolveDeadlineDocumentById(
   id: string,
   matterId: string,
-  opts?: PickerQueryOptions
+  opts?: PickerQueryCallOptions
 ): Promise<PickerResolveDTO<DeadlineDocumentPickerItemDTO>> {
   const trimmedId = id.trim();
   const trimmedMatterId = matterId.trim();
