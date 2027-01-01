@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { normalizeArabicText } from '@/lib/normalization';
-import { cleanupMatterFixtures } from '../helpers/matter-test-helper';
+import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import { cleanupPartyFixtures } from '../helpers/party-test-helper';
 import { deleteT04Owner, seedT04Owner, signInWithTotp, type T04Owner } from '../helpers/t04-auth';
 
@@ -56,6 +56,8 @@ test.describe('T20-C E2E: T09 Searchable Matter & Deadline Document Pickers', ()
   let dupMatterIdA = '';
   let dupMatterIdB = '';
   let doc105Id = '';
+  let courtId = '';
+  let proceedingId = '';
   let doc105Title = '';
   let archivedDocTitle = '';
   let normSearchQuery = '';
@@ -141,6 +143,22 @@ test.describe('T20-C E2E: T09 Searchable Matter & Deadline Document Pickers', ()
       matterRows.map((m) => m.updatedAt.toISOString())
     );
 
+    const court = await prisma.court.create({
+      data: {
+        code: `T20C9-${runId}`, name: `محكمة اختبار المواعيد ${runId}`, isActive: true,
+        createdById: owner.id, updatedById: owner.id,
+      },
+    });
+    courtId = court.id;
+    const proceeding = await prisma.proceeding.create({
+      data: {
+        matterId: oldestActiveMatterId, courtId, instance: 'FIRST_INSTANCE',
+        numberText: '105', yearLabel: '2026', registerType: 'مدني كلي', status: 'ACTIVE',
+        createdById: owner.id, updatedById: owner.id,
+      },
+    });
+    proceedingId = proceeding.id;
+
     // Seed 105 ready documents + 1 archived document on oldestActiveMatterId
     const docRows: Array<{
       id: string;
@@ -218,6 +236,7 @@ test.describe('T20-C E2E: T09 Searchable Matter & Deadline Document Pickers', ()
   test.afterAll(async () => {
     const prisma = getPrismaClient();
     await cleanupMatterFixtures(prisma, createdMatterIds).catch(() => {});
+    if (courtId) await cleanupReferenceFixtures(prisma, { courtIds: [courtId] });
     await cleanupPartyFixtures(prisma, createdPartyIds).catch(() => {});
     if (owner?.id) {
       await deleteT04Owner(owner.id).catch(() => {});
@@ -334,8 +353,15 @@ test.describe('T20-C E2E: T09 Searchable Matter & Deadline Document Pickers', ()
       await route.continue();
     });
 
+    await input.press('ArrowDown');
     await input.fill('slow-stale-query');
+    await expect(page.getByTestId('task-matter-select-listbox')).toHaveCount(0);
     await expect.poll(() => slowSeen).toBe(true);
+    await expect(page.getByTestId('task-matter-select-listbox')).toHaveCount(0);
+    await input.press('ArrowDown');
+    await input.press('Enter');
+    await expect(input).toBeVisible();
+    await expect(page.getByTestId('task-matter-select')).toHaveValue('');
     await input.fill(normSearchQuery);
     await expect(page.getByTestId(`task-matter-select-option-${oldestActiveMatterId}`)).toBeVisible();
     releaseSlow();
@@ -393,6 +419,28 @@ test.describe('T20-C E2E: T09 Searchable Matter & Deadline Document Pickers', ()
     await expect(docSelect).toHaveValue(doc105Id);
     await expect(docSelect.locator(`option[value="${doc105Id}"]`)).toContainText(doc105Title);
     await expect(docSelect.locator(`option[value="${doc105Id}"]`)).not.toContainText('(مؤرشف)');
+
+    // Review from the global list without matterId in the URL. Keep all three links on edit.
+    const title = `ميعاد بمستند وقيد ${runId}`;
+    const proceeding = page.getByTestId('deadline-proceeding-select');
+    await proceeding.selectOption(proceedingId);
+    await page.getByTestId('deadline-title-input').fill(title);
+    await page.getByTestId('save-deadline-draft-button').click();
+    await expect(page.getByTestId('deadline-status-notice')).toBeVisible();
+    const prisma = getPrismaClient();
+    const saved = await prisma.deadline.findFirstOrThrow({ where: { matterId: oldestActiveMatterId, title } });
+    expect(saved).toMatchObject({ proceedingId, sourceDocumentId: doc105Id });
+    await page.goto(`/deadlines?review=${saved.id}`);
+    await expect(page.getByTestId('deadline-matter-select')).toHaveValue(oldestActiveMatterId);
+    await expect(proceeding).toHaveValue(proceedingId);
+    await expect(docSelect).toHaveValue(doc105Id);
+    const revised = title + ' بعد المراجعة';
+    await page.getByTestId('deadline-title-input').fill(revised);
+    await page.getByTestId('save-deadline-draft-button').click();
+    await expect(page.getByTestId('deadline-status-notice')).toBeVisible();
+    expect(await prisma.deadline.findUniqueOrThrow({ where: { id: saved.id } })).toMatchObject({
+      title: revised, matterId: oldestActiveMatterId, proceedingId, sourceDocumentId: doc105Id,
+    });
   });
 
   test('keyboard RTL navigation, Escape isolation inside dialog, role=status, mobile 390 overflow, and light/dark themes @responsive @a11y', async ({ page }) => {

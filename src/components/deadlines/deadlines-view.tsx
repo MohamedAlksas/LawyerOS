@@ -362,6 +362,7 @@ export function DeadlinesView({
           lockedMatterId,
           lockedMatterProceedings,
           selectableMatters: initialSeededMatters,
+          deferUnlistedMatter: true,
           canReadDocuments,
           isReadOnly,
         })
@@ -390,6 +391,7 @@ export function DeadlinesView({
           lockedMatterId,
           lockedMatterProceedings,
           selectableMatters: initialSeededMatters,
+          deferUnlistedMatter: true,
           canReadDocuments,
           isReadOnly,
         })
@@ -1285,6 +1287,7 @@ export function DeadlinesView({
       editingDeadline ||
       !requestedMatterId ||
       requestedMatterIsAvailable ||
+      (isDraftModalOpen && matterId === requestedMatterId) ||
       resolvedMissingMatterIds[requestedMatterId]
     ) {
       return;
@@ -1332,22 +1335,21 @@ export function DeadlinesView({
     editingDeadline,
     requestedMatterId,
     requestedMatterIsAvailable,
+    isDraftModalOpen,
+    matterId,
     resolvedMissingMatterIds,
     editableCreateDraft,
   ]);
 
-  // Direct resolve for restored editable create draft matterId when outside SSR page 1.
+  // Resolve the current form selection, including reviews opened from the table.
+  // Never re-read a draft that may already have been rewritten by autosave.
+  const [matterLookupFailure, setMatterLookupFailure] = useState<string | null>(null);
+  const [docLookupFailure, setDocLookupFailure] = useState<string | null>(null);
   const pendingDraftResolveId =
-    !lockedMatterId &&
-    !editingDeadline &&
-    isDraftModalOpen &&
-    editableCreateDraft.restored?.matterId &&
-    !knownMatters.some((m) => m.id === editableCreateDraft.restored?.matterId) &&
-    !resolvedMissingMatterIds[editableCreateDraft.restored.matterId]
-      ? editableCreateDraft.restored.matterId
-      : null;
+    isDraftModalOpen && !lockedMatterId && matterId && !knownMatters.some((m) => m.id === matterId)
+      ? matterId : null;
   useEffect(() => {
-    if (!pendingDraftResolveId) return;
+    if (!pendingDraftResolveId || matterLookupFailure === pendingDraftResolveId) return;
     const controller = new AbortController();
     void fetchPickerRecordById<ProductivityMatterPickerItemDTO>(
       '/api/pickers/matters?context=productivity',
@@ -1355,69 +1357,55 @@ export function DeadlinesView({
       controller.signal
     ).then((result) => {
       if (controller.signal.aborted) return;
-      if (!result.ok || !result.item) {
+      if (!result.ok || result.item?.id !== pendingDraftResolveId) {
         if (!result.ok && result.authExpired) setDraftSessionExpired(true);
-        setResolvedMissingMatterIds((prev) => ({ ...prev, [pendingDraftResolveId]: true }));
+        setMatterLookupFailure(pendingDraftResolveId);
         return;
       }
       const resolved = result.item;
       setExtraMattersById((prev) => ({ ...prev, [resolved.id]: resolved }));
-      const restoredDraft = editableCreateDraft.read();
-      if (restoredDraft && restoredDraft.matterId === resolved.id && !matterId) {
-        setMatterId(resolved.id);
-        if (
-          restoredDraft.proceedingId &&
-          resolved.proceedings.some((p) => p.id === restoredDraft.proceedingId)
-        ) {
-          setProceedingId(restoredDraft.proceedingId);
-        }
-      }
     });
     return () => controller.abort();
-  }, [pendingDraftResolveId, editableCreateDraft, matterId]);
+  }, [pendingDraftResolveId, matterLookupFailure]);
 
   // Direct resolve for selected sourceDocumentId when it lies beyond page 1.
+  const activeDocsMatterId = lockedMatterId || matterId;
   const directDocResolveKey = (() => {
-    const activeMatterId = lockedMatterId || matterId;
-    if (!canReadDocuments || !isDraftModalOpen || !activeMatterId || !sourceDocumentId) return null;
+    if (!canReadDocuments || !isDraftModalOpen || !activeDocsMatterId || !sourceDocumentId) return null;
     const baseDocs =
       lockedMatterId && matterDocuments !== undefined
         ? matterDocuments
-        : (fetchedDocsByMatter[activeMatterId] ?? []);
-    const extras = knownDocsByMatter[activeMatterId] ?? {};
+        : (fetchedDocsByMatter[activeDocsMatterId] ?? []);
+    const extras = knownDocsByMatter[activeDocsMatterId] ?? {};
     if (baseDocs.some((d) => d.id === sourceDocumentId) || sourceDocumentId in extras) return null;
-    const lookupKey = `${activeMatterId}:${sourceDocumentId}`;
-    if (docLookupAttempted[lookupKey]) return null;
-    return { activeMatterId, docId: sourceDocumentId, lookupKey };
+    return `${activeDocsMatterId}:${sourceDocumentId}`;
   })();
   useEffect(() => {
-    if (!directDocResolveKey) return;
-    const { activeMatterId, docId, lookupKey } = directDocResolveKey;
+    if (!directDocResolveKey || directDocResolveKey === docLookupFailure) return;
     const controller = new AbortController();
     void fetchPickerRecordById<DeadlineDocumentPickerItemDTO>(
-      `/api/pickers/documents?matterId=${encodeURIComponent(activeMatterId)}`,
-      docId,
+      `/api/pickers/documents?matterId=${encodeURIComponent(activeDocsMatterId)}`,
+      sourceDocumentId,
       controller.signal
     ).then((result) => {
       if (controller.signal.aborted) return;
-      setDocLookupAttempted((prev) => ({ ...prev, [lookupKey]: true }));
-      if (!result.ok) {
-        if (result.authExpired) setDraftSessionExpired(true);
+      if (!result.ok || result.item?.id !== sourceDocumentId) {
+        if (!result.ok && result.authExpired) setDraftSessionExpired(true);
+        setDocLookupFailure(directDocResolveKey);
         return;
       }
-      if (result.item) {
-        const doc = result.item;
-        setKnownDocsByMatter((prev) => ({
-          ...prev,
-          [activeMatterId]: {
-            ...(prev[activeMatterId] ?? {}),
-            [doc.id]: doc,
-          },
-        }));
-      }
+      const doc = result.item;
+      setDocLookupAttempted((prev) => ({ ...prev, [directDocResolveKey]: true }));
+      setKnownDocsByMatter((prev) => ({
+        ...prev,
+        [activeDocsMatterId]: {
+          ...(prev[activeDocsMatterId] ?? {}),
+          [doc.id]: doc,
+        },
+      }));
     });
     return () => controller.abort();
-  }, [directDocResolveKey]);
+  }, [activeDocsMatterId, sourceDocumentId, directDocResolveKey, docLookupFailure]);
 
   const FROZEN_OTHER_OP_NOTICE =
     'يوجد طلب معلق لموعد آخر لم يتأكد حفظه بعد. استكمل إعادة المحاولة أو اختر «بدء طلب جديد» أولاً.';
@@ -1541,6 +1529,7 @@ export function DeadlinesView({
         lockedMatterId,
         lockedMatterProceedings,
         selectableMatters: knownMatters,
+        deferUnlistedMatter: true,
         canReadDocuments,
         isReadOnly,
       });
@@ -1745,6 +1734,7 @@ export function DeadlinesView({
       lockedMatterId,
       lockedMatterProceedings,
       selectableMatters: knownMatters,
+      deferUnlistedMatter: true,
       canReadDocuments,
       isReadOnly,
     });
@@ -1803,7 +1793,6 @@ export function DeadlinesView({
     ? (lockedMatterProceedings ?? [])
     : (knownMatters.find((m) => m.id === matterId)?.proceedings ?? []);
 
-  const activeDocsMatterId = lockedMatterId || matterId;
   const hasPreloadedDocs = Boolean(lockedMatterId && matterDocuments !== undefined);
   const docsLoadError =
     !hasPreloadedDocs && activeDocsMatterId
@@ -1893,34 +1882,20 @@ export function DeadlinesView({
         ]
       : scopedMatterDocs;
 
-  const isResolvingSelectedDoc = Boolean(
-    activeDocsMatterId &&
-      sourceDocumentId &&
-      !docLookupAttempted[`${activeDocsMatterId}:${sourceDocumentId}`] &&
-      !rawMatterDocs.some((doc) => doc.id === sourceDocumentId)
+  const missingProceeding = Boolean(
+    !pendingDraftResolveId && proceedingId && !selectedMatterProceedings.some((p) => p.id === proceedingId)
   );
-
-  if (
-    isDraftModalOpen &&
-    !isFrozenDraftRetry &&
-    !isSubmittingDraftModal &&
-    sourceDocumentId &&
-    canReadDocuments &&
-    activeDocsMatterId &&
-    !isLoadingMatterDocs &&
-    !isResolvingSelectedDoc &&
-    !docsLoadError &&
-    (hasPreloadedDocs || activeDocsMatterId in fetchedDocsByMatter)
-  ) {
-    const inScopedDocs = scopedMatterDocs.some((doc) => doc.id === sourceDocumentId);
-    const isCompatibleExisting =
-      Boolean(existingSourceDoc) &&
-      existingSourceDoc!.id === sourceDocumentId &&
-      isProceedingCompatible(existingSourceDoc!);
-    if (!inScopedDocs && !isCompatibleExisting) {
-      setSourceDocumentId('');
-    }
-  }
+  const linkedDocument = rawMatterDocs.find((doc) => doc.id === sourceDocumentId);
+  const incompatibleDocument = Boolean(
+    canReadDocuments && linkedDocument &&
+      (!isProceedingCompatible(linkedDocument) ||
+        (linkedDocument.archived && existingSourceDoc?.id !== linkedDocument.id))
+  );
+  const pendingDraftLinks = !isFrozenDraftRetry && Boolean(
+    pendingDraftResolveId || directDocResolveKey || missingProceeding || incompatibleDocument
+  );
+  const matterFailed = Boolean(pendingDraftResolveId && pendingDraftResolveId === matterLookupFailure);
+  const docFailed = Boolean(directDocResolveKey && directDocResolveKey === docLookupFailure);
 
   const executePendingDraftOp = async (op: PendingDeadlineDraftOp) => {
     if (draftModalSubmittingRef.current) return;
@@ -2185,7 +2160,7 @@ export function DeadlinesView({
   };
 
   const handleSaveDraft = async () => {
-    if (draftModalSubmittingRef.current || isSubmittingDraftModal) return;
+    if (draftModalSubmittingRef.current || pendingDraftLinks || isSubmittingDraftModal) return;
     setDraftFormError(null);
     setDraftFieldErrors({});
 
@@ -2289,7 +2264,7 @@ export function DeadlinesView({
   };
 
   const handleConfirmDeadline = async () => {
-    if (draftModalSubmittingRef.current || isSubmittingDraftModal) return;
+    if (draftModalSubmittingRef.current || pendingDraftLinks || isSubmittingDraftModal) return;
     setDraftFormError(null);
     setDraftFieldErrors({});
 
@@ -3752,6 +3727,34 @@ export function DeadlinesView({
                   )}
                 </div>
 
+                {pendingDraftLinks && (
+                  <div role="status" className="space-y-1 text-sm font-medium">
+                    {(matterFailed || docFailed) ? (
+                      <p>
+                        {matterFailed ? 'تعذر التحقق من ملف القضية.' : 'تعذر التحقق من المستند المرتبط.'}{' '}
+                        <button type="button" className="underline min-h-[44px]" onClick={() => {
+                          setMatterLookupFailure(null);
+                          setDocLookupFailure(null);
+                        }}>إعادة المحاولة</button>
+                      </p>
+                    ) : (pendingDraftResolveId || directDocResolveKey) && 'جارٍ التحقق من روابط الموعد…'}
+                    {missingProceeding && (
+                      <p>
+                        القيد المرتبط غير متاح.{' '}
+                        <button type="button" disabled={isDraftFieldsDisabled} className="underline min-h-[44px]"
+                          onClick={() => changeProceeding('')}>إلغاء ربط القيد</button>
+                      </p>
+                    )}
+                    {(incompatibleDocument || docFailed) && (
+                      <p>
+                        {incompatibleDocument && 'المستند غير متاح لهذا الموعد. '}
+                        <button type="button" disabled={isDraftFieldsDisabled} className="underline min-h-[44px]"
+                          onClick={() => setSourceDocumentId('')}>إلغاء ربط المستند</button>
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {!lockedMatterId && (
                   <div className="space-y-1">
                     <label htmlFor="deadline-matter-select" className="block text-sm font-bold text-[#182E2A]">
@@ -4111,7 +4114,7 @@ export function DeadlinesView({
                           type="button"
                           data-testid="save-deadline-draft-button"
                           data-modal-retry={isFrozenDraftSaveOp ? 'true' : undefined}
-                          disabled={isSubmittingDraftModal || hasStaleReviewConflict}
+                          disabled={isSubmittingDraftModal || pendingDraftLinks || hasStaleReviewConflict}
                           onClick={handleSaveDraft}
                           className="px-4 py-2 bg-amber-100 hover:bg-amber-200 text-[#805C24] text-sm font-bold rounded-[9px] border border-amber-300 min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                         >
@@ -4127,7 +4130,7 @@ export function DeadlinesView({
                           type="button"
                           data-testid="confirm-deadline-button"
                           data-modal-retry={isFrozenConfirmOp ? 'true' : undefined}
-                          disabled={isSubmittingDraftModal || hasStaleReviewConflict}
+                          disabled={isSubmittingDraftModal || pendingDraftLinks || hasStaleReviewConflict}
                           onClick={handleConfirmDeadline}
                           className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                         >

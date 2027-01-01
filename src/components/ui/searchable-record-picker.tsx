@@ -308,12 +308,17 @@ export function SearchableRecordPicker<T>({
   const scheduleFetch = useCallback(
     (nextEndpoint: string, nextQuery: string, nextPage: number) => {
       clearPendingDebounce();
+      // Invalidate immediately, including the debounce window before the next request.
+      cancelInFlight();
+      const seq = ++reqSeqRef.current;
+      setActiveIndex(-1);
+      setFetchState((prev) => startPickerRequest({ ...prev, requestSeq: seq - 1 }, nextQuery, nextPage).nextState);
       debounceTimerRef.current = setTimeout(() => {
         debounceTimerRef.current = null;
         executeFetch(nextEndpoint, nextQuery, nextPage);
       }, DEFAULT_DEBOUNCE_MS);
     },
-    [clearPendingDebounce, executeFetch]
+    [clearPendingDebounce, cancelInFlight, executeFetch]
   );
 
   const closePanel = useCallback(
@@ -418,6 +423,7 @@ export function SearchableRecordPicker<T>({
   );
 
   const displayItems = useMemo(() => {
+    if (fetchState.isLoading) return [];
     const visible = fetchState.error ? [] : fetchState.items;
     return mergePinnedOptions({
       visibleOptions: visible,
@@ -425,7 +431,7 @@ export function SearchableRecordPicker<T>({
       resolvedById: mergedResolvedById,
       getId,
     });
-  }, [fetchState.error, fetchState.items, value, mergedResolvedById, getId]);
+  }, [fetchState.isLoading, fetchState.error, fetchState.items, value, mergedResolvedById, getId]);
 
   useEffect(() => {
     if (!effectiveOpen || activeIndex < 0 || activeIndex >= displayItems.length) return;
@@ -476,6 +482,7 @@ export function SearchableRecordPicker<T>({
     if (e.key === 'Enter') {
       e.preventDefault();
       e.stopPropagation();
+      if (fetchState.isLoading) return;
       if (activeIndex >= 0 && displayItems[activeIndex]) {
         handleSelectOption(displayItems[activeIndex]);
       } else {

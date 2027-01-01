@@ -1,5 +1,27 @@
 # T20 Follow-up Task C — Searchable Record Pickers Submission
 
+## PR #61 owner follow-up, round 1
+
+Updated the existing branch from main at `de3423a`. The owner explicitly requested
+direct implementation and self-review without subagents. No independent review of
+this revision or approval to merge is claimed. The original evidence below applies
+to the earlier snapshot. Use the checks on the current PR head for this revision.
+
+- R1-01 and R1-02. Preserve provisional create and review links across pagination.
+  Resolve the current matter by ID, including its proceedings. Keep save and confirm
+  unavailable while links are unresolved. Allow retry after a lookup failure.
+  Unit coverage exercises pagination, permissions, draft expiry and target identity.
+  T09 saves a linked deadline, reopens it from the global view, edits the title
+  and verifies the persisted matter, proceeding and source document.
+- R1-03. Invalidate the previous search immediately when typing. T09 holds back
+  the response and checks that neither stale options nor keyboard selection survive.
+- R1-04. Limit hearing filters to active matters. T16 checks an active selection
+  survives and archived selections and options are removed on the report switch.
+
+Scope is T20 only. No deployment, client records or T21 work.
+
+## Original submission
+
 - **Task ID:** T20 follow-up (Task C — Reachable records beyond list caps: `LOGIC-001`, `FIN-001`, `LOGIC-002`, `TECH-006`, deadline source-document overflow)
 - **Base commit / snapshot:** `8a783885006a4c889e064be1430a0aad9aab30b7` (`origin/main`)
 - **Branch:** `fix/t20-searchable-record-pickers`

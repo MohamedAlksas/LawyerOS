@@ -146,6 +146,13 @@ test.describe('T20-C E2E: T16 Reports Searchable Pickers (110 Matters, 110 Court
       };
     });
     await prisma.matter.createMany({ data: matterRows });
+    const archivedId = crypto.randomUUID();
+    await prisma.matter.create({
+      data: {
+        ...matterRows[0], id: archivedId, fileCode: `ARC-${runId}`,
+        status: 'ARCHIVED', archivedAt: new Date(),
+      },
+    });
     await prisma.$executeRawUnsafe(
       `UPDATE public."matter" AS m
        SET "updatedAt" = v.ts::timestamptz
@@ -172,6 +179,7 @@ test.describe('T20-C E2E: T16 Reports Searchable Pickers (110 Matters, 110 Court
     });
     await prisma.matterParty.createMany({ data: mpRows });
 
+    createdMatterIds.push(archivedId);
     // 4. Financial postings on matter110 / client150:
     //    Fee 15,000 - Payment 5,000 = 10,000; Expense 1,200; Advance 2,000 - Spend 700 = 1,300
     const draft = await saveFeeAgreementDraft(actor, {
@@ -294,6 +302,7 @@ test.describe('T20-C E2E: T16 Reports Searchable Pickers (110 Matters, 110 Court
 
     // 3. HEARING_LIST picker finds court #105
     await page.getByTestId('report-type-HEARING_LIST').click();
+    await expect(page.getByTestId('filter-matter-id')).toHaveValue(matter110Id);
     await page.getByTestId('filter-court-id-search-toggle').click();
     await page.getByTestId('filter-court-id-search-input').fill(`CT16-${runId}-105`);
     await page.getByTestId(`filter-court-id-option-${court105Id}`).click();
@@ -306,6 +315,16 @@ test.describe('T20-C E2E: T16 Reports Searchable Pickers (110 Matters, 110 Court
     await page.getByTestId('filter-receipt-id-search-input').fill(receipt55Number);
     await page.getByTestId(`filter-receipt-id-option-${receipt55Id}`).click();
     await expect(page.getByTestId('filter-receipt-id')).toHaveValue(receipt55Id);
+    // Leaving an all-matters report must drop archived filters and pinned options.
+    const archived = await getPrismaClient().matter.findFirstOrThrow({ where: { fileCode: `ARC-${runId}` } });
+    await page.goto(`/reports?reportType=MATTER_SUMMARY&matterId=${archived.id}`);
+    const filter = page.getByTestId('filter-matter-id');
+    await expect(filter).toHaveValue(archived.id);
+    await page.getByTestId('report-type-HEARING_LIST').click();
+    await expect(filter).toHaveValue('');
+    await expect(filter.locator(`option[value="${archived.id}"]`)).toHaveCount(0);
+    await page.getByTestId('report-type-MATTER_SUMMARY').click();
+    await expect(filter.locator(`option[value="${archived.id}"]`)).toHaveCount(1);
 
     // 5. Direct URL deep-link for 150th client statement
     await page.goto(`/reports?reportType=CLIENT_STATEMENT&partyId=${client150Id}`);

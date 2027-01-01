@@ -200,6 +200,7 @@ export function ReportsWorkspace({
   initialTotals,
   initialJobs,
 }: ReportsWorkspaceProps) {
+  const isActiveMatter = (matter: MatterOption) => !matter.archived && matter.status !== 'ARCHIVED';
   const [extraMattersById, setExtraMattersById] = useState<Record<string, MatterOption>>({});
   const [extraCourtsById, setExtraCourtsById] = useState<Record<string, CourtOption>>({});
   const [extraPartiesById, setExtraPartiesById] = useState<Record<string, PartyOption>>({});
@@ -253,7 +254,10 @@ export function ReportsWorkspace({
   const [statementDateTo, setStatementDateTo] = useState<string>(
     initialReportType === 'CLIENT_STATEMENT' ? initialDateTo : ''
   );
-  const [matterId, setMatterId] = useState<string>(initialMatterId);
+  const [matterId, setMatterId] = useState<string>(() =>
+    initialReportType === 'HEARING_LIST' && !matters.some((m) => m.id === initialMatterId && isActiveMatter(m))
+      ? '' : initialMatterId
+  );
   const [courtId, setCourtId] = useState<string>(initialCourtId);
   const [partyId, setPartyId] = useState<string>(initialPartyId);
   const [receiptId, setReceiptId] = useState<string>(initialReceiptId);
@@ -896,6 +900,7 @@ export function ReportsWorkspace({
   };
 
   const showDateRange = reportType === 'HEARING_LIST' || reportType === 'CLIENT_STATEMENT';
+  const reportMatters = reportType === 'HEARING_LIST' ? knownMatters.filter(isActiveMatter) : knownMatters;
   const showMatterPicker =
     reportType === 'MATTER_SUMMARY' ||
     reportType === 'MATTER_ARCHIVE_ZIP' ||
@@ -978,6 +983,9 @@ export function ReportsWorkspace({
                 onClick={() => {
                   if (opt.value === reportType) return;
                   invalidatePreviewScope();
+                  if (opt.value === 'HEARING_LIST' && !knownMatters.some((m) => m.id === matterId && isActiveMatter(m))) {
+                    setMatterId('');
+                  }
                   setReportType(opt.value);
                 }}
                 className={`text-right p-3 rounded-[9px] border transition-colors min-h-[44px] max-w-full whitespace-normal break-words focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
@@ -1033,6 +1041,7 @@ export function ReportsWorkspace({
                     : '(اختياري)'}
                 </label>
                 <SearchableRecordPicker<MatterOption | ReportMatterPickerItemDTO>
+                  key={reportType === 'HEARING_LIST' ? 'active' : 'all'}
                   id="reports-filter-matter-id"
                   testId="filter-matter-id"
                   endpoint={
@@ -1042,8 +1051,8 @@ export function ReportsWorkspace({
                   }
                   label="تصفية التقرير حسب القضية"
                   value={matterId}
-                  options={knownMatters}
-                  initialTotal={initialTotals?.matters}
+                  options={reportMatters}
+                  initialTotal={(reportType === 'HEARING_LIST') === (initialReportType === 'HEARING_LIST') ? initialTotals?.matters : undefined}
                   required={
                     reportType === 'MATTER_SUMMARY' || reportType === 'MATTER_ARCHIVE_ZIP'
                   }

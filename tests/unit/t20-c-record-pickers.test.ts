@@ -359,6 +359,32 @@ describe('T20-C unit: deadline-draft-revalidation with out-of-page resolved acti
     savedAt: now - 5_000,
   };
 
+  it('keeps create links during exact lookup, while respecting document permissions and TTL', () => {
+    const opts = {
+      tab: 'DRAFT' as const, selectableMatters: [page1Matter],
+      deferUnlistedMatter: true, canReadDocuments: true, now,
+    };
+    expect(revalidateCreateDraft(baseDraft, opts)).toEqual(baseDraft);
+    expect(revalidateCreateDraft(baseDraft, { ...opts, canReadDocuments: false }))
+      .toEqual({ ...baseDraft, sourceDocumentId: '' });
+    expect(revalidateCreateDraft({ ...baseDraft, savedAt: 0 }, opts)).toBeNull();
+    expect(revalidateCreateDraft(baseDraft, { ...opts, isReadOnly: true })).toBeNull();
+  });
+
+  it('retains a review proceeding only for the matching out-of-page deadline matter', () => {
+    const draft = { ...baseDraft, deadlineId: VALID_UUID_1, baseVersion: 2 };
+    const opts = {
+      expectedDeadlineId: VALID_UUID_1, selectableMatters: [page1Matter],
+      deferUnlistedMatter: true, canReadDocuments: true, now,
+    };
+    const target = { id: VALID_UUID_1, matterId: VALID_UUID_2, status: 'DRAFT', version: 2 } as
+      NonNullable<Parameters<typeof revalidateReviewDraft>[1]['targetDeadline']>;
+    expect(revalidateReviewDraft(draft, { ...opts, targetDeadline: target }))
+      .toMatchObject({ draft });
+    expect(revalidateReviewDraft(draft, { ...opts, targetDeadline: { ...target, matterId: VALID_UUID_1 } }))
+      .toMatchObject({ draft: { matterId: VALID_UUID_1, proceedingId: '', sourceDocumentId: '' } });
+  });
+
   it('retains matter, proceeding, and sourceDocumentId when out-of-page matter is merged into selectableMatters', () => {
     const retainedCreate = revalidateCreateDraft(baseDraft, {
       tab: 'DRAFT',
