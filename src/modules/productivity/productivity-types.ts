@@ -128,6 +128,8 @@ export interface AgendaTaskItemDTO extends TaskItemDTO {
 }
 
 export interface CourtConflictWarningDTO {
+  /** Filled from the entire day when some scheduled hearings are outside the preview. */
+  fullDay?: { total: number; simultaneousTimes: string[] };
   date: string;
   courtIds: string[];
   courtNames: string[];
@@ -136,6 +138,7 @@ export interface CourtConflictWarningDTO {
 }
 
 export const TODAY_LIST_LABELS = {
+  'court-day': 'جلسات المحاكم في التاريخ المحدد',
   hearings: 'جلسات اليوم',
   untimed: 'جلسات اليوم بدون ساعة محددة',
   tomorrow: 'جلسات الغد',
@@ -148,6 +151,8 @@ export const TODAY_LIST_LABELS = {
 export type TodayList = keyof typeof TODAY_LIST_LABELS;
 
 export interface AgendaDTO {
+  nextOutsidePreview?: AgendaHearingItemDTO;
+  conflictDaysTotal?: number;
   dailyOverflow?: Partial<Record<'hearings' | 'untimed' | 'deadlines' | 'tasks' | 'undated', number>>;
   view: AgendaView;
   anchorDate: string;

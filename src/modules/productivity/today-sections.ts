@@ -1,6 +1,6 @@
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { getPrismaClient } from '@/lib/auth';
-import { addCairoDays, getCairoTodayDateString, parseCalendarDateToUtcDate } from '@/lib/cairo-date';
+import { addCairoDays, getCairoTodayDateString, parseCalendarDateToUtcDate, validateStrictCalendarDate } from '@/lib/cairo-date';
 import { assertAuthorized } from '@/modules/identity/authorize';
 import type { Actor } from '@/modules/identity/types';
 import type { TodayList } from './productivity-types';
@@ -54,6 +54,38 @@ export function agendaVisibility(courtFilterId?: string) {
 export const AGENDA_BUCKET_LIMIT = 200;
 const PAGE_SIZE = 50;
 
+// Only needed on overflow. Aggregate before limiting the open-ended list view.
+// Raw reads must mirror agendaVisibility and the Prisma trash extension explicitly.
+export async function conflictDays(actor: Actor, start: Date, end?: Date) {
+  assertAuthorized(actor, 'READ_CLIENT_DATA');
+  return getPrismaClient().$queryRaw<Array<{
+    day: Date; courts: Record<string, string>; total: number; days: number; times: string[];
+  }>>(Prisma.sql`
+    WITH scheduled AS (
+      SELECT h.hearing_date AS day, h.hearing_time AS slot, c.id AS court, c.name
+      FROM hearing h
+      JOIN proceeding p ON p.id = h.proceeding_id
+      JOIN matter m ON m.id = p."matterId"
+      JOIN court c ON c.id = p."courtId"
+      WHERE h.status = 'SCHEDULED' AND h.trashed_at IS NULL
+        AND p.trashed_at IS NULL AND p."archivedAt" IS NULL
+        AND m.trashed_at IS NULL AND m."archivedAt" IS NULL AND m.status <> 'ARCHIVED'
+        AND h.hearing_date >= ${start}::date
+        ${end ? Prisma.sql`AND h.hearing_date <= ${end}::date` : Prisma.empty}
+    ), slots AS (
+      SELECT day, slot, count(DISTINCT court) > 1 AS simultaneous
+      FROM scheduled WHERE slot IS NOT NULL GROUP BY day, slot
+    )
+    SELECT s.day, jsonb_object_agg(s.court, s.name) AS courts,
+      count(*)::int AS total, (count(*) OVER ())::int AS days,
+      COALESCE(array_agg(DISTINCT s.slot ORDER BY s.slot)
+        FILTER (WHERE slots.simultaneous), ARRAY[]::text[]) AS times
+    FROM scheduled s LEFT JOIN slots USING (day, slot)
+    GROUP BY s.day HAVING count(DISTINCT s.court) > 1
+    ORDER BY s.day LIMIT ${AGENDA_BUCKET_LIMIT}
+  `);
+}
+
 function dailyFilters(day: Date) {
   const { hearingProceedingWhere, deadlineBaseWhere, taskBaseAnd } = agendaVisibility();
   return {
@@ -83,6 +115,7 @@ export async function countDailyOverflow(day: Date, overflow: {
 }
 
 interface DailyRow {
+  simultaneous?: boolean;
   id: string;
   title: string;
   date: Date | null;
@@ -92,18 +125,24 @@ interface DailyRow {
   done?: boolean;
 }
 
-export async function listTodaySection(actor: Actor, section: TodayList, page: number, now = new Date()) {
+export async function listTodaySection(actor: Actor, section: TodayList, page: number, now = new Date(), anchor?: string) {
   assertAuthorized(actor, 'READ_CLIENT_DATA');
   if (!Number.isSafeInteger(page) || page < 1 || page > 1_000_000) throw new RangeError('Invalid page');
   const db = getPrismaClient();
   const today = getCairoTodayDateString(now);
-  const date = section === 'tomorrow' ? addCairoDays(today, 1) : today;
+  if (anchor !== undefined && !validateStrictCalendarDate(anchor)) throw new RangeError('Invalid date');
+  if (section === 'court-day' && !anchor) throw new RangeError('Missing court date');
+  const currentDate = section === 'tomorrow' ? addCairoDays(today, 1) : today;
+  const date = anchor ?? currentDate;
+  const stale = section !== 'court-day' && date !== currentDate;
+  if (stale) return { date, stale, rows: [] as DailyRow[], hasNext: false };
   const day = parseCalendarDateToUtcDate(date)!;
   const { hearing, deadline, task } = dailyFilters(day);
   const bounds = { skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE + 1 };
   const matter = { select: { fileCode: true, title: true } };
   let rows: DailyRow[];
-  if (section === 'hearings' || section === 'tomorrow' || section === 'untimed') {
+  if (section === 'hearings' || section === 'tomorrow' || section === 'untimed' || section === 'court-day') {
+    const times = section === 'court-day' ? (await conflictDays(actor, day, day))[0]?.times : undefined;
     const results = await db.hearing.findMany({
       ...bounds,
       where: { ...hearing, ...(section === 'untimed' ? { hearingTime: null } : {}) },
@@ -113,6 +152,7 @@ export async function listTodaySection(actor: Actor, section: TodayList, page: n
     rows = results.map(h => ({
       id: h.id, title: h.proceeding.court.name + ' · ' + h.proceeding.matter.title,
       date: day, time: h.hearingTime, href: '/hearings/' + h.id, fileCode: h.proceeding.matter.fileCode,
+      simultaneous: Boolean(h.hearingTime && times?.includes(h.hearingTime)),
     }));
   } else if (section === 'deadlines' || section === 'drafts') {
     const results = await db.deadline.findMany({
@@ -140,5 +180,5 @@ export async function listTodaySection(actor: Actor, section: TodayList, page: n
       href: t.matterId ? '/matters/' + t.matterId : null, done: t.status === 'DONE',
     }));
   }
-  return { date, rows: rows.slice(0, PAGE_SIZE), hasNext: rows.length > PAGE_SIZE };
+  return { date, stale, rows: rows.slice(0, PAGE_SIZE), hasNext: rows.length > PAGE_SIZE };
 }

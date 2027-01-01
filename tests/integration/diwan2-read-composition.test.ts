@@ -22,6 +22,7 @@ import {
   createTask,
   getHomeOverview,
   getTodayOverview,
+  listAgenda,
   listHomePrintTasksPage,
   ProductivityValidationError,
 } from '@/modules/productivity';
@@ -106,6 +107,48 @@ describeDb('T20 D daily list read projections', () => {
         }
         expect(ids.size).toBe(total);
       }
+
+      // A new Cairo day must never apply page two's offset to a different date.
+      const before = new Date('2009-01-15T21:59:00Z');
+      const after = new Date('2009-01-15T22:01:00Z');
+      const tomorrow = await listTodaySection(actor, 'tomorrow', 1, before);
+      expect(tomorrow.date).toBe('2009-01-16');
+      expect(await listTodaySection(actor, 'tomorrow', 2, after, tomorrow.date))
+        .toMatchObject({ stale: true, rows: [], hasNext: false });
+      expect(await listTodaySection(actor, 'tasks', 2, after, '2009-01-15'))
+        .toMatchObject({ stale: true, rows: [] });
+
+      const otherCourt = await db.court.create({ data: { ...audit, name: 'محكمة ثانية ' + id } });
+      courtIds.push(otherCourt.id);
+      const other = await db.proceeding.create({ data: {
+        ...audit, matterId: matter.id, courtId: otherCourt.id, instance: 'FIRST_INSTANCE',
+        numberText: '011', yearLabel: '2009', registerType: 'مدني', status: 'ACTIVE',
+      } });
+      const scheduled = { ...audit, hearingDate: next, status: 'SCHEDULED' as const };
+      await db.hearing.createMany({ data: Array.from({ length: 200 }, () => ({
+        ...scheduled, proceedingId: proceeding.id, hearingTime: '09:00',
+      })) });
+      const future = await db.hearing.create({ data: {
+        ...scheduled, proceedingId: other.id, hearingTime: '15:00',
+      } });
+      const noon = new Date('2009-01-16T10:00:00Z');
+      const overflow = (await getTodayOverview(actor, { now: noon })).agenda;
+      expect(overflow.hearings).toHaveLength(200);
+      expect(overflow.nextOutsidePreview?.id).toBe(future.id);
+      expect(overflow.sameDayCourtConflicts[0]?.fullDay).toEqual({ total: 201, simultaneousTimes: [] });
+      await db.hearing.create({ data: { ...scheduled, proceedingId: proceeding.id, hearingTime: '15:00' } });
+      const month = await listAgenda(actor, { view: 'month', anchorDate: '2009-01-16' });
+      expect(month.conflictDaysTotal).toBe(1);
+      expect(month.sameDayCourtConflicts[0]).toMatchObject({
+        date: '2009-01-16', hearingIds: [], fullDay: { total: 202, simultaneousTimes: ['15:00'] },
+      });
+      const last = await listTodaySection(actor, 'court-day', 5, now, '2009-01-16');
+      expect(last.rows).toHaveLength(2);
+      expect(last.rows.every(row => row.simultaneous)).toBe(true);
+      expect(last.rows.map(row => row.href)).toContain('/hearings/' + future.id);
+      const filtered = await listAgenda(actor, { view: 'month', anchorDate: '2009-01-16', courtId: court.id });
+      expect(filtered.sameDayCourtConflicts).toEqual([]);
+      await expect(listTodaySection(createSyntheticMaintainer(), 'court-day', 1, now, '2009-01-16')).rejects.toThrow();
     } finally {
       await cleanupMatterFixtures(db, [matter.id]);
       await cleanupReferenceFixtures(db, { courtIds });

@@ -1,6 +1,6 @@
 ﻿import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
-import { AGENDA_BUCKET_LIMIT, agendaVisibility, countDailyOverflow } from './today-sections';
+import { AGENDA_BUCKET_LIMIT, agendaVisibility, conflictDays, countDailyOverflow } from './today-sections';
 import { getPrismaClient } from '@/lib/auth';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
@@ -20,6 +20,7 @@ import {
 } from '@/lib/idempotency';
 import {
   addCairoDays,
+  CAIRO_TIMEZONE,
   formatCairoDateArabic,
   formatTimeOrUnspecified,
   formatUtcDateToIsoDate,
@@ -1321,7 +1322,8 @@ export async function listAgenda(
 
   const params = parseOrThrow(listAgendaSchema, rawParams, 'معاملات عرض الأجندة غير صالحة.');
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
-  const cairoToday = getCairoTodayDateString(opts?.now);
+  const now = opts?.now ?? new Date();
+  const cairoToday = getCairoTodayDateString(now);
   const view: AgendaView = params.view ?? 'list';
   const anchorDate = view === 'today' ? cairoToday : (params.anchorDate ?? cairoToday);
   const { rangeStart, rangeEnd } = getDateWindow(view, anchorDate);
@@ -1556,7 +1558,7 @@ export async function listAgenda(
     ).values()
   );
 
-  const hearings: AgendaHearingItemDTO[] = rawHearings.map((h) => {
+  const mapHearing = (h: (typeof rawHearings)[number]): AgendaHearingItemDTO => {
     const hearingDate = formatUtcDateToIsoDate(h.hearingDate)!;
     return {
       itemType: 'HEARING',
@@ -1583,7 +1585,8 @@ export async function listAgenda(
       isOverdue: h.status === 'SCHEDULED' && isCairoDateOverdue(hearingDate, cairoToday),
       version: h.version,
     };
-  });
+  };
+  const hearings = rawHearings.map(mapHearing);
 
   hearings.sort((a, b) =>
     compareAgendaDatedItems(a.hearingDate, a.hearingTime, a.id, b.hearingDate, b.hearingTime, b.id)
@@ -1591,9 +1594,40 @@ export async function listAgenda(
 
   const timedHearings = hearings.filter((h) => Boolean(h.hearingTime));
   const untimedHearings = hearings.filter((h) => !h.hearingTime);
-  const sameDayCourtConflicts = buildCourtConflictWarnings(
-    view === 'list' ? hearings.filter((h) => h.hearingDate >= rangeStart) : hearings
-  );
+  const windowHearings = view === 'list' ? hearings.filter((h) => h.hearingDate >= rangeStart) : hearings;
+  const overflow = inWindowHearingsRaw.length > AGENDA_BUCKET_LIMIT;
+  let sameDayCourtConflicts = buildCourtConflictWarnings(windowHearings);
+  let conflictDaysTotal: number | undefined;
+  if (overflow && !courtFilterId) {
+    const days = await conflictDays(actor, rangeStartUtc, view === 'list' ? undefined : rangeEndUtc);
+    conflictDaysTotal = days[0]?.days ?? 0;
+    sameDayCourtConflicts = days.map(({ day, courts, total, times }) => {
+      const date = formatUtcDateToIsoDate(day)!;
+      const courtNames = Object.values(courts);
+      const hearingIds = windowHearings.filter(h => h.hearingDate === date && h.status === 'SCHEDULED').map(h => h.id);
+      return {
+        date, courtNames, courtIds: Object.keys(courts), hearingIds,
+        message: `جلسات أمام أكثر من محكمة في نفس اليوم: ${courtNames.join('، ')}.`,
+        fullDay: hearingIds.length < total ? { total, simultaneousTimes: times } : undefined,
+      };
+    });
+  }
+
+  // A past-only preview does not prove that the rest of the day is empty.
+  let nextOutsidePreview: AgendaHearingItemDTO | undefined;
+  if (overflow && view === 'today') {
+    const clock = new Intl.DateTimeFormat('en-GB', {
+      timeZone: CAIRO_TIMEZONE, hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
+    }).format(now);
+    if (!timedHearings.some(h => h.status === 'SCHEDULED' && h.hearingTime! >= clock)) {
+      const next = await prisma.hearing.findFirst({
+        where: { proceeding: hearingProceedingWhere, status: 'SCHEDULED', hearingDate: cairoTodayUtc, hearingTime: { gte: clock } },
+        orderBy: [{ hearingTime: 'asc' }, { id: 'asc' }],
+        include: hearingInclude,
+      });
+      if (next) nextOutsidePreview = mapHearing(next);
+    }
+  }
 
   // Pending reminder counts for deadlines
   const pendingCountMap = new Map<string, number>();
@@ -1773,6 +1807,8 @@ export async function listAgenda(
     overdueTasks,
     undatedTasks,
     sameDayCourtConflicts,
+    conflictDaysTotal,
+    nextOutsidePreview,
     availableCourts: mergedAvailableCourts,
     truncated,
     dailyOverflow,

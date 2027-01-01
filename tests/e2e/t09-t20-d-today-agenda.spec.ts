@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
-import { getCairoTodayDateString } from '@/lib/cairo-date';
+import { addCairoDays, getCairoTodayDateString } from '@/lib/cairo-date';
 import { seedT04Owner, deleteT04Owner, signInWithTotp } from '../helpers/t04-auth';
 import { cleanupTrackedFixtures, createValidatedTestPool, deleteAuditEventsForTest } from '../helpers/test-db';
 import { setupTestEncryptionKeys } from '../helpers/party-test-helper';
@@ -83,7 +83,15 @@ test('D @responsive @a11y: court days, exact times, calendar and hearing history
     await expect(page).toHaveURL(new RegExp('/matters/' + matter.id + '\\?tab=hearings$'));
 
     if (width === 1440) {
-      const today = new Date(getCairoTodayDateString() + 'T00:00:00Z');
+      const date = getCairoTodayDateString();
+      const today = new Date(date + 'T00:00:00Z');
+      const proc = await db.proceeding.findFirstOrThrow({ where: { matterId: matter.id } });
+      await db.hearing.createMany({ data: [today, new Date(addCairoDays(date, 1) + 'T00:00:00Z')].map(hearingDate => ({
+        ...audit, proceedingId: proc.id, hearingDate, hearingTime: null, status: 'SCHEDULED' as const,
+      })) });
+      await page.goto('/');
+      await expect(page.getByTestId('home-review-hearings')).toContainText('بدون ساعة محددة');
+      await expect(page.getByText('لا توجد جلسات متبقية اليوم', { exact: false })).toHaveCount(0);
       await db.task.createMany({ data: Array.from({ length: 205 }, (_, i) => ({
         ...audit, matterId: matter.id, title: 'اختبار صفوف اليوم ' + i, dueDate: today,
       })) });
@@ -96,6 +104,11 @@ test('D @responsive @a11y: court days, exact times, calendar and hearing history
       await expect(page.getByRole('heading', { name: 'المهام المستحقة اليوم والمتأخرة' })).toBeVisible();
       await page.getByRole('navigation', { name: 'صفحات القائمة' }).getByText('التالي').click();
       await expect(page.getByText('صفحة ٢', { exact: true })).toBeVisible();
+      expect(new URL(page.url()).searchParams.get('date')).toBe(date);
+      await page.goto('/today?list=tasks&page=2&date=' + addCairoDays(date, -1));
+      await expect(page.getByText(/تغيّر اليوم بتوقيت القاهرة/)).toBeVisible();
+      await page.getByRole('link', { name: 'فتح القائمة الحالية من البداية' }).click();
+      await expect(page.getByText('صفحة ١', { exact: true })).toBeVisible();
     }
   } finally {
     const { pool } = createValidatedTestPool();

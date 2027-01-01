@@ -26,6 +26,14 @@ import type {
 } from '@/modules/productivity/productivity-types';
 
 describe('diwan-today-helpers', () => {
+  it('features a later hearing beyond the preview without duplicating it or retaining it after its time', () => {
+    const preview = Array.from({ length: 200 }, (_, i) => ({ id: String(i), hearingTime: '09:00' }));
+    const next = { id: 'later', hearingTime: '15:00' };
+    const result = selectFeaturedHearing(preview, 720, next);
+    expect(result.featured).toEqual(next);
+    expect(result.remaining).toEqual(preview);
+    expect(selectFeaturedHearing(preview, 901, next).featured).toBeNull();
+  });
   it('parseHearingTimeMinutes parses valid 24h times and rejects invalid values', () => {
     expect(parseHearingTimeMinutes('09:00')).toBe(540);
     expect(parseHearingTimeMinutes('13:45:00')).toBe(825);

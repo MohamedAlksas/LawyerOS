@@ -560,7 +560,7 @@ export function DiwanHomeView({
       loadedCairoDate: overview.cairoToday,
       currentCairoDate: nowParts.date,
       currentCairoMinutes: nowParts.minutes,
-    });
+    }, overview.agenda.nextOutsidePreview);
   }, [overview, nowParts.date, nowParts.minutes]);
 
   const consolidatedAlerts = useMemo(() => {
@@ -654,7 +654,9 @@ export function DiwanHomeView({
   const untimedHearings = agenda.untimedHearings;
   const shownHearings = remainingTimed.length + untimedHearings.length;
   const remainingHearingsCount = (agenda.dailyOverflow?.hearings ?? agenda.hearings.length) - (featuredHearing ? 1 : 0);
-  const fallbackTomorrowHearing = !featuredHearing ? overview.tomorrowHearings[0] ?? null : null;
+  const untimedTotal = agenda.dailyOverflow?.untimed ?? untimedHearings.length;
+  const reviewToday = isStaleDate || untimedTotal > 0 || remainingHearingsCount > shownHearings;
+  const fallbackTomorrowHearing = !featuredHearing && !reviewToday ? overview.tomorrowHearings[0] ?? null : null;
 
   const taskRatio =
     overview.todayTasksTotal > 0
@@ -876,6 +878,21 @@ export function DiwanHomeView({
                     </Link>
                   </div>
                 </>
+              ) : reviewToday ? (
+                <>
+                  <h2 className="text-xl font-bold text-white mt-3 mb-2" data-testid="home-review-hearings">
+                    {isStaleDate ? 'اتغيّر تاريخ اليوم، راجع الأجندة الحالية'
+                      : untimedTotal > 0 ? `جلسات اليوم بدون ساعة محددة (${untimedTotal.toLocaleString('ar-EG')})`
+                      : 'راجع بقية جلسات اليوم'}
+                  </h2>
+                  <Link
+                    href={isStaleDate ? '/today' : `/today?list=hearings&date=${overview.cairoToday}`}
+                    prefetch={false}
+                    className="inline-flex items-center min-h-[44px] px-4 mt-3 rounded-[10px] bg-[#F7DDA4] text-[#183D34] font-bold"
+                  >
+                    عرض جلسات اليوم
+                  </Link>
+                </>
               ) : fallbackTomorrowHearing ? (
                 <>
                   <div className="flex flex-wrap items-center gap-2 text-[0.88rem] font-semibold text-[#FFE2A5]">
@@ -1055,7 +1072,7 @@ export function DiwanHomeView({
               </Link>
             </div>
 
-            <PreviewNotice section="hearings" shown={shownHearings} total={remainingHearingsCount} stale={isStaleDate} />
+            <PreviewNotice date={overview.cairoToday} section="hearings" shown={shownHearings} total={remainingHearingsCount} stale={isStaleDate} />
             {remainingHearingsCount === 0 ? (
               <div className="py-6 text-center text-[0.9rem] text-[#586E68]">
                 {featuredHearing
@@ -1111,7 +1128,7 @@ export function DiwanHomeView({
 
             <div className="border-t border-[#DFE6DF] pt-2.5 mt-1 flex items-center justify-between flex-wrap gap-2">
               <Link
-                href={(overview.tomorrowHearingsTotal ?? 0) > overview.tomorrowHearings.length ? '/today?list=tomorrow' : `/agenda?view=day&anchorDate=${encodeURIComponent(overview.tomorrowDate)}`}
+                href={(overview.tomorrowHearingsTotal ?? 0) > overview.tomorrowHearings.length ? `/today?list=tomorrow&date=${overview.tomorrowDate}` : `/agenda?view=day&anchorDate=${encodeURIComponent(overview.tomorrowDate)}`}
                 className="inline-flex items-center gap-1.5 text-[0.86rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px]"
               >
                 <IconCalendar className="w-4 h-4" />
@@ -1169,7 +1186,7 @@ export function DiwanHomeView({
               </div>
             )}
 
-            <PreviewNotice section="home-tasks" shown={overview.todayTasks.length} total={overview.todayTasksTotal} stale={isStaleDate} />
+            <PreviewNotice date={overview.cairoToday} section="home-tasks" shown={overview.todayTasks.length} total={overview.todayTasksTotal} stale={isStaleDate} />
             {overview.todayTasks.length === 0 ? (
               <div className="py-6 text-center text-[0.9rem] text-[#586E68]">
                 لا توجد مهام مستحقة اليوم.

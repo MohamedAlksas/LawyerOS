@@ -2029,8 +2029,11 @@ function AgendaResultsSection({
           data-testid="multi-court-days"
         >
           <summary className="cursor-pointer min-h-[44px] px-4 py-3 font-bold focus-visible:ring-2 rounded-xl">
-            جلسات في أكثر من محكمة · عدد الأيام {agenda.sameDayCourtConflicts.length.toLocaleString('ar-EG')}
+            جلسات في أكثر من محكمة · عدد الأيام {(agenda.conflictDaysTotal ?? agenda.sameDayCourtConflicts.length).toLocaleString('ar-EG')}
           </summary>
+          {(agenda.conflictDaysTotal ?? 0) > agenda.sameDayCourtConflicts.length && (
+            <p className="px-4">معروض أول {agenda.sameDayCourtConflicts.length.toLocaleString('ar-EG')} يوم. حدّد فترة أقصر لبقية الأيام.</p>
+          )}
           <ul className="divide-y divide-[#EACA88] px-4">
             {agenda.sameDayCourtConflicts.map(day => {
               const ids = new Set(day.hearingIds);
@@ -2045,13 +2048,25 @@ function AgendaResultsSection({
               return (
                 <li key={day.date} className="py-2">
                   <h3 className="font-bold">{formatCairoDateArabic(day.date)}</h3>
+                  {day.fullDay && (
+                    <div className="flex flex-wrap items-center gap-x-3">
+                      <span>{day.courtNames.join('، ')}</span>
+                      {day.fullDay.simultaneousTimes.length > 0 && (
+                        <strong>جلسات في نفس الوقت بمحاكم مختلفة ({day.fullDay.simultaneousTimes.length.toLocaleString('ar-EG')})</strong>
+                      )}
+                      <Link className="inline-flex min-h-[44px] items-center underline" prefetch={false}
+                        href={`/today?list=court-day&date=${day.date}`}>
+                        كل جلسات هذا اليوم ({day.fullDay.total.toLocaleString('ar-EG')})
+                      </Link>
+                    </div>
+                  )}
                   <ul className="flex flex-wrap gap-x-4">
                     {hearings.map(h => (
                       <li key={h.id} className="min-w-0">
                         <Link href={`/hearings/${h.id}`} prefetch={false}
                           className="inline-flex min-h-[44px] max-w-full items-center gap-1 flex-wrap underline focus-visible:ring-2 [overflow-wrap:anywhere]">
                           {h.courtName} · <bdi dir="ltr">{h.matterFileCode}</bdi> · {h.hearingTime ? renderArabicTimeLabel(h.timeLabel) : h.timeLabel}
-                          {h.hearingTime && (byTime.get(h.hearingTime)?.size ?? 0) > 1 && (
+                          {h.hearingTime && (day.fullDay?.simultaneousTimes.includes(h.hearingTime) || (byTime.get(h.hearingTime)?.size ?? 0) > 1) && (
                             <strong>نفس وقت جلسة في محكمة أخرى</strong>
                           )}
                         </Link>

@@ -368,7 +368,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
     loadedCairoDate: overview.cairoToday,
     currentCairoDate,
     currentCairoMinutes: currentCairoParts.minutes,
-  });
+  }, agenda.nextOutsidePreview);
   const otherHearingCount = hearingCount - (featuredHearing ? 1 : 0);
   const loadedShortDate = formatCairoShortDateArabic(overview.cairoToday);
   const currentCairoFormatted = formatCairoDateArabic(currentCairoDate);
@@ -932,7 +932,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                 </Link>
               </div>
 
-              <PreviewNotice section="hearings" shown={remainingTimedHearings.length + agenda.untimedHearings.length} total={otherHearingCount} stale={isStaleDate} />
+              <PreviewNotice date={overview.cairoToday} section="hearings" shown={remainingTimedHearings.length + agenda.untimedHearings.length} total={otherHearingCount} stale={isStaleDate} />
               {agenda.hearings.length === 0 ? (
                 <p className="text-sm text-[#586B65] p-5">
                   {isStaleDate
@@ -958,7 +958,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                           جلسات بدون ساعة محددة ({untimedCount})
                         </h3>
                       </div>
-                      <PreviewNotice section="untimed" shown={agenda.untimedHearings.length} total={untimedCount} stale={isStaleDate} />
+                      <PreviewNotice date={overview.cairoToday} section="untimed" shown={agenda.untimedHearings.length} total={untimedCount} stale={isStaleDate} />
                       <div className="bg-white border border-[#E1E5DF] rounded-[9px] divide-y divide-[#E1E5DF]">
                         {agenda.untimedHearings.map(renderHearingRow)}
                       </div>
@@ -989,7 +989,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                 </span>
               </div>
 
-              <PreviewNotice section="drafts" shown={agenda.draftDeadlines.length} total={draftCount} stale={isStaleDate} />
+              <PreviewNotice date={overview.cairoToday} section="drafts" shown={agenda.draftDeadlines.length} total={draftCount} stale={isStaleDate} />
               {agenda.draftDeadlines.length === 0 ? (
                 <p className="text-sm text-[#586B65] p-4 px-5">
                   لا توجد مسودات مواعيد قانونية بانتظار المراجعة.
@@ -1061,7 +1061,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                 </div>
               </div>
 
-              <PreviewNotice section="deadlines" shown={upcomingConfirmedDeadlines.length} total={deadlinesCount} stale={isStaleDate} />
+              <PreviewNotice date={overview.cairoToday} section="deadlines" shown={upcomingConfirmedDeadlines.length} total={deadlinesCount} stale={isStaleDate} />
               {upcomingConfirmedDeadlines.length === 0 ? (
                 <p className="text-sm text-[#586B65] p-4 px-5">
                   {isStaleDate
@@ -1163,7 +1163,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                 </Link>
               </div>
 
-              <PreviewNotice section="tasks" shown={dueAndOverdueTasks.length} total={tasksCount} stale={isStaleDate} />
+              <PreviewNotice date={overview.cairoToday} section="tasks" shown={dueAndOverdueTasks.length} total={tasksCount} stale={isStaleDate} />
               <div className="p-4 space-y-3">
                 {dueAndOverdueTasks.length === 0 ? (
                   <p className="text-sm text-[#586B65]">
@@ -1245,7 +1245,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                     <h3 className="text-sm font-bold text-[#182E2A]">
                       مهام بدون تاريخ محدد ({undatedCount})
                     </h3>
-                    <PreviewNotice section="undated" shown={agenda.undatedTasks.length} total={undatedCount} stale={isStaleDate} />
+                    <PreviewNotice date={overview.cairoToday} section="undated" shown={agenda.undatedTasks.length} total={undatedCount} stale={isStaleDate} />
                     <div className="space-y-2">
                       {agenda.undatedTasks.map((t) => (
                         <div
