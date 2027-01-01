@@ -23,6 +23,7 @@ import {
 } from '@/components/productivity/productivity-ui-types';
 import { IconCheck, IconPlus, IconRefresh, IconWarning } from '@/components/stitch-icons';
 import { ArabicDateField } from '@/components/ui/arabic-date-picker';
+import { SearchableRecordPicker } from '@/components/ui/searchable-record-picker';
 
 function createClientIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -61,6 +62,8 @@ interface DistributionRowState {
 export interface MixedReceiptSectionProps {
   selectableMatters: SelectableFinanceMatterDTO[];
   selectableParties?: Array<{ id: string; name: string }>;
+  initialMattersTotal?: number;
+  initialPayerPartiesTotal?: number;
   openCharges: FeeChargeDTO[];
   openReimbursableExpenses: ExpenseDTO[];
   openingReceivableLines: OpeningReceivableLineDTO[];
@@ -80,6 +83,8 @@ export interface MixedReceiptSectionProps {
 export function MixedReceiptSection({
   selectableMatters,
   selectableParties,
+  initialMattersTotal,
+  initialPayerPartiesTotal,
   openCharges,
   openReimbursableExpenses,
   openingReceivableLines,
@@ -98,26 +103,53 @@ export function MixedReceiptSection({
   const SectionHeading = headingLevel;
   const { formatMoney } = useMaskedMoney();
   const effectiveDefaultMatterId = lockedMatterId ?? defaultMatterId;
+  const [extraMattersById, setExtraMattersById] = useState<
+    Record<string, SelectableFinanceMatterDTO & { archived?: boolean }>
+  >({});
+  const [extraPartiesById, setExtraPartiesById] = useState<
+    Record<string, { id: string; name: string; archived?: boolean; primaryMatterFileCode?: string | null }>
+  >({});
+
+  const knownMatters = useMemo(() => {
+    const map = new Map<string, SelectableFinanceMatterDTO & { archived?: boolean }>();
+    for (const m of selectableMatters) {
+      map.set(m.matterId, { ...m, archived: m.status === 'ARCHIVED' });
+    }
+    for (const [id, m] of Object.entries(extraMattersById)) {
+      if (!map.has(id)) {
+        map.set(id, m);
+      }
+    }
+    return Array.from(map.values());
+  }, [selectableMatters, extraMattersById]);
+
   const initialMatter = useMemo(
     () =>
-      selectableMatters.find((m) => m.matterId === effectiveDefaultMatterId) ?? selectableMatters[0] ?? null,
-    [selectableMatters, effectiveDefaultMatterId]
+      knownMatters.find((m) => m.matterId === effectiveDefaultMatterId) ?? knownMatters[0] ?? null,
+    [knownMatters, effectiveDefaultMatterId]
   );
 
   const payerOptions = useMemo(() => {
-    const merged = new Map<string, string>();
-    for (const m of selectableMatters) {
+    const merged = new Map<
+      string,
+      { id: string; name: string; archived?: boolean; primaryMatterFileCode?: string | null }
+    >();
+    for (const m of knownMatters) {
       for (const c of m.clients) {
-        merged.set(c.partyId, c.partyName);
+        merged.set(c.partyId, { id: c.partyId, name: c.partyName, primaryMatterFileCode: m.fileCode });
       }
     }
     for (const p of selectableParties ?? []) {
       if (p.id && p.name) {
-        merged.set(p.id, p.name);
+        const existing = merged.get(p.id);
+        merged.set(p.id, { ...existing, id: p.id, name: p.name });
       }
     }
-    return Array.from(merged.entries()).map(([id, name]) => ({ id, name }));
-  }, [selectableMatters, selectableParties]);
+    for (const [id, p] of Object.entries(extraPartiesById)) {
+      merged.set(id, { ...(merged.get(id) ?? {}), ...p });
+    }
+    return Array.from(merged.values());
+  }, [knownMatters, selectableParties, extraPartiesById]);
 
   const [hasUserChangedPayer, setHasUserChangedPayer] = useState(false);
   const [payerPartyId, setPayerPartyId] = useState<string>(
@@ -279,10 +311,10 @@ export function MixedReceiptSection({
   const handleAddDistribution = () => {
     const fallbackMatter =
       (lockedMatterId
-        ? selectableMatters.find((m) => m.matterId === lockedMatterId)
+        ? knownMatters.find((m) => m.matterId === lockedMatterId)
         : undefined) ??
       initialMatter ??
-      selectableMatters[0] ??
+      knownMatters[0] ??
       null;
     const nextSeq = ++rowKeySeqRef.current;
     setDistributions((prev) => [
@@ -397,11 +429,9 @@ export function MixedReceiptSection({
   const mergedOpenCharges = useMemo(() => {
     const map = new Map<string, FeeChargeDTO>();
     for (const c of openCharges) map.set(c.id, c);
-    if (isFiltered) {
-      for (const [mId, entry] of Object.entries(extraTargetsByMatter)) {
-        if (!isPartyScoped && mId === effectiveDefaultMatterId) continue;
-        for (const c of entry.charges) if (!map.has(c.id)) map.set(c.id, c);
-      }
+    for (const [mId, entry] of Object.entries(extraTargetsByMatter)) {
+      if (isFiltered && !isPartyScoped && mId === effectiveDefaultMatterId) continue;
+      for (const c of entry.charges) if (!map.has(c.id)) map.set(c.id, c);
     }
     return Array.from(map.values());
   }, [isFiltered, isPartyScoped, effectiveDefaultMatterId, openCharges, extraTargetsByMatter]);
@@ -409,11 +439,9 @@ export function MixedReceiptSection({
   const mergedOpenExpenses = useMemo(() => {
     const map = new Map<string, ExpenseDTO>();
     for (const e of openReimbursableExpenses) map.set(e.id, e);
-    if (isFiltered) {
-      for (const [mId, entry] of Object.entries(extraTargetsByMatter)) {
-        if (!isPartyScoped && mId === effectiveDefaultMatterId) continue;
-        for (const e of entry.expenses) if (!map.has(e.id)) map.set(e.id, e);
-      }
+    for (const [mId, entry] of Object.entries(extraTargetsByMatter)) {
+      if (isFiltered && !isPartyScoped && mId === effectiveDefaultMatterId) continue;
+      for (const e of entry.expenses) if (!map.has(e.id)) map.set(e.id, e);
     }
     return Array.from(map.values());
   }, [isFiltered, isPartyScoped, effectiveDefaultMatterId, openReimbursableExpenses, extraTargetsByMatter]);
@@ -421,22 +449,23 @@ export function MixedReceiptSection({
   const mergedOpeningLines = useMemo(() => {
     const map = new Map<string, OpeningReceivableLineDTO>();
     for (const l of openingReceivableLines) map.set(l.lineId, l);
-    if (isFiltered) {
-      for (const [mId, entry] of Object.entries(extraTargetsByMatter)) {
-        if (!isPartyScoped && mId === effectiveDefaultMatterId) continue;
-        for (const l of entry.openingLines) if (!map.has(l.lineId)) map.set(l.lineId, l);
-      }
+    for (const [mId, entry] of Object.entries(extraTargetsByMatter)) {
+      if (isFiltered && !isPartyScoped && mId === effectiveDefaultMatterId) continue;
+      for (const l of entry.openingLines) if (!map.has(l.lineId)) map.set(l.lineId, l);
     }
     return Array.from(map.values());
   }, [isFiltered, isPartyScoped, effectiveDefaultMatterId, openingReceivableLines, extraTargetsByMatter]);
 
   const neededMatterIdsKey = useMemo(() => {
-    if (!isFiltered) return '';
     return Array.from(
       new Set(
         distributions
           .map((r) => r.matterId)
-          .filter((id) => Boolean(id) && (isPartyScoped || id !== effectiveDefaultMatterId))
+          .filter(
+            (id) =>
+              Boolean(id) &&
+              !(isFiltered && !isPartyScoped && id === effectiveDefaultMatterId)
+          )
       )
     )
       .sort()
@@ -781,25 +810,49 @@ export function MixedReceiptSection({
             >
               الدافع الفعلي
             </label>
-            <select
+            <SearchableRecordPicker<{
+              id: string;
+              name: string;
+              archived?: boolean;
+              primaryMatterFileCode?: string | null;
+            }>
               id="mixed-payer"
-              data-testid="mixed-payer-select"
-              disabled={isSubmitting || frozenPayload !== null}
+              testId="mixed-payer-select"
+              endpoint="/api/pickers/parties?context=finance_payer"
+              label="الدافع الفعلي"
               value={effectivePayerPartyId}
-              onChange={(e) => {
+              options={payerOptions}
+              initialTotal={initialPayerPartiesTotal}
+              allowEmpty
+              emptyLabel="اختر الدافع الفعلي..."
+              disabled={isSubmitting || frozenPayload !== null}
+              selectClassName="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base text-[#182E2A] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)] disabled:bg-[#F3F6F8]"
+              searchPlaceholder="ابحث باسم الدافع..."
+              renderOptionLabel={(p) => p.name}
+              mapItem={(p) => ({
+                id: p.id,
+                label: p.name,
+                secondaryLabel: p.primaryMatterFileCode ?? undefined,
+                secondaryDir: 'ltr',
+                archived: p.archived === true,
+              })}
+              onChangeValue={(nextId) => {
                 setHasUserChangedPayer(true);
-                setPayerPartyId(e.target.value);
+                setPayerPartyId(nextId);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
-            >
-              <option value="">اختر الدافع الفعلي...</option>
-              {payerOptions.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+              onSelect={(item) => {
+                setHasUserChangedPayer(true);
+                if (item) {
+                  setExtraPartiesById((prev) => ({ ...prev, [item.id]: item }));
+                  setPayerPartyId(item.id);
+                } else {
+                  setPayerPartyId('');
+                }
+                setFrozenPayload(null);
+              }}
+              onAuthError={() => setSessionExpired(true)}
+            />
           </div>
 
           <div>
@@ -923,7 +976,7 @@ export function MixedReceiptSection({
 
         <div className="space-y-3">
           {distributions.map((row, idx) => {
-            const matterObj = selectableMatters.find((m) => m.matterId === row.matterId) ?? null;
+            const matterObj = knownMatters.find((m) => m.matterId === row.matterId) ?? null;
             const clients = matterObj?.clients ?? [];
             const matterCharges = mergedOpenCharges.filter(
               (c) =>
@@ -984,32 +1037,59 @@ export function MixedReceiptSection({
                     >
                       ملف القضية
                     </label>
-                    <select
+                    <SearchableRecordPicker<SelectableFinanceMatterDTO & { archived?: boolean }>
                       id={`mixed-row-matter-${row.rowKey}`}
-                      data-testid={`mixed-row-matter-${idx}`}
-                      disabled={Boolean(lockedMatterId) || isSubmitting || frozenPayload !== null}
+                      testId={`mixed-row-matter-${idx}`}
+                      endpoint="/api/pickers/matters?context=finance_write"
+                      label={`ملف القضية في بند التوزيع ${idx + 1}`}
                       value={row.matterId}
-                      onChange={(e) => {
-                        const nextMatter = selectableMatters.find(
-                          (m) => m.matterId === e.target.value
-                        );
+                      options={knownMatters}
+                      initialTotal={initialMattersTotal}
+                      allowEmpty
+                      emptyLabel="اختر الملف..."
+                      disabled={Boolean(lockedMatterId) || isSubmitting || frozenPayload !== null}
+                      selectClassName="w-full rounded-[9px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base text-[#182E2A] focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--diwan-focus-light)] disabled:bg-[#F3F6F8]"
+                      searchPlaceholder="ابحث برقم الملف أو العنوان أو الموكل..."
+                      renderOptionLabel={(m) => `${m.fileCode} — ${m.title}`}
+                      mapItem={(m) => ({
+                        id: m.matterId,
+                        code: m.fileCode,
+                        label: m.title,
+                        secondaryLabel: m.clients[0]?.partyName,
+                        archived: m.status === 'ARCHIVED' || m.archived === true,
+                      })}
+                      onChangeValue={(nextId) => {
+                        const nextMatter = knownMatters.find((m) => m.matterId === nextId);
                         updateRow(row.rowKey, {
-                          matterId: e.target.value,
+                          matterId: nextId,
                           clientMatterPartyId: nextMatter?.clients[0]?.clientMatterPartyId ?? '',
                           feeChargeId: '',
                           expenseId: '',
                           receivableLineId: '',
                         });
                       }}
-                      className="w-full rounded-[9px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
-                    >
-                      <option value="">اختر الملف...</option>
-                      {selectableMatters.map((m) => (
-                        <option key={m.matterId} value={m.matterId}>
-                          {m.fileCode} — {m.title}
-                        </option>
-                      ))}
-                    </select>
+                      onSelect={(item) => {
+                        if (item) {
+                          setExtraMattersById((prev) => ({ ...prev, [item.matterId]: item }));
+                          updateRow(row.rowKey, {
+                            matterId: item.matterId,
+                            clientMatterPartyId: item.clients[0]?.clientMatterPartyId ?? '',
+                            feeChargeId: '',
+                            expenseId: '',
+                            receivableLineId: '',
+                          });
+                        } else {
+                          updateRow(row.rowKey, {
+                            matterId: '',
+                            clientMatterPartyId: '',
+                            feeChargeId: '',
+                            expenseId: '',
+                            receivableLineId: '',
+                          });
+                        }
+                      }}
+                      onAuthError={() => setSessionExpired(true)}
+                    />
                   </div>
 
                   <div>
@@ -1296,7 +1376,7 @@ export function MixedReceiptSection({
               </p>
               <ul className="list-disc list-inside space-y-0.5">
                 {distributions.map((r) => {
-                  const m = selectableMatters.find((item) => item.matterId === r.matterId);
+                  const m = knownMatters.find((item) => item.matterId === r.matterId);
                   const c = m?.clients.find((cl) => cl.clientMatterPartyId === r.clientMatterPartyId);
                   const kindAr =
                     r.targetKind === 'FEE_CHARGE' || r.targetKind === 'OPENING_FEE_LINE'

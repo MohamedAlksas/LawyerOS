@@ -7,6 +7,7 @@ import { authorize } from '@/modules/identity/authorize';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { getClientStatement, listFinanceOverview } from '@/modules/finance/finance-service';
 import { FinanceValidationError, NotFoundError, ScopeMismatchError } from '@/modules/finance/finance-types';
+import { listPickerFinanceMatters, listPickerParties } from '@/modules/pickers/picker-service';
 import { readParam } from '@/lib/search-params';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { FinanceWorkspace } from '@/components/finance/finance-workspace';
@@ -67,8 +68,31 @@ export default async function FinancePage({ searchParams }: FinancePageProps) {
 
   let overview;
   let initialStatement = null;
+  let mattersTotal = 0;
+  let payerPartiesTotal = 0;
+  let statementPartiesTotal = 0;
   try {
-    overview = await listFinanceOverview(actor, { matterId, partyId, includeArchived: true });
+    const [overviewRes, mattersCount, payerPartiesCount, statementPartiesCount] =
+      await Promise.all([
+        listFinanceOverview(actor, { matterId, partyId, includeArchived: true }),
+        listPickerFinanceMatters(actor, { context: 'finance_write', page: 1, limit: 1 }),
+        listPickerParties(actor, {
+          context: 'finance_payer',
+          includeArchived: false,
+          page: 1,
+          limit: 1,
+        }),
+        listPickerParties(actor, {
+          context: 'finance_statement',
+          includeArchived: true,
+          page: 1,
+          limit: 1,
+        }),
+      ]);
+    overview = overviewRes;
+    mattersTotal = mattersCount.total;
+    payerPartiesTotal = payerPartiesCount.total;
+    statementPartiesTotal = statementPartiesCount.total;
     if (partyId) {
       initialStatement = await getClientStatement(actor, { partyId, matterId });
     }
@@ -102,6 +126,9 @@ export default async function FinancePage({ searchParams }: FinancePageProps) {
         initialOverview={overview}
         initialStatement={initialStatement}
         initialPartyId={partyId}
+        initialMattersTotal={mattersTotal}
+        initialPayerPartiesTotal={payerPartiesTotal}
+        initialStatementPartiesTotal={statementPartiesTotal}
         initialTodayDate={getCairoTodayDateString()}
         canWriteFinance={canWriteFinance}
         headingLevel="h2"
