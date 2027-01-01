@@ -77,6 +77,7 @@ function extractYmd(val: string | Date | null | undefined): string | null {
 export function selectFeaturedHearing<T extends FeaturedHearingCandidate>(
   timedHearings: readonly T[],
   nowOrContext: number | FeaturedHearingContext,
+  nextOutsidePreview?: T,
 ): { featured: T | null; remaining: T[]; isStaleDate: boolean } {
   const currentMinutes =
     typeof nowOrContext === 'number' ? nowOrContext : nowOrContext.currentCairoMinutes;
@@ -96,7 +97,8 @@ export function selectFeaturedHearing<T extends FeaturedHearingCandidate>(
   let best: T | null = null;
   let bestMinutes = Number.POSITIVE_INFINITY;
 
-  for (const hearing of timedHearings) {
+  const candidates = nextOutsidePreview ? [...timedHearings, nextOutsidePreview] : timedHearings;
+  for (const hearing of candidates) {
     if (hearing.status !== undefined && hearing.status !== null && hearing.status !== 'SCHEDULED') {
       continue;
     }

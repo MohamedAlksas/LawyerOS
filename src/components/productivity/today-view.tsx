@@ -38,7 +38,6 @@ import {
   IconDeadline,
   IconFolder,
   IconGavel,
-  IconPrint,
   IconRefresh,
   IconTask,
   IconWarning,
@@ -49,6 +48,7 @@ import {
   isUncertainMutationOutcome,
   renderArabicTimeLabel,
 } from './productivity-ui-types';
+import { PreviewNotice } from './today-list';
 
 interface TodayViewProps {
   initialOverview: TodayOverviewDTO | null;
@@ -352,6 +352,13 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
   }
   const dueAndOverdueTasks = Array.from(taskMap.values());
 
+  const totals = agenda.dailyOverflow;
+  const hearingCount = totals?.hearings ?? agenda.hearings.length;
+  const untimedCount = totals?.untimed ?? agenda.untimedHearings.length;
+  const deadlinesCount = totals?.deadlines ?? upcomingConfirmedDeadlines.length;
+  const tasksCount = totals?.tasks ?? dueAndOverdueTasks.length;
+  const draftCount = operatingAlerts.draftDeadlinesCount;
+  const undatedCount = totals?.undated ?? agenda.undatedTasks.length;
   const currentCairoDate = currentCairoParts.date;
   const {
     featured: featuredHearing,
@@ -361,7 +368,8 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
     loadedCairoDate: overview.cairoToday,
     currentCairoDate,
     currentCairoMinutes: currentCairoParts.minutes,
-  });
+  }, agenda.nextOutsidePreview);
+  const otherHearingCount = hearingCount - (featuredHearing ? 1 : 0);
   const loadedShortDate = formatCairoShortDateArabic(overview.cairoToday);
   const currentCairoFormatted = formatCairoDateArabic(currentCairoDate);
 
@@ -421,7 +429,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <Link
               href={`/matters/${h.matterId}`}
-              className="text-base font-bold text-[#182E2A] hover:text-[#15594B] hover:underline [overflow-wrap:anywhere]"
+              className="inline-flex min-h-[44px] items-center text-base font-bold text-[#182E2A] hover:text-[#15594B] hover:underline [overflow-wrap:anywhere]"
             >
               {h.matterTitle}
             </Link>
@@ -529,14 +537,14 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
 
   const renderWeeklySummaryCard = () => (
     <section
-      aria-label={isStaleDate ? `ملخص أسبوع لقطة ${overview.cairoToday}` : 'ملخص الأسبوع الحالي'}
+      aria-label={isStaleDate ? `ملخص أسبوع يوم ${overview.cairoToday}` : 'ملخص الأسبوع الحالي'}
       className="bg-white rounded-[15px] border border-[#E1E5DF] p-4 sm:p-5 shadow-xs space-y-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E1E5DF]">
         <div className="flex items-center gap-2">
           <IconCalendar className="w-5 h-5 text-[#15594B]" />
           <h2 className="text-base font-bold text-[#182E2A]">
-            {isStaleDate ? `ملخص الأسبوع (لقطة ${loadedShortDate})` : 'ملخص الأسبوع'}
+            {isStaleDate ? `ملخص الأسبوع (يوم ${loadedShortDate})` : 'ملخص الأسبوع'}
           </h2>
         </div>
         <span className="text-xs font-medium text-[#586B65] bg-[#F7F8F5] px-2.5 py-1 rounded-[9px] border border-[#E1E5DF]">
@@ -605,11 +613,11 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
             <p className="font-semibold text-[#182E2A]" data-testid="today-cairo-date">
               {isStaleDate ? (
                 <>
-                  بيانات محمّلة ليوم {overview.cairoTodayFormatted} (<bdi dir="ltr">{overview.cairoToday}</bdi>) — اليوم الحالي بتوقيت القاهرة: {currentCairoFormatted} (<bdi dir="ltr">{currentCairoDate}</bdi>)
+                  بيانات يوم {overview.cairoTodayFormatted} — اليوم بتوقيت القاهرة {currentCairoFormatted}
                 </>
               ) : (
                 <>
-                  {overview.cairoTodayFormatted} (<bdi dir="ltr">{overview.cairoToday}</bdi>)
+                  {overview.cairoTodayFormatted}<bdi className="sr-only" dir="ltr">{overview.cairoToday}</bdi>
                 </>
               )}
             </p>
@@ -619,12 +627,12 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 max-w-full">
           <Link
             href="/agenda"
-            aria-label="طباعة الجدول"
+            aria-label="فتح الأجندة"
             className="min-h-[44px] min-w-[44px] max-w-full px-2.5 sm:px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] inline-flex flex-wrap items-center justify-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
-            <IconPrint className="w-4 h-4 text-[#15594B] shrink-0" />
-            <span className="hidden sm:inline">طباعة الجدول</span>
-            <span className="sm:hidden text-xs">طباعة</span>
+            <IconCalendar className="w-4 h-4 text-[#15594B] shrink-0" />
+            <span className="hidden sm:inline">فتح الأجندة</span>
+            <span className="sm:hidden text-xs">الأجندة</span>
           </Link>
           <button
             type="button"
@@ -647,7 +655,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
           className="p-3 bg-[#FFF4F4] border border-[#A4262C]/35 rounded-[9px] text-xs sm:text-sm font-semibold text-[#A4262C] flex flex-wrap items-center justify-between gap-2"
         >
           <span>
-            البيانات المعروضة تخص يوم {overview.cairoTodayFormatted} (<bdi dir="ltr">{overview.cairoToday}</bdi>) وليست أجندة اليوم الحالي بتوقيت القاهرة ({currentCairoFormatted} — <bdi dir="ltr">{currentCairoDate}</bdi>).
+            البيانات المعروضة تخص يوم {overview.cairoTodayFormatted} وليست أجندة اليوم الحالي بتوقيت القاهرة ({currentCairoFormatted}).
           </span>
           <button
             type="button"
@@ -903,8 +911,8 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                   <IconGavel className="w-5 h-5 text-[#15594B]" />
                   <h2 id="today-hearings-heading" className="text-lg font-bold text-[#182E2A]">
                     {isStaleDate
-                      ? `جلسات ${loadedShortDate} (${agenda.hearings.length})`
-                      : `${featuredHearing ? 'باقي جلسات اليوم' : 'جلسات اليوم'} (${featuredHearing ? agenda.hearings.length - 1 : agenda.hearings.length})`}
+                      ? `جلسات ${loadedShortDate} (${hearingCount})`
+                      : `${featuredHearing ? 'باقي جلسات اليوم' : 'جلسات اليوم'} (${otherHearingCount})`}
                   </h2>
                   {isStaleDate && (
                     <span
@@ -924,10 +932,11 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                 </Link>
               </div>
 
+              <PreviewNotice date={overview.cairoToday} section="hearings" shown={remainingTimedHearings.length + agenda.untimedHearings.length} total={otherHearingCount} stale={isStaleDate} />
               {agenda.hearings.length === 0 ? (
                 <p className="text-sm text-[#586B65] p-5">
                   {isStaleDate
-                    ? `لا توجد جلسات قضائية مسجلة في لقطة يوم ${loadedShortDate} (لا يثبت ذلك خلو اليوم الحالي).`
+                    ? `لا توجد جلسات قضائية مسجلة يوم ${loadedShortDate}. حدّث الصفحة لعرض اليوم الحالي.`
                     : 'لا توجد جلسات قضائية محددة لهذا اليوم.'}
                 </p>
               ) : remainingTimedHearings.length === 0 && agenda.untimedHearings.length === 0 ? (
@@ -938,7 +947,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                 <div className="divide-y divide-[#E1E5DF]">
                   {remainingTimedHearings.map(renderHearingRow)}
 
-                  {agenda.untimedHearings.length > 0 && (
+                  {untimedCount > 0 && (
                     <div
                       data-testid="agenda-unknown-time-group"
                       className="bg-[#F7F8F5] p-[8px] sm:p-4 space-y-2.5 sm:space-y-3"
@@ -946,9 +955,10 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                       <div className="flex items-center gap-2 px-1">
                         <IconClock className="w-4 h-4 text-[#805C24]" />
                         <h3 className="text-sm font-bold text-[#182E2A]">
-                          جلسات بدون ساعة محددة ({agenda.untimedHearings.length})
+                          جلسات بدون ساعة محددة ({untimedCount})
                         </h3>
                       </div>
+                      <PreviewNotice date={overview.cairoToday} section="untimed" shown={agenda.untimedHearings.length} total={untimedCount} stale={isStaleDate} />
                       <div className="bg-white border border-[#E1E5DF] rounded-[9px] divide-y divide-[#E1E5DF]">
                         {agenda.untimedHearings.map(renderHearingRow)}
                       </div>
@@ -970,8 +980,8 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                   <IconWarning className="w-5 h-5 text-[#944224] shrink-0" />
                   <h2 id="today-deadlines-review-heading" className="text-base font-bold text-[#182E2A] [overflow-wrap:anywhere]">
                     {isStaleDate
-                      ? `المواعيد القانونية — تحتاج مراجعة · لقطة ${loadedShortDate} (${agenda.draftDeadlines.length})`
-                      : `المواعيد القانونية — تحتاج مراجعة (${agenda.draftDeadlines.length})`}
+                      ? `المواعيد القانونية — تحتاج مراجعة · يوم ${loadedShortDate} (${draftCount})`
+                      : `المواعيد القانونية — تحتاج مراجعة (${draftCount})`}
                   </h2>
                 </div>
                 <span className="bg-[#FFF0E8] text-[#944224] text-xs font-bold px-2.5 py-0.5 rounded-[9px] shrink-0 max-w-full">
@@ -979,6 +989,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                 </span>
               </div>
 
+              <PreviewNotice date={overview.cairoToday} section="drafts" shown={agenda.draftDeadlines.length} total={draftCount} stale={isStaleDate} />
               {agenda.draftDeadlines.length === 0 ? (
                 <p className="text-sm text-[#586B65] p-4 px-5">
                   لا توجد مسودات مواعيد قانونية بانتظار المراجعة.
@@ -1044,16 +1055,17 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                   <IconDeadline className="w-5 h-5 text-[#15594B] shrink-0" />
                   <h2 id="today-deadlines-upcoming-heading" className="text-base font-bold text-[#182E2A]">
                     {isStaleDate
-                      ? `مواعيد قانونية مؤكدة · لقطة ${loadedShortDate} (${upcomingConfirmedDeadlines.length})`
-                      : `مواعيد قانونية مؤكدة (${upcomingConfirmedDeadlines.length})`}
+                      ? `مواعيد قانونية مؤكدة · يوم ${loadedShortDate} (${deadlinesCount})`
+                      : `مواعيد قانونية مؤكدة (${deadlinesCount})`}
                   </h2>
                 </div>
               </div>
 
+              <PreviewNotice date={overview.cairoToday} section="deadlines" shown={upcomingConfirmedDeadlines.length} total={deadlinesCount} stale={isStaleDate} />
               {upcomingConfirmedDeadlines.length === 0 ? (
                 <p className="text-sm text-[#586B65] p-4 px-5">
                   {isStaleDate
-                    ? `لا توجد مواعيد قانونية مؤكدة في لقطة يوم ${loadedShortDate} (لا يثبت ذلك خلو اليوم الحالي).`
+                    ? `لا توجد مواعيد قانونية مؤكدة يوم ${loadedShortDate}. حدّث الصفحة لعرض اليوم الحالي.`
                     : 'لا توجد مواعيد قانونية مؤكدة مستحقة اليوم أو متأخرة.'}
                 </p>
               ) : (
@@ -1084,7 +1096,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                           </div>
                           {d.dueDate && (
                             <div>
-                              {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — {d.dueTime ? renderArabicTimeLabel(d.timeLabel) : d.timeLabel}
+                              {formatCairoDateArabic(d.dueDate)} — {d.dueTime ? renderArabicTimeLabel(d.timeLabel) : d.timeLabel}
                             </div>
                           )}
                         </div>
@@ -1138,8 +1150,8 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                   <IconTask className="w-5 h-5 text-[#15594B] shrink-0" />
                   <h2 id="today-tasks-heading" className="text-base font-bold text-[#182E2A]">
                     {isStaleDate
-                      ? `مهام ${loadedShortDate} (${dueAndOverdueTasks.length})`
-                      : `مهام اليوم (${dueAndOverdueTasks.length})`}
+                      ? `مهام ${loadedShortDate} (${tasksCount})`
+                      : `مهام اليوم والمتأخرة (${tasksCount})`}
                   </h2>
                 </div>
                 <Link
@@ -1151,11 +1163,12 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                 </Link>
               </div>
 
+              <PreviewNotice date={overview.cairoToday} section="tasks" shown={dueAndOverdueTasks.length} total={tasksCount} stale={isStaleDate} />
               <div className="p-4 space-y-3">
                 {dueAndOverdueTasks.length === 0 ? (
                   <p className="text-sm text-[#586B65]">
                     {isStaleDate
-                      ? `لا توجد مهام متأخرة أو مستحقة في لقطة يوم ${loadedShortDate} (لا يثبت ذلك خلو اليوم الحالي).`
+                      ? `لا توجد مهام متأخرة أو مستحقة يوم ${loadedShortDate}. حدّث الصفحة لعرض اليوم الحالي.`
                       : 'لا توجد مهام متأخرة أو مستحقة اليوم.'}
                   </p>
                 ) : (
@@ -1230,8 +1243,9 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                     className="bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] p-3.5 space-y-2.5"
                   >
                     <h3 className="text-sm font-bold text-[#182E2A]">
-                      مهام بدون تاريخ محدد ({agenda.undatedTasks.length})
+                      مهام بدون تاريخ محدد ({undatedCount})
                     </h3>
+                    <PreviewNotice date={overview.cairoToday} section="undated" shown={agenda.undatedTasks.length} total={undatedCount} stale={isStaleDate} />
                     <div className="space-y-2">
                       {agenda.undatedTasks.map((t) => (
                         <div
