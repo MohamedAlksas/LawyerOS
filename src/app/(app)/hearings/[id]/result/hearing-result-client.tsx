@@ -4,7 +4,9 @@ import { PROCEEDING_INSTANCE_LABELS, type ProceedingInstance } from '@/component
 import React, { useState, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
+import { useDiwanPreferences } from '@/components/diwan-preferences';
 import { isUncertainHearingOutcome } from '@/components/hearings/hearing-recovery';
+import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
 import type { ActionResult, CorrectHearingResultInput, HearingResultDTO, LinkableDocumentSummary, RecordHearingResultInput, RecordHearingResultResult } from '@/modules/scheduling/hearing-types';
 import { DOCUMENT_TYPE_LABELS_AR, type DocumentDTO } from '@/modules/documents/document-types';
@@ -16,10 +18,14 @@ import {
   HearingStatus,
   NextDateDisposition,
   TaskPriority,
+  type DuplicateHearingCandidate,
   HEARING_STATUS_LABELS,
   buildHearingOutcomeSummaryModel,
+  findSameDayScheduledDuplicates,
+  formatDuplicateDatePreWarning,
   formatHearingDateDisplay,
   formatHearingTimeDisplay,
+  isHearingDateInFutureCairo,
 } from '@/components/hearings/hearing-ui-types';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
@@ -43,7 +49,9 @@ interface FollowUpTaskItem {
 interface HearingResultClientProps {
   actorId: string;
   history: { revision: number; decisionText: string; correctionReason: string | null }[];
-  nextHearing?: { id: string; date: string; status: HearingStatus };
+  nextHearing?: { id: string; date: string; status: HearingStatus; duplicateDateWarning?: boolean };
+  serverCairoToday?: string;
+  otherScheduledHearings?: DuplicateHearingCandidate[];
   hearingId: string;
   initialVersion: number;
   hearingDate: string; // YYYY-MM-DD
@@ -62,6 +70,8 @@ interface HearingResultClientProps {
   canReadDocuments?: boolean;
   availableDocuments?: LinkableDocumentSummary[];
   documentsLoadError?: string;
+  documentsOverflow?: boolean;
+  totalMatterDocuments?: number;
   returnTo?: string;
   latestResult: {
     id: string;
@@ -103,6 +113,8 @@ export function HearingResultClient({
   actorId,
   history,
   nextHearing,
+  serverCairoToday,
+  otherScheduledHearings = [],
   hearingId,
   initialVersion,
   hearingDate,
@@ -121,10 +133,14 @@ export function HearingResultClient({
   canReadDocuments = false,
   availableDocuments = [],
   documentsLoadError,
+  documentsOverflow = false,
+  totalMatterDocuments = 0,
   returnTo,
   latestResult: initialLatestResult,
 }: HearingResultClientProps) {
   const router = useRouter();
+  const { showToast } = useDiwanPreferences();
+  const effectiveCairoToday = serverCairoToday ?? getCairoTodayDateString();
   const detailHref = `/hearings/${hearingId}`;
   const safeReturnTo = sanitizeReturnTo(returnTo, detailHref);
   const hasCustomReturn = safeReturnTo !== detailHref;
@@ -142,7 +158,12 @@ export function HearingResultClient({
   const pendingCorrection = useRef(correctionDraft.restored);
   const [docsList, setDocsList] = useState<LinkableDocumentSummary[]>(availableDocuments);
   const [docsError, setDocsError] = useState<string | null>(documentsLoadError ?? null);
+  const [docsOverflow, setDocsOverflow] = useState<boolean>(documentsOverflow);
+  const [totalDocsCount, setTotalDocsCount] = useState<number>(totalMatterDocuments);
   const [linkedNext, setLinkedNext] = useState(nextHearing);
+  const [savedNextDuplicateWarning, setSavedNextDuplicateWarning] = useState<boolean>(
+    Boolean(nextHearing?.duplicateDateWarning)
+  );
   const [currentStatus, setCurrentStatus] = useState<HearingStatus>(initialStatus);
   const [latestResult, setLatestResult] = useState(initialLatestResult);
   const [prevServerSync, setPrevServerSync] = useState({
@@ -151,13 +172,17 @@ export function HearingResultClient({
     nextHearing,
     availableDocuments,
     documentsLoadError,
+    documentsOverflow,
+    totalMatterDocuments,
   });
   if (
     prevServerSync.initialStatus !== initialStatus ||
     prevServerSync.initialLatestResult !== initialLatestResult ||
     prevServerSync.nextHearing !== nextHearing ||
     prevServerSync.availableDocuments !== availableDocuments ||
-    prevServerSync.documentsLoadError !== documentsLoadError
+    prevServerSync.documentsLoadError !== documentsLoadError ||
+    prevServerSync.documentsOverflow !== documentsOverflow ||
+    prevServerSync.totalMatterDocuments !== totalMatterDocuments
   ) {
     setPrevServerSync({
       initialStatus,
@@ -165,9 +190,14 @@ export function HearingResultClient({
       nextHearing,
       availableDocuments,
       documentsLoadError,
+      documentsOverflow,
+      totalMatterDocuments,
     });
     setCurrentStatus(initialStatus);
     setLatestResult(initialLatestResult);
+    if (nextHearing?.duplicateDateWarning !== undefined) {
+      setSavedNextDuplicateWarning(nextHearing.duplicateDateWarning);
+    }
     setLinkedNext(nextHearing);
     setDocsList(
       documentsLoadError
@@ -179,9 +209,18 @@ export function HearingResultClient({
         : availableDocuments
     );
     setDocsError(documentsLoadError ?? null);
+    if (!documentsLoadError) {
+      setDocsOverflow(documentsOverflow);
+      setTotalDocsCount(totalMatterDocuments);
+    }
   }
   const [isRetryingDocs, setIsRetryingDocs] = useState(false);
   const retryDocsAbortRef = useRef<AbortController | null>(null);
+  const futureRestrictionRef = useRef<HTMLDivElement | null>(null);
+  const validationErrorRef = useRef<HTMLDivElement | null>(null);
+  const conflictErrorRef = useRef<HTMLDivElement | null>(null);
+  const correctionErrorRef = useRef<HTMLParagraphElement | null>(null);
+  const savedDuplicateWarningRef = useRef<HTMLDivElement | null>(null);
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -236,9 +275,11 @@ export function HearingResultClient({
   const [correctionError, setCorrectionError] = useState<string | null>(correctionDraft.restored ? unknownOutcome : null);
   const [correctionSuccess, setCorrectionSuccess] = useState(false);
 
+  const isFutureScheduledHearing =
+    currentStatus === 'SCHEDULED' && isHearingDateInFutureCairo(hearingDate, effectiveCairoToday);
   const resultFieldsDisabled = isSubmitting || isFrozenRetry;
   const correctionFieldsDisabled = correctionSubmitting || correctionFrozen;
-  const resultDirty = currentStatus === 'SCHEDULED' && !isFrozenRetry &&
+  const resultDirty = currentStatus === 'SCHEDULED' && !isFutureScheduledHearing && !isFrozenRetry &&
     Boolean(decision || summary || attendance || decisionDocumentId || nextDateDisposition !== 'UNDETERMINED' || tasks.length);
   // Keep isFrozenRetry/correctionFrozen out of GuardedLink confirm (T08-TC-03 navigates via breadcrumb
   // while draft is preserved in FormDrafts), but still guard tab close/reload via beforeunload.
@@ -246,6 +287,12 @@ export function HearingResultClient({
     resultDirty || (isCorrecting && !correctionFrozen),
     isSubmitting || correctionSubmitting
   );
+
+  useEffect(() => {
+    if (!savedSuccess && !latestResult && !isFrozenRetry && isFutureScheduledHearing) {
+      futureRestrictionRef.current?.focus();
+    }
+  }, [savedSuccess, latestResult, isFrozenRetry, isFutureScheduledHearing]);
 
   useEffect(() => {
     if (!isFrozenRetry && !correctionFrozen) return;
@@ -399,12 +446,15 @@ export function HearingResultClient({
         setIsFrozenRetry(false);
         if (response.code === 'CONCURRENCY_CONFLICT' || response.code === 'IDEMPOTENCY_PAYLOAD_MISMATCH') {
           setConflictError(response.error);
+          requestAnimationFrame(() => conflictErrorRef.current?.focus());
         } else {
           setValidationError(response.error);
+          requestAnimationFrame(() => validationErrorRef.current?.focus());
         }
         return;
       }
       const { hearing, result, nextHearing: savedNext } = response.data;
+      const savedNextHasDup = Boolean(savedNext?.duplicateDateWarning);
       pendingResult.current = undefined;
       resultDraft.clear();
       setIsFrozenRetry(false);
@@ -418,7 +468,23 @@ export function HearingResultClient({
         decisionDocumentId: result.decisionDocumentId ?? null,
         decisionDocument: result.decisionDocument ?? null,
       });
-      if (savedNext) setLinkedNext({ id: savedNext.id, date: savedNext.hearingDate, status: savedNext.status });
+      if (savedNext) {
+        setLinkedNext({
+          id: savedNext.id,
+          date: savedNext.hearingDate,
+          status: savedNext.status,
+          duplicateDateWarning: savedNextHasDup,
+        });
+      }
+      setSavedNextDuplicateWarning(savedNextHasDup);
+      if (savedNextHasDup) {
+        requestAnimationFrame(() => {
+          showToast('تم حفظ النتيجة — تنبيه: توجد جلسة مجدولة أخرى في نفس يوم الجلسة القادمة لهذا القيد.');
+          requestAnimationFrame(() => {
+            savedDuplicateWarningRef.current?.focus();
+          });
+        });
+      }
       router.refresh();
     } catch {
       if (isMountedRef.current) {
@@ -482,6 +548,9 @@ export function HearingResultClient({
         setCorrectionError(response.error);
         if (response.code === 'CONCURRENCY_CONFLICT' || response.code === 'IDEMPOTENCY_PAYLOAD_MISMATCH') {
           setConflictError(response.error);
+          requestAnimationFrame(() => conflictErrorRef.current?.focus());
+        } else {
+          requestAnimationFrame(() => correctionErrorRef.current?.focus());
         }
         return;
       }
@@ -532,7 +601,7 @@ export function HearingResultClient({
       });
       clearTimeout(timeoutId);
       const body = (await res.json().catch(() => null)) as
-        | { success: true; data: { documents: DocumentDTO[] } }
+        | { success: true; data: { documents: DocumentDTO[]; total?: number } }
         | { success: false; code?: string; error?: string }
         | null;
       if (isAuthFailureResponse(res, body && !body.success ? body.code : undefined) && typeof window !== 'undefined') {
@@ -572,6 +641,14 @@ export function HearingResultClient({
             hearingId: d.hearingId,
           }))
       );
+      setDocsOverflow(
+        typeof body.data.total === 'number'
+          ? body.data.total > body.data.documents.length
+          : false
+      );
+      setTotalDocsCount(
+        typeof body.data.total === 'number' ? body.data.total : body.data.documents.length
+      );
       setDocsError(null);
     } catch {
       if (controller.signal.aborted && !timedOut) return;
@@ -605,6 +682,15 @@ export function HearingResultClient({
     decision: correctedDecision,
     reason: correctionReason,
   });
+
+  const nextHearingDuplicateMatches =
+    nextDateDisposition === 'KNOWN' && nextHearingDate
+      ? findSameDayScheduledDuplicates(otherScheduledHearings, {
+          proceedingId,
+          targetDate: nextHearingDate,
+          excludeHearingId: hearingId,
+        })
+      : [];
 
   const isPreservedDecisionDocExcluded =
     Boolean(latestResult?.decisionDocument) &&
@@ -679,21 +765,23 @@ export function HearingResultClient({
       {/* Concurrency Conflict Banner (T08-TC-05) */}
       {conflictError && (
         <div
+          ref={conflictErrorRef}
+          tabIndex={-1}
           role="alert"
           data-testid="conflict-error-banner"
-          className="p-4 bg-red-50 border border-red-300 rounded-[9px] text-xs text-red-900 space-y-2"
+          className="p-4 bg-[var(--diwan-danger-bg)] border border-[var(--diwan-danger)]/40 rounded-[9px] text-xs text-[var(--diwan-danger)] space-y-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--diwan-danger)]"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
             <span>تضارب في تحديث السجل</span>
           </div>
-          <p className="leading-relaxed">
+          <p className="leading-relaxed [overflow-wrap:anywhere]">
             {conflictError}
           </p>
           <div className="pt-1">
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-4 py-2 bg-red-700 text-white font-bold rounded-[9px] hover:bg-red-800 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-red-700 focus-visible:ring-offset-2"
+              className="px-4 py-2 bg-[var(--diwan-danger)] text-[var(--diwan-paper)] font-bold rounded-[9px] hover:opacity-90 transition-opacity min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--diwan-danger)] focus-visible:ring-offset-2"
             >
               تحديث الصفحة الآن
             </button>
@@ -701,12 +789,14 @@ export function HearingResultClient({
         </div>
       )}
 
-      {/* Non-conflict result error surfaced when result form is hidden (e.g. status changed before retry) */}
-      {!conflictError && validationError && (savedSuccess || (currentStatus !== 'SCHEDULED' && !isFrozenRetry)) && (
+      {/* Non-conflict result error surfaced when result form is hidden (e.g. status or date changed before retry) */}
+      {!conflictError && validationError && (savedSuccess || currentStatus !== 'SCHEDULED' || (isFutureScheduledHearing && !isFrozenRetry)) && (
         <div
+          ref={validationErrorRef}
+          tabIndex={-1}
           role="alert"
           data-testid="hearing-result-error-banner"
-          className="p-4 bg-red-50 border border-red-300 rounded-[9px] text-xs text-red-900 font-semibold"
+          className="p-4 bg-[var(--diwan-danger-bg)] border border-[var(--diwan-danger)]/40 rounded-[9px] text-xs text-[var(--diwan-danger)] font-semibold [overflow-wrap:anywhere] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--diwan-danger)]"
         >
           {validationError}
         </div>
@@ -805,7 +895,7 @@ export function HearingResultClient({
             <DiwanCheckmark animate className="w-5 h-5 text-emerald-700" dataTestId="hearing-result-success-check" />
             <span>تم حفظ النتيجة بنجاح!</span>
           </div>
-          <p className="font-semibold text-emerald-800">{savedDecision}</p>
+          <p className="font-semibold text-emerald-800 [overflow-wrap:anywhere]">{savedDecision}</p>
           {canReadDocuments && latestResult?.decisionDocumentId && (
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <span className="font-semibold text-emerald-900">مستند القرار المرتبط:</span>
@@ -887,6 +977,22 @@ export function HearingResultClient({
         </div>
       )}
 
+      {(savedNextDuplicateWarning || linkedNext?.duplicateDateWarning) && (
+        <div
+          ref={savedDuplicateWarningRef}
+          tabIndex={-1}
+          role="alert"
+          data-testid="next-hearing-saved-duplicate-warning"
+          className="rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] p-4 text-xs text-[var(--diwan-pending)] space-y-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--diwan-pending)]"
+        >
+          <p className="font-bold text-sm">تنبيه: توجد جلسة أخرى في نفس اليوم</p>
+          <p className="leading-relaxed [overflow-wrap:anywhere]">
+            تم حفظ النتيجة والجلسة القادمة بنجاح، ولكن توجد جلسة مجدولة أخرى في نفس اليوم
+            {linkedNext?.date ? ` (${formatHearingDateDisplay(linkedNext.date)})` : ''} لهذا القيد. يُرجى مراجعة جدول الجلسات إذا لم يكن التكرار مقصوداً.
+          </p>
+        </div>
+      )}
+
       {/* Correction Success Banner */}
       {correctionSuccess && (
         <div
@@ -937,7 +1043,7 @@ export function HearingResultClient({
             <span className="text-xs font-bold text-[#15594B] block">قرار المحكمة:</span>
             <p
               data-testid="persisted-decision-text"
-              className="text-sm font-bold text-[#182E2A] whitespace-pre-wrap leading-relaxed"
+              className="text-sm font-bold text-[#182E2A] whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]"
             >
               {latestResult?.decisionText}
             </p>
@@ -997,7 +1103,15 @@ export function HearingResultClient({
             <div className="pt-4 border-t border-[#E8F2ED] space-y-4">
               <h3 className="font-bold text-sm text-[#182E2A]">إجراء تصحيح رسمي على النتيجة</h3>
               {correctionError && (
-                <p id="hearing-correction-error" role="alert" className="text-xs text-red-600 font-semibold">{correctionError}</p>
+                <p
+                  ref={correctionErrorRef}
+                  tabIndex={-1}
+                  id="hearing-correction-error"
+                  role="alert"
+                  className="rounded-[9px] border border-[var(--diwan-danger)]/40 bg-[var(--diwan-danger-bg)] p-2.5 text-xs text-[var(--diwan-danger)] font-semibold [overflow-wrap:anywhere] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--diwan-danger)]"
+                >
+                  {correctionError}
+                </p>
               )}
               <div className="space-y-1 text-xs">
                 <label htmlFor="correction-reason" className="block font-bold text-[#182E2A]">
@@ -1048,7 +1162,7 @@ export function HearingResultClient({
                     value={correctedDecisionDocumentId}
                     onChange={(e) => setCorrectedDecisionDocumentId(e.target.value)}
                     disabled={correctionFieldsDisabled}
-                    className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                    className="w-full max-w-full min-w-0 p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
                   >
                     <option value="">بدون مستند قرار مرتبط (اختياري)</option>
                     {correctionSelectableDocuments.map((doc) => {
@@ -1063,6 +1177,18 @@ export function HearingResultClient({
                       );
                     })}
                   </select>
+                  {docsOverflow && !docsError && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      data-testid="hearing-documents-overflow-notice"
+                      className="mt-1.5 rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] px-3 py-2 text-xs text-[var(--diwan-pending)] leading-relaxed [overflow-wrap:anywhere]"
+                    >
+                      {totalDocsCount > 0
+                        ? `تُعرض أول 100 مستند من إجمالي ${totalDocsCount} مستنداً مطابقاً في هذا الملف. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.`
+                        : 'تُعرض أول 100 مستند مطابق في هذا الملف فقط. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.'}
+                    </div>
+                  )}
                   {docsError && (
                     <div
                       role="alert"
@@ -1205,11 +1331,69 @@ export function HearingResultClient({
         </div>
       )}
 
+      {/* Future Hearing Restriction Banner (DIWAN-07) */}
+      {!savedSuccess && !latestResult && !isFrozenRetry && isFutureScheduledHearing && (
+        <div
+          ref={futureRestrictionRef}
+          tabIndex={-1}
+          role="alert"
+          data-testid="future-hearing-result-restricted-banner"
+          className="rounded-[8px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] p-6 shadow-xs space-y-3 text-xs text-[var(--diwan-pending)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--diwan-pending)]"
+        >
+          <p className="font-bold text-sm">لا يمكن تسجيل نتيجة الجلسة قبل حلول موعدها</p>
+          <p className="leading-relaxed [overflow-wrap:anywhere]">
+            موعد هذه الجلسة هو {formatHearingDateDisplay(hearingDate)}، وتاريخ اليوم بتوقيت القاهرة هو{' '}
+            {formatHearingDateDisplay(effectiveCairoToday)}. يبدأ تسجيل قرار ونتيجة الجلسة مع بداية يوم انعقادها بتوقيت القاهرة.
+          </p>
+          <div className="flex flex-wrap gap-2 pt-1">
+            {hasCustomReturn && (
+              <Link
+                href={safeReturnTo}
+                data-testid="future-hearing-return-link"
+                className="px-4 py-2 bg-[var(--diwan-action)] hover:bg-[var(--diwan-action-hover)] text-white font-bold rounded-[9px] min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pine)]"
+              >
+                {returnLabel}
+              </Link>
+            )}
+            <Link
+              href={detailHref}
+              className={`px-4 py-2 font-bold rounded-[9px] min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pine)] ${
+                hasCustomReturn
+                  ? 'bg-[var(--diwan-paper)] border border-[var(--diwan-divider)] text-[var(--diwan-ink)] hover:opacity-90'
+                  : 'bg-[var(--diwan-action)] hover:bg-[var(--diwan-action-hover)] text-white'
+              }`}
+            >
+              العودة لتفاصيل الجلسة
+            </Link>
+            <Link
+              href={`/matters/${matterId}/proceedings/${proceedingId}`}
+              className="px-4 py-2 bg-[var(--diwan-paper)] border border-[var(--diwan-divider)] text-[var(--diwan-ink)] font-semibold rounded-[9px] min-h-[44px] inline-flex items-center hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pine)]"
+            >
+              عرض القيد القضائي
+            </Link>
+            <button
+              type="button"
+              onClick={() => router.refresh()}
+              className="px-4 py-2 bg-[var(--diwan-paper)] border border-[var(--diwan-pending)]/40 text-[var(--diwan-pending)] font-semibold rounded-[9px] min-h-[44px] inline-flex items-center hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--diwan-pending)]"
+            >
+              تحديث الصفحة
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Result Entry Form (When not yet completed or submitting) */}
-      {!savedSuccess && (currentStatus === 'SCHEDULED' || isFrozenRetry) && (
+      {!savedSuccess && ((currentStatus === 'SCHEDULED' && !isFutureScheduledHearing) || isFrozenRetry) && (
         <div className="bg-white rounded-[8px] border border-[#E1E5DF] p-6 shadow-xs space-y-5">
           {validationError && (
-            <div id="hearing-result-validation-error" role="alert" className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-xs text-red-900 font-semibold">
+            <div
+              ref={validationErrorRef}
+              tabIndex={-1}
+              id="hearing-result-validation-error"
+              data-testid="hearing-result-validation-error"
+              role="alert"
+              className="p-3 bg-[var(--diwan-danger-bg)] border border-[var(--diwan-danger)]/40 rounded-[9px] text-xs text-[var(--diwan-danger)] font-semibold [overflow-wrap:anywhere] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--diwan-danger)]"
+            >
               {validationError}
             </div>
           )}
@@ -1260,7 +1444,7 @@ export function HearingResultClient({
                 value={decisionDocumentId}
                 onChange={(e) => setDecisionDocumentId(e.target.value)}
                 disabled={resultFieldsDisabled}
-                className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
+                className="w-full max-w-full min-w-0 p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               >
                 <option value="">بدون مستند قرار مرتبط (اختياري)</option>
                 {docsList.map((doc) => (
@@ -1269,6 +1453,18 @@ export function HearingResultClient({
                   </option>
                 ))}
               </select>
+              {docsOverflow && !docsError && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  data-testid="hearing-documents-overflow-notice"
+                  className="mt-1.5 rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] px-3 py-2 text-xs text-[var(--diwan-pending)] leading-relaxed [overflow-wrap:anywhere]"
+                >
+                  {totalDocsCount > 0
+                    ? `تُعرض أول 100 مستند من إجمالي ${totalDocsCount} مستنداً مطابقاً في هذا الملف. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.`
+                    : 'تُعرض أول 100 مستند مطابق في هذا الملف فقط. لربط مستند آخر، يُرجى فتحه من أرشيف المستندات.'}
+                </div>
+              )}
               {docsError && (
                 <div
                   role="alert"
@@ -1398,6 +1594,16 @@ export function HearingResultClient({
                   className="w-full sm:w-72"
                   inputClassName="p-2 border-[#74877E] text-base text-[#182E2A]"
                 />
+                {nextHearingDuplicateMatches.length > 0 && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="next-hearing-duplicate-date-warning"
+                    className="mt-2 rounded-[9px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] p-2.5 text-xs font-medium text-[var(--diwan-pending)] leading-relaxed [overflow-wrap:anywhere]"
+                  >
+                    {formatDuplicateDatePreWarning(nextHearingDate, nextHearingDuplicateMatches)}
+                  </div>
+                )}
                 <label className="mt-2 block font-bold text-[#182E2A]">
                   وقت الجلسة القادمة (اختياري)
                   <input type="time" dir="ltr" value={nextHearingTime} disabled={resultFieldsDisabled} onChange={(event) => setNextHearingTime(event.target.value)} className="mt-1 block min-h-[44px] w-full rounded-[9px] border border-[#E1E5DF] p-2 sm:w-64 text-base focus:outline-none focus:ring-2 focus:ring-[#15594B]" />
@@ -1530,14 +1736,21 @@ export function HearingResultClient({
                     <IconCalendar className="w-4 h-4 text-[#586E68] shrink-0 mt-0.5" aria-hidden="true" />
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <dt className="text-sm font-semibold text-[#586E68]">الجلسة القادمة</dt>
-                      <dd className="text-[#162E2A] flex flex-wrap items-center gap-x-2 gap-y-0.5 [overflow-wrap:anywhere]">
-                        <span className="font-semibold">{outcomeSummary.nextHearing.dateLabel}</span>
-                        <span aria-hidden="true" className="text-[#586E68]">·</span>
-                        <span className={outcomeSummary.nextHearing.isTimeUnknown ? 'text-[#586E68]' : 'font-medium'}>
-                          {outcomeSummary.nextHearing.isTimeUnknown
-                            ? outcomeSummary.nextHearing.timeLabel
-                            : renderArabicTimeLabel(outcomeSummary.nextHearing.timeLabel)}
-                        </span>
+                      <dd className="text-[#162E2A] space-y-1 [overflow-wrap:anywhere]">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="font-semibold">{outcomeSummary.nextHearing.dateLabel}</span>
+                          <span aria-hidden="true" className="text-[#586E68]">·</span>
+                          <span className={outcomeSummary.nextHearing.isTimeUnknown ? 'text-[#586E68]' : 'font-medium'}>
+                            {outcomeSummary.nextHearing.isTimeUnknown
+                              ? outcomeSummary.nextHearing.timeLabel
+                              : renderArabicTimeLabel(outcomeSummary.nextHearing.timeLabel)}
+                          </span>
+                        </div>
+                        {nextHearingDuplicateMatches.length > 0 && (
+                          <p className="rounded-[8px] border border-[var(--diwan-pending)]/40 bg-[var(--diwan-pending-bg)] px-2.5 py-1.5 text-xs font-semibold text-[var(--diwan-pending)] [overflow-wrap:anywhere]">
+                            تنبيه: توجد جلسة مجدولة أخرى في نفس اليوم لهذا القيد (الحفظ متاح).
+                          </p>
+                        )}
                       </dd>
                     </div>
                   </div>

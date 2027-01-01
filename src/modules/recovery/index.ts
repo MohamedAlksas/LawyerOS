@@ -11,6 +11,8 @@ import { assertWritesAllowedInTx } from '@/modules/operations/backup-gate';
 import {
   cancelSourceReminderJobs,
   enqueueSourceReminderJob,
+  listEnabledRulesForEventType,
+  reminderEventTypeFromSourceType,
 } from '@/modules/reminders/reminder-outbox';
 import type { Actor } from '@/modules/identity/types';
 import { z } from 'zod';
@@ -228,9 +230,17 @@ async function reminders(
   kind: RecoveryKind,
   id: string,
   restore: boolean,
-  actorId: string
+  actorId: string,
+  now: Date
 ) {
   if (kind !== 'Task' && kind !== 'Hearing' && kind !== 'Deadline') return;
+  const eventType =
+    restore && (kind === 'Hearing' || kind === 'Task')
+      ? reminderEventTypeFromSourceType(kind)
+      : null;
+  const enabledRules = eventType
+    ? await listEnabledRulesForEventType(tx, eventType)
+    : undefined;
   const jobs = await tx.$queryRaw<{ status: string }[]>`
     SELECT status::text FROM job_run WHERE source_type=${kind} AND source_id=${id}
     AND job_type='REMINDER_DELIVERY' ORDER BY id FOR UPDATE NOWAIT`;
@@ -243,34 +253,50 @@ async function reminders(
   ) {
     block('يوجد تذكير بدأ إرساله أو سُجل سابقاً. راجع التنبيهات قبل اتخاذ إجراء.');
   }
-  if (!restore) return cancelSourceReminderJobs(tx, kind, id);
+  if (!restore) return cancelSourceReminderJobs(tx, kind, id, now);
   if (kind === 'Deadline') return;
-  const h = kind === 'Hearing' ? await tx.hearing.findUniqueOrThrow({ where: { id } }) : null;
-  const t = kind === 'Task' ? await tx.task.findUniqueOrThrow({ where: { id } }) : null;
+  const h = kind === 'Hearing' ? await tx.hearing.findUnique({ where: { id } }) : null;
+  const t = kind === 'Task' ? await tx.task.findUnique({ where: { id } }) : null;
+  if (kind === 'Hearing' && (!h || h.status !== 'SCHEDULED' || h.trashedAt !== null)) return;
+  if (
+    kind === 'Task' &&
+    (!t || !['OPEN', 'IN_PROGRESS'].includes(t.status) || t.completedAt !== null || t.trashedAt !== null)
+  ) {
+    return;
+  }
   const date = formatUtcDateToIsoDate(h?.hearingDate ?? t?.dueDate);
   const version = h?.version ?? t?.version;
-  if (!date || !version || date <= getCairoTodayDateString()) return;
+  const todayCairo = getCairoTodayDateString(now);
+  if (!date || !version || date < todayCairo) return;
+  if (jobs.some((j) => j.status === 'PENDING' || j.status === 'FAILED')) {
+    await cancelSourceReminderJobs(tx, kind, id, now);
+  }
   const common = {
     sourceVersion: version,
     recipientUserId: actorId,
     proceedingId: h?.proceedingId ?? t?.proceedingId ?? null,
   };
-  await enqueueSourceReminderJob(tx, {
-    sourceType: kind,
-    sourceId: id,
-    sourceVersion: version,
-    eventDateYmd: date,
-    deduplicationKey: `recovery_${kind}_${id}_v${version}`,
-    payload: h
-      ? { ...common, hearingId: id, hearingDate: date, hearingTime: h.hearingTime }
-      : {
-          ...common,
-          taskId: id,
-          matterId: t?.matterId ?? null,
-          dueDate: date,
-          dueTime: t?.dueTime ?? null,
-        },
-  });
+  await enqueueSourceReminderJob(
+    tx,
+    {
+      sourceType: kind,
+      sourceId: id,
+      sourceVersion: version,
+      eventDateYmd: date,
+      deduplicationKey: `recovery_${kind}_${id}_v${version}`,
+      payload: h
+        ? { ...common, hearingId: id, hearingDate: date, hearingTime: h.hearingTime }
+        : {
+            ...common,
+            taskId: id,
+            matterId: t?.matterId ?? null,
+            dueDate: date,
+            dueTime: t?.dueTime ?? null,
+          },
+    },
+    enabledRules,
+    now
+  );
 }
 
 // The row lock serializes double submits and coordinates with link and worker locks.
@@ -279,7 +305,8 @@ export async function changeRecovery(
   actor: Actor,
   raw: RecoveryInput,
   restore: boolean,
-  db: PrismaClient = getRecoveryPrisma()
+  db: PrismaClient = getRecoveryPrisma(),
+  options?: { now?: Date }
 ) {
   owner(actor);
   const parsed = command.safeParse(raw);
@@ -291,7 +318,8 @@ export async function changeRecovery(
   try {
     return await db.$transaction(
       async (tx) => {
-        await assertWritesAllowedInTx(tx, { blockInRestoreMode: true });
+        const now = options?.now ?? new Date();
+        await assertWritesAllowedInTx(tx, { now, blockInRestoreMode: true });
         const [row] = await tx.$queryRaw<{ version: number; hidden: boolean }[]>`
         SELECT version, trashed_at IS NOT NULL AS hidden FROM ${table} WHERE id=${id} FOR UPDATE`;
         if (!row) block('تعذر العثور على السجل.');
@@ -307,9 +335,9 @@ export async function changeRecovery(
         if (row.hidden !== restore || row.version !== version)
           block('تم تعديل هذا البند من شاشة أخرى. حدّث الصفحة قبل المتابعة.');
         await validateEntry(tx, kind, id, restore);
-        if (!restore) await reminders(tx, kind, id, false, actor.id);
+        if (!restore) await reminders(tx, kind, id, false, actor.id, now);
         const data = {
-          trashedAt: restore ? null : new Date(),
+          trashedAt: restore ? null : now,
           trashedById: restore ? null : actor.id,
           trashReason: restore ? null : reason!,
           version: { increment: 1 },
@@ -336,7 +364,7 @@ export async function changeRecovery(
             await tx.deadline.update(args);
             break;
         }
-        if (restore) await reminders(tx, kind, id, true, actor.id);
+        if (restore) await reminders(tx, kind, id, true, actor.id, now);
         await recordAuditEvent(tx, {
           userId: actor.id,
           action: restore ? 'RESTORE_ENTRY' : 'MARK_MISTAKEN_ENTRY',

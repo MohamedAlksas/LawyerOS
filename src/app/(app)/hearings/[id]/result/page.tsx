@@ -3,7 +3,9 @@ import { notFound, redirect } from 'next/navigation';
 import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
-import { getHearingPageData } from '@/modules/scheduling/hearing-service';
+import { getHearingPageData, listHearingsForProceeding } from '@/modules/scheduling/hearing-service';
+import type { DuplicateHearingCandidate } from '@/components/hearings/hearing-ui-types';
+import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { listDocuments } from '@/modules/documents/document-service';
 import type { LinkableDocumentRow } from '@/modules/documents/document-types';
 import { mapLinkableDocumentSummary, type LinkableDocumentSummary } from '@/modules/scheduling/hearing-types';
@@ -64,15 +66,41 @@ export default async function HearingResultPage({ params, searchParams }: Hearin
       ? (latestResult.decisionDocument as LinkableDocumentRow | null | undefined)
       : null;
   const dateIso = hearing.hearingDate.toISOString().slice(0, 10);
+  const serverCairoToday = getCairoTodayDateString();
+
+  let otherScheduledHearings: DuplicateHearingCandidate[] = [];
+  try {
+    const proceedingHearings = await listHearingsForProceeding(actor, hearing.proceedingId);
+    otherScheduledHearings = proceedingHearings
+      .filter((h) => h.id !== hearing.id && h.status === 'SCHEDULED')
+      .map((h) => ({
+        id: h.id,
+        proceedingId: h.proceedingId,
+        hearingDate: h.hearingDate,
+        hearingTime: h.hearingTime ?? null,
+        status: h.status,
+      }));
+  } catch {
+    otherScheduledHearings = [];
+  }
+  const nextDateIso = nextHearing ? nextHearing.hearingDate.toISOString().slice(0, 10) : null;
+  const nextHearingDuplicateDateWarning =
+    nextHearing && nextHearing.status === 'SCHEDULED' && nextDateIso
+      ? otherScheduledHearings.some((h) => h.id !== nextHearing.id && h.hearingDate === nextDateIso)
+      : false;
 
   let availableDocuments: LinkableDocumentSummary[] = [];
   let documentsLoadError: string | undefined;
+  let documentsOverflow = false;
+  let totalMatterDocuments = 0;
   if (canReadDocuments) {
     try {
       const docsRes = await listDocuments(actor, {
         matterId: hearing.proceeding.matterId,
         limit: 100,
       });
+      documentsOverflow = docsRes.total > docsRes.documents.length;
+      totalMatterDocuments = docsRes.total;
       availableDocuments = docsRes.documents
         .filter(
           (d) =>
@@ -120,10 +148,17 @@ export default async function HearingResultPage({ params, searchParams }: Hearin
       canReadDocuments={canReadDocuments}
       availableDocuments={availableDocuments}
       documentsLoadError={documentsLoadError}
+      documentsOverflow={documentsOverflow}
+      totalMatterDocuments={totalMatterDocuments}
+      serverCairoToday={serverCairoToday}
+      otherScheduledHearings={otherScheduledHearings}
       returnTo={safeReturnTo}
       history={hearing.results.map(({ revision, decisionText, correctionReason }) => ({ revision, decisionText, correctionReason }))}
       nextHearing={nextHearing && {
-        id: nextHearing.id, date: nextHearing.hearingDate.toISOString().slice(0, 10), status: nextHearing.status,
+        id: nextHearing.id,
+        date: nextDateIso!,
+        status: nextHearing.status,
+        duplicateDateWarning: nextHearingDuplicateDateWarning,
       }}
       latestResult={
         latestResult

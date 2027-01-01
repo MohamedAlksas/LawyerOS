@@ -343,14 +343,14 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
 
     const hA1 = await scheduleHearing(owner, {
       proceedingId: proceedingA1Id,
-      hearingDate: formatCairoOffsetYmd(30),
+      hearingDate: formatCairoOffsetYmd(-5),
       idempotencyKey: crypto.randomUUID(),
     });
     hearingA1Id = hA1.id;
 
     const hA2 = await scheduleHearing(owner, {
       proceedingId: proceedingA2Id,
-      hearingDate: formatCairoOffsetYmd(45),
+      hearingDate: formatCairoOffsetYmd(-4),
       idempotencyKey: crypto.randomUUID(),
     });
     hearingA2Id = hA2.id;
@@ -978,7 +978,7 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
     });
     const disposableHearing = await scheduleHearing(owner, {
       proceedingId: disposableProc.id,
-      hearingDate: formatCairoOffsetYmd(25),
+      hearingDate: formatCairoOffsetYmd(-3),
       idempotencyKey: crypto.randomUUID(),
     });
     createdHearingIds.push(disposableHearing.id);
@@ -2045,7 +2045,7 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
     });
     const hearingA1Target = await scheduleHearing(owner, {
       proceedingId: proceedingA1Id,
-      hearingDate: formatCairoOffsetYmd(32),
+      hearingDate: formatCairoOffsetYmd(-2),
       idempotencyKey: crypto.randomUUID(),
     });
     createdHearingIds.push(hearingA1Alt.id, hearingA1Target.id);
@@ -2407,7 +2407,7 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
 
     const hArch = await scheduleHearing(owner, {
       proceedingId: proceedingA1Id,
-      hearingDate: formatCairoOffsetYmd(33),
+      hearingDate: formatCairoOffsetYmd(-1),
       idempotencyKey: crypto.randomUUID(),
     });
     createdHearingIds.push(hArch.id);

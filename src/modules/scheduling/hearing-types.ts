@@ -86,6 +86,10 @@ export function validateAndNormalizeHearingTime(val: string | null | undefined):
   return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`;
 }
 
+export function isFutureHearingDate(hearingDateYmd: string, cairoTodayYmd: string): boolean {
+  return Boolean(hearingDateYmd && cairoTodayYmd && hearingDateYmd > cairoTodayYmd);
+}
+
 export interface HearingDTO {
   id: string;
   proceedingId: string;

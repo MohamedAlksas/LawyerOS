@@ -7,6 +7,7 @@ import { assertWritesAllowed, assertWritesAllowedInTx } from '@/modules/operatio
 import { recordAuditEvent } from '@/lib/audit';
 import {
   formatUtcDateToIsoDate,
+  getCairoTodayDateString,
   parseCalendarDateToUtcDate,
   validateOptionalCalendarTime,
 } from '@/lib/cairo-date';
@@ -46,6 +47,7 @@ import {
   MatterArchivedError,
   ProceedingArchivedError,
   UnauthorizedError,
+  isFutureHearingDate,
   validateAndNormalizeHearingTime,
   scheduleHearingSchema,
   recordHearingResultSchema,
@@ -482,6 +484,7 @@ export async function scheduleHearing(
         proceedingId: input.proceedingId,
         hearingDate: hearingDateUtc,
         status: 'SCHEDULED',
+        trashedAt: null,
       },
     });
     const duplicateWarning = Boolean(existingSameDay);
@@ -549,7 +552,8 @@ export async function scheduleHearing(
 
 export async function recordHearingResult(
   actor: Actor,
-  rawInput: RecordHearingResultInput
+  rawInput: RecordHearingResultInput,
+  options?: { now?: Date }
 ): Promise<RecordHearingResultResult> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
   await assertWritesAllowed();
@@ -652,6 +656,18 @@ export async function recordHearingResult(
       throw new UnsupportedTransitionError(`لا يمكن تسجيل نتيجة لجلسة غير مجدولة (الحالة الحالية: ${hearing.status}).`);
     }
 
+    const txNow = options?.now ?? new Date();
+    const cairoToday = getCairoTodayDateString(txNow);
+    const persistedHearingDate = formatUtcDateToIsoDate(hearing.hearingDate);
+    if (persistedHearingDate && isFutureHearingDate(persistedHearingDate, cairoToday)) {
+      throw new SchedulingValidationError(
+        'لا يمكن تسجيل نتيجة جلسة لم يحن موعدها بعد؛ يجب أن يكون تاريخ الجلسة اليوم أو سابقاً بتوقيت القاهرة.',
+        {
+          hearingDate: 'لا يمكن تسجيل نتيجة لجلسة في تاريخ مستقبلي قبل موعدها.',
+        }
+      );
+    }
+
     if (input.decisionDocumentId) {
       await assertLinkableDocument(tx, input.decisionDocumentId, {
         kind: 'MATTER',
@@ -676,7 +692,7 @@ export async function recordHearingResult(
     });
 
     // 3. Create HearingResult
-    const recordedAt = new Date();
+    const recordedAt = txNow;
     const hearingResult = await tx.hearingResult.create({
       data: {
         hearingId: hearing.id,
@@ -767,7 +783,8 @@ export async function recordHearingResult(
             recipientUserId: actor.id,
           },
         },
-        enabledHearingRules
+        enabledHearingRules,
+        txNow
       );
 
       const nextSameDay = await tx.hearing.findFirst({
@@ -776,6 +793,7 @@ export async function recordHearingResult(
           proceedingId: hearing.proceedingId,
           hearingDate: nextDateUtc,
           status: 'SCHEDULED',
+          trashedAt: null,
         },
         select: { id: true },
       });
@@ -843,7 +861,8 @@ export async function recordHearingResult(
                 recipientUserId: actor.id,
               },
             },
-            enabledTaskRules
+            enabledTaskRules,
+            txNow
           );
         }
         createdTasksDTO.push(mapTaskToDTO(task));
@@ -1376,6 +1395,7 @@ export async function rescheduleHearing(
         proceedingId: hearing.proceedingId,
         hearingDate: newDateUtc,
         status: 'SCHEDULED',
+        trashedAt: null,
       },
       select: { id: true },
     });
@@ -1584,7 +1604,7 @@ export async function listHearingsForProceeding(
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
 
   const hearings = await prisma.hearing.findMany({
-    where: { proceedingId },
+    where: { proceedingId, trashedAt: null },
     include: {
       proceeding: {
         include: { court: true },

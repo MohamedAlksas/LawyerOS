@@ -31,6 +31,7 @@ import {
   rescheduleHearing,
   listHearingsForProceeding,
 } from '@/modules/scheduling';
+import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
 import {
   createSyntheticActor,
   setupTestEncryptionKeys,
@@ -129,9 +130,16 @@ describe('Full-App Audit Integration Regressions', () => {
       idempotencyKey: `aud-chain-p-${crypto.randomUUID()}`,
     });
 
+    const h1Date = formatCairoOffsetYmd(-20);
+    const h2Date = formatCairoOffsetYmd(-10);
+    const h3Date = formatCairoOffsetYmd(-5);
+    const h4Date = formatCairoOffsetYmd(0);
+    const movedTaskDueDate = formatCairoOffsetYmd(-1);
+    const h5Date = formatCairoOffsetYmd(15);
+
     const h1 = await scheduleHearing(actor, {
       proceedingId: proc.id,
-      hearingDate: '2027-04-01',
+      hearingDate: h1Date,
       idempotencyKey: `aud-chain-h1-${crypto.randomUUID()}`,
     });
     createdHearingIds.push(h1.id);
@@ -141,7 +149,7 @@ describe('Full-App Audit Integration Regressions', () => {
       expectedVersion: h1.version,
       decisionText: 'تأجيل لتقديم حافظة مستندات',
       nextDateDisposition: 'KNOWN',
-      nextHearingDate: '2027-04-15',
+      nextHearingDate: h2Date,
       tasks: [
         { title: 'تقديم حافظة المستندات الأصلية' },
         { title: 'مهمة أرشيفية قديمة' },
@@ -161,7 +169,7 @@ describe('Full-App Audit Integration Regressions', () => {
     const r23 = await rescheduleHearing(actor, {
       hearingId: h2.id,
       expectedVersion: h2.version,
-      newHearingDate: '2027-04-22',
+      newHearingDate: h3Date,
       reason: 'تأجيل إداري أول',
       idempotencyKey: `aud-chain-r23-${crypto.randomUUID()}`,
     });
@@ -178,9 +186,9 @@ describe('Full-App Audit Integration Regressions', () => {
     const r34 = await rescheduleHearing(actor, {
       hearingId: h3.id,
       expectedVersion: h3.version,
-      newHearingDate: '2027-05-03',
+      newHearingDate: h4Date,
       reason: 'تعديل الموعد ونقل المهمة',
-      taskChanges: [{ taskId: createdTask.id, expectedVersion: createdTask.version, dueDate: '2027-04-30' }],
+      taskChanges: [{ taskId: createdTask.id, expectedVersion: createdTask.version, dueDate: movedTaskDueDate }],
       idempotencyKey: `aud-chain-r34-${crypto.randomUUID()}`,
     });
     const h4 = r34.replacementHearing;
@@ -188,7 +196,7 @@ describe('Full-App Audit Integration Regressions', () => {
 
     const movedTask = await prisma.task.findUniqueOrThrow({ where: { id: createdTask.id } });
     expect(movedTask.hearingId).toBe(h4.id);
-    expect(movedTask.dueDate?.toISOString().slice(0, 10)).toBe('2027-04-30');
+    expect(movedTask.dueDate?.toISOString().slice(0, 10)).toBe(movedTaskDueDate);
 
     // Complete H4 -> H5 with a new task T2 and confirm unmovedOlderTask (on H1) does not leak across H4 -> H5
     const h4Result = await recordHearingResult(actor, {
@@ -196,7 +204,7 @@ describe('Full-App Audit Integration Regressions', () => {
       expectedVersion: h4.version,
       decisionText: 'تأجيل ثانٍ لاستكمال المستندات',
       nextDateDisposition: 'KNOWN',
-      nextHearingDate: '2027-05-20',
+      nextHearingDate: h5Date,
       tasks: [{ title: 'متابعة القرار الأحدث' }],
       idempotencyKey: `aud-chain-r45-${crypto.randomUUID()}`,
     });
