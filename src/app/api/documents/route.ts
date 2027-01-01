@@ -52,6 +52,7 @@ export async function GET(request: Request) {
     const actor = await requireDocumentActor(request, 'READ_DOCUMENTS');
     const sp = new URL(request.url).searchParams;
     const matterId = getSingleQueryParam(sp, 'matterId');
+    const decisionForHearingId = getSingleQueryParam(sp, 'decisionForHearingId');
     const partyId = getSingleQueryParam(sp, 'partyId');
     const proceedingId = getSingleQueryParam(sp, 'proceedingId');
     const hearingId = getSingleQueryParam(sp, 'hearingId');
@@ -63,6 +64,7 @@ export async function GET(request: Request) {
 
     const data = await listDocuments(actor, {
       ...(matterId ? { matterId } : {}),
+      ...(decisionForHearingId !== null ? { decisionForHearingId } : {}),
       ...(partyId ? { partyId } : {}),
       ...(proceedingId ? { proceedingId } : {}),
       ...(hearingId ? { hearingId } : {}),

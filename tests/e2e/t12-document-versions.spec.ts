@@ -688,7 +688,7 @@ test.describe('T12 E2E: Document Versions, Paper Originals, Links & Search', () 
     const localPartyIds: string[] = [];
     const localDocIds: string[] = [];
     const currentYear = String(getCairoYear());
-    const futureHearingYmd = formatCairoOffsetYmd(30);
+    const futureHearingYmd = formatCairoOffsetYmd(0);
     const futureDueDateYmd = formatCairoOffsetYmd(45);
 
     try {

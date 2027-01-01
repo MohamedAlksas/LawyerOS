@@ -240,3 +240,80 @@ export function formatRecordResultSummary(params: {
   }
   return 'ستُحفظ النتيجة بدون جلسة قادمة، وبدون مهام متابعة';
 }
+
+export interface DuplicateHearingCandidate {
+  id: string;
+  proceedingId?: string;
+  hearingDate: string;
+  hearingTime?: string | null;
+  status: HearingStatus;
+}
+
+/**
+ * Finds other SCHEDULED hearings in the same proceeding on the exact same strict calendar date.
+ */
+export function findSameDayScheduledDuplicates(
+  candidates: ReadonlyArray<DuplicateHearingCandidate>,
+  params: { proceedingId: string; targetDate: string; excludeHearingId?: string }
+): DuplicateHearingCandidate[] {
+  const targetDate = params.targetDate.trim();
+  if (!targetDate || !validateStrictCalendarDate(targetDate)) {
+    return [];
+  }
+  return candidates.filter((candidate) => {
+    if (candidate.status !== 'SCHEDULED') return false;
+    if (candidate.proceedingId !== undefined && candidate.proceedingId !== params.proceedingId) {
+      return false;
+    }
+    if (params.excludeHearingId && candidate.id === params.excludeHearingId) {
+      return false;
+    }
+    return candidate.hearingDate.trim() === targetDate;
+  });
+}
+
+/**
+ * Natural Egyptian Arabic pre-save notice when another scheduled hearing exists on the same date.
+ */
+export function formatDuplicateDatePreWarning(
+  dateYmd: string,
+  matches: ReadonlyArray<DuplicateHearingCandidate> | { count: number; time: string | null }
+): string {
+  const dateLabel = formatHearingDateDisplay(dateYmd);
+  const count = 'count' in matches ? matches.count : matches.length;
+  if (count === 1) {
+    const rawTime = ('count' in matches ? matches.time : matches[0]?.hearingTime)?.trim();
+    const timeNote = rawTime ? ` (${formatHearingTimeDisplay(rawTime)})` : '';
+    return `تنبيه: توجد جلسة مجدولة أخرى في هذا القيد بتاريخ ${dateLabel}${timeNote}. يمكنك المتابعة والحفظ إذا كان تسجيل جلسة ثانية في نفس اليوم مقصوداً.`;
+  }
+  const countLabel =
+    count === 2 ? 'جلستان مجدولتان أخريان' : `${count} جلسات مجدولة أخرى`;
+  return `تنبيه: توجد ${countLabel} في هذا القيد بتاريخ ${dateLabel}. يمكنك المتابعة والحفظ إذا كان تسجيل جلسة إضافية في نفس اليوم مقصوداً.`;
+}
+
+/**
+ * Natural Egyptian Arabic post-save confirmation + same-day duplicate warning.
+ */
+export function formatDuplicateDateSavedWarning(
+  dateYmd: string,
+  mode: 'schedule' | 'reschedule' | 'nextHearing'
+): string {
+  const dateLabel = formatHearingDateDisplay(dateYmd);
+  if (mode === 'reschedule') {
+    return `تم تعديل موعد الجلسة بنجاح — تنبيه: توجد جلسة مجدولة أخرى في نفس اليوم (${dateLabel}) لهذا القيد.`;
+  }
+  if (mode === 'nextHearing') {
+    return `تم حفظ النتيجة والجلسة القادمة بنجاح — تنبيه: توجد جلسة مجدولة أخرى في نفس اليوم (${dateLabel}) لهذا القيد.`;
+  }
+  return `تمت جدولة الجلسة بنجاح — تنبيه: توجد جلسة مجدولة أخرى في نفس اليوم (${dateLabel}) لهذا القيد.`;
+}
+
+/**
+ * Returns true when a YYYY-MM-DD hearing date is strictly after Cairo today (YYYY-MM-DD).
+ */
+export function isHearingDateInFutureCairo(
+  hearingDateYmd: string,
+  cairoTodayYmd: string
+): boolean {
+  return Boolean(hearingDateYmd && cairoTodayYmd && hearingDateYmd > cairoTodayYmd);
+}

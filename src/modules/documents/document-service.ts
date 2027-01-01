@@ -2395,6 +2395,30 @@ export async function listDocuments(
   }
 
   const andClauses: Prisma.DocumentWhereInput[] = [];
+  if (parsed.decisionForHearingId) {
+    assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+    if (!parsed.matterId || parsed.includeArchived) {
+      throw new DocumentValidationError('يجب تحديد ملف القضية واستبعاد المستندات المؤرشفة.');
+    }
+    const hearing = await db.hearing.findFirst({
+      where: {
+        id: parsed.decisionForHearingId,
+        trashedAt: null,
+        proceeding: {
+          matterId: parsed.matterId, archivedAt: null, trashedAt: null,
+          matter: { archivedAt: null, trashedAt: null, status: { not: 'ARCHIVED' } },
+        },
+      },
+      select: { proceedingId: true },
+    });
+    if (!hearing) throw new DocumentValidationError('الجلسة غير متاحة في هذا الملف.');
+    // Filter before counting and paging so unrelated documents never displace decisions.
+    andClauses.push(
+      { currentVersion: { is: { uploadStatus: 'READY', scanStatus: { in: ['CLEAN', 'NOT_SCANNED_POLICY'] } } } },
+      { OR: [{ proceedingId: null }, { proceedingId: hearing.proceedingId }] },
+      { OR: [{ hearingId: null }, { hearingId: parsed.decisionForHearingId }] },
+    );
+  }
   if (!parsed.includeArchived) {
     andClauses.push({
       archivedAt: null,

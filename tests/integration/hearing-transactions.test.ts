@@ -13,6 +13,8 @@ import {
   getHearing,
   SchedulingValidationError,
 } from '@/modules/scheduling';
+import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
+import { registerT20BHearingRecoveryIntegrationSuite } from '../helpers/t20-b-hearing-recovery-suite';
 import {
   createSyntheticActor,
   cleanupPartyFixtures,
@@ -124,20 +126,24 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
   });
 
   it('T08-TC-02: Atomically record adjournment result, next hearing, 2 tasks, audit, and reminder work', async () => {
-    // 1. Scheduled hearing on 2027-01-12
+    const origDate = formatCairoOffsetYmd(-10);
+    const nextDate = formatCairoOffsetYmd(18);
+    const movedDate = formatCairoOffsetYmd(28);
+    const movedTaskDueDate = formatCairoOffsetYmd(26);
+
+    // 1. Scheduled hearing on origDate (past relative to Cairo today)
     const originalHearing = await scheduleHearing(actor, {
       proceedingId: testProceedingId,
-      hearingDate: '2027-01-12',
+      hearingDate: origDate,
       hearingTime: '10:00',
       hearingPurpose: 'تقديم المذكرات الختامية',
       idempotencyKey: `sched_tc02_${crypto.randomUUID()}`,
     });
     expect(originalHearing.status).toBe('SCHEDULED');
-    expect(originalHearing.hearingDate).toBe('2027-01-12');
+    expect(originalHearing.hearingDate).toBe(origDate);
 
-    // 2. Record result «تأجيل لتقديم مذكرة» with next hearing 2027-02-09 and 2 tasks
+    // 2. Record result «تأجيل لتقديم مذكرة» with next hearing and 2 tasks
     const decisionText = 'تأجيل لتقديم مذكرة والرد على دفاع الخصم';
-    const nextDate = '2027-02-09';
     const tasks = [
       { title: 'إعداد مسودة مذكرة الدفاع في الدفوع الشكلية', priority: 'HIGH' as const },
       { title: 'استخراج شهادة رسمية من جدول المحكمة', priority: 'NORMAL' as const },
@@ -155,10 +161,10 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
       idempotencyKey: idemKey,
     });
 
-    // Verify original completed on Jan 12 (calendar day is unchanged!)
+    // Verify original completed on origDate (calendar day is unchanged!)
     const updatedOriginal = await getHearing(actor, originalHearing.id);
     expect(updatedOriginal.status).toBe('COMPLETED');
-    expect(updatedOriginal.hearingDate).toBe('2027-01-12');
+    expect(updatedOriginal.hearingDate).toBe(origDate);
 
     // Verify linked next hearing created for Feb 9
     expect(result.nextHearing).toBeDefined();
@@ -214,15 +220,15 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
     expect(tasksForNext?.map(({ id }) => id)).toEqual(expect.arrayContaining(createdTasks.map(({ id }) => id)));
     const [selected, unchanged] = createdTasks;
     const move = {
-      hearingId: scheduled.id, expectedVersion: scheduled.version, newHearingDate: '2027-02-19',
+      hearingId: scheduled.id, expectedVersion: scheduled.version, newHearingDate: movedDate,
       reason: 'تعديل موعد الجلسة وإحدى المهام', idempotencyKey: crypto.randomUUID(),
-      taskChanges: [{ taskId: selected.id, expectedVersion: selected.version, dueDate: '2027-02-17' }],
+      taskChanges: [{ taskId: selected.id, expectedVersion: selected.version, dueDate: movedTaskDueDate }],
     };
     const moved = await rescheduleHearing(actor, move);
     expect(await rescheduleHearing(actor, move)).toEqual(moved);
     const updated = await prisma.task.findUniqueOrThrow({ where: { id: selected.id } });
     expect(updated.hearingId).toBe(moved.replacementHearing.id);
-    expect(updated.dueDate?.toISOString().slice(0, 10)).toBe('2027-02-17');
+    expect(updated.dueDate?.toISOString().slice(0, 10)).toBe(movedTaskDueDate);
     expect(await prisma.task.findUniqueOrThrow({ where: { id: unchanged.id } })).toEqual(unchanged);
   });
 
@@ -230,7 +236,7 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
     // 1. Create hearing
     const hearing = await scheduleHearing(actor, {
       proceedingId: testProceedingId,
-      hearingDate: '2027-02-15',
+      hearingDate: formatCairoOffsetYmd(-9),
       idempotencyKey: `sched_tc03_${crypto.randomUUID()}`,
     });
 
@@ -240,7 +246,7 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
       expectedVersion: hearing.version,
       decisionText: 'تأجيل للاطلاع والمستندات',
       nextDateDisposition: 'KNOWN' as const,
-      nextHearingDate: '2027-03-15',
+      nextHearingDate: formatCairoOffsetYmd(19),
       tasks: [{ title: 'تصوير محضر الجلسة السابقة' }],
       idempotencyKey: idemKey,
     };
@@ -288,7 +294,7 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
   it.each(['task', 'audit_event'] as const)('T08-TC-04: Rolls back an injected %s write failure and retries unchanged', async (table) => {
     const hearing = await scheduleHearing(actor, {
       proceedingId: testProceedingId,
-      hearingDate: '2027-03-20',
+      hearingDate: formatCairoOffsetYmd(table === 'task' ? -8 : -7),
       idempotencyKey: crypto.randomUUID(),
     });
     const payload = {
@@ -296,7 +302,7 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
       expectedVersion: hearing.version,
       decisionText: 'قرار تجريبي لفحص التراجع الكامل',
       nextDateDisposition: 'KNOWN' as const,
-      nextHearingDate: '2027-04-20',
+      nextHearingDate: formatCairoOffsetYmd(table === 'task' ? 20 : 21),
       tasks: [{ title: 'متابعة القرار التجريبي' }],
       idempotencyKey: crypto.randomUUID(),
     };
@@ -342,10 +348,12 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
   });
 
   it('T08-TC-05: Concurrency conflict rejection and result correction with history preservation', async () => {
+    const origDate = formatCairoOffsetYmd(-6);
+    const nextDate = formatCairoOffsetYmd(25);
     // 1. Setup hearing viewed by two sessions with version 1
     const hearing = await scheduleHearing(actor, {
       proceedingId: testProceedingId,
-      hearingDate: '2027-05-15',
+      hearingDate: origDate,
       idempotencyKey: `sched_tc05_${crypto.randomUUID()}`,
     });
     expect(hearing.version).toBe(1);
@@ -356,7 +364,7 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
       expectedVersion: 1,
       decisionText,
       nextDateDisposition: 'KNOWN' as const,
-      nextHearingDate: '2027-06-15',
+      nextHearingDate: nextDate,
       tasks: [{ title: 'متابعة الجلسة' }],
     };
     const submissions = await Promise.allSettled([
@@ -386,7 +394,7 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
       correctionReason,
       decisionText: correctedDecision,
       nextDateDisposition: 'KNOWN',
-      nextHearingDate: '2027-06-15',
+      nextHearingDate: nextDate,
       idempotencyKey: `correct_tc05_${crypto.randomUUID()}`,
     });
 
@@ -406,13 +414,17 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
     expect(allResults[1].supersedesResultId).toBe(allResults[0].id);
     const linked = await prisma.hearingLink.findFirstOrThrow({ where: { fromHearingId: hearing.id, relation: 'ADJOURNED_TO' }, include: { toHearing: true } });
     expect(linked.toHearingId).toBe(session1Res.nextHearing?.id);
-    expect(linked.toHearing.hearingDate.toISOString().slice(0, 10)).toBe('2027-06-15');
+    expect(linked.toHearing.hearingDate.toISOString().slice(0, 10)).toBe(nextDate);
   });
 
   it('T08-R3: recordHearingResult persists dueTime and rescheduleHearing carries IN_PROGRESS task while clearing dueTime when dueDate is null', async () => {
+    const origDate = formatCairoOffsetYmd(-5);
+    const nextDate = formatCairoOffsetYmd(30);
+    const taskDueDate = formatCairoOffsetYmd(22);
+    const movedDate = formatCairoOffsetYmd(44);
     const hOrig = await scheduleHearing(actor, {
       proceedingId: testProceedingId,
-      hearingDate: '2027-07-01',
+      hearingDate: origDate,
       idempotencyKey: `sched_r3_${crypto.randomUUID()}`,
     });
 
@@ -421,11 +433,11 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
       expectedVersion: hOrig.version,
       decisionText: 'تأجيل مع تحديد موعد ومهمة بوقت محدد',
       nextDateDisposition: 'KNOWN',
-      nextHearingDate: '2027-08-01',
+      nextHearingDate: nextDate,
       tasks: [
         {
           title: 'مراجعة حافظة المستندات قبل الجلسة',
-          dueDate: '2027-07-20',
+          dueDate: taskDueDate,
           dueTime: '14:30',
         },
       ],
@@ -436,7 +448,7 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
     const createdTask = await prisma.task.findUniqueOrThrow({
       where: { id: recorded.taskIds[0] },
     });
-    expect(createdTask.dueDate?.toISOString().slice(0, 10)).toBe('2027-07-20');
+    expect(createdTask.dueDate?.toISOString().slice(0, 10)).toBe(taskDueDate);
     expect(createdTask.dueTime).toBe('14:30');
 
     const inProgressTask = await prisma.task.update({
@@ -447,7 +459,7 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
     const moved = await rescheduleHearing(actor, {
       hearingId: recorded.nextHearing!.id,
       expectedVersion: recorded.nextHearing!.version,
-      newHearingDate: '2027-08-15',
+      newHearingDate: movedDate,
       reason: 'نقل الجلسة مع مسح تاريخ استحقاق المهمة الجارية',
       taskChanges: [
         {
@@ -471,7 +483,7 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
   it('recordHearingResult returns dueTime on TaskDTO and rescheduleHearing rejects duplicate taskId entries with SchedulingValidationError', async () => {
     const hearing = await scheduleHearing(actor, {
       proceedingId: testProceedingId,
-      hearingDate: '2027-09-01',
+      hearingDate: formatCairoOffsetYmd(-4),
       idempotencyKey: `sched_dup_${crypto.randomUUID()}`,
     });
 
@@ -480,11 +492,11 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
       expectedVersion: hearing.version,
       decisionText: 'تأجيل مع مهمة بوقت استحقاق محدد',
       nextDateDisposition: 'KNOWN' as const,
-      nextHearingDate: '2027-10-01',
+      nextHearingDate: formatCairoOffsetYmd(35),
       tasks: [
         {
           title: 'إيداع مذكرة الرد قبل الجلسة',
-          dueDate: '2027-09-25',
+          dueDate: formatCairoOffsetYmd(32),
           dueTime: '11:45',
         },
       ],
@@ -505,11 +517,11 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
       rescheduleHearing(actor, {
         hearingId: nextHearing.id,
         expectedVersion: nextHearing.version,
-        newHearingDate: '2027-10-15',
+        newHearingDate: formatCairoOffsetYmd(49),
         reason: 'محاولة تكرار نفس المهمة في إعادة الجدولة',
         taskChanges: [
-          { taskId, expectedVersion: 1, dueDate: '2027-10-10' },
-          { taskId, expectedVersion: 1, dueDate: '2027-10-12' },
+          { taskId, expectedVersion: 1, dueDate: formatCairoOffsetYmd(46) },
+          { taskId, expectedVersion: 1, dueDate: formatCairoOffsetYmd(48) },
         ],
         idempotencyKey: `resched_dup_${crypto.randomUUID()}`,
       })
@@ -523,7 +535,7 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
   });
 
   it('preserves summary/attendance/notes when omitted on correctHearingResult, sets duplicateDateWarning on same-day nextHearing, and replays multi-task result idempotently', async () => {
-    const sameDayTargetDate = '2027-12-20';
+    const sameDayTargetDate = formatCairoOffsetYmd(55);
     // Pre-existing active SCHEDULED hearing on sameDayTargetDate in the same proceeding
     await scheduleHearing(actor, {
       proceedingId: testProceedingId,
@@ -533,7 +545,7 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
 
     const sourceHearing = await scheduleHearing(actor, {
       proceedingId: testProceedingId,
-      hearingDate: '2027-11-15',
+      hearingDate: formatCairoOffsetYmd(-3),
       idempotencyKey: `sched_multi_task_${crypto.randomUUID()}`,
     });
 
@@ -548,8 +560,8 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
       nextDateDisposition: 'KNOWN' as const,
       nextHearingDate: sameDayTargetDate,
       tasks: [
-        { title: 'مهمة أولى: استخراج شهادة', dueDate: '2027-12-05', dueTime: '10:00' },
-        { title: 'مهمة ثانية: سداد رسم', dueDate: '2027-12-10', dueTime: '12:30' },
+        { title: 'مهمة أولى: استخراج شهادة', dueDate: formatCairoOffsetYmd(40), dueTime: '10:00' },
+        { title: 'مهمة ثانية: سداد رسم', dueDate: formatCairoOffsetYmd(45), dueTime: '12:30' },
       ],
       idempotencyKey: multiTaskKey,
     };
@@ -582,3 +594,5 @@ describe('T08 Integration Tests: Hearing Transactions & Atomicity', () => {
     expect(corrected.notes).toBe('ملاحظات خاصة محفوظة عبر المراجعات');
   });
 });
+
+registerT20BHearingRecoveryIntegrationSuite();
