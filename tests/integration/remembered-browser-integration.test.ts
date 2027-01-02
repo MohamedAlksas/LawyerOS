@@ -200,8 +200,8 @@ async function applyAllMigrations(pool: import('pg').Pool) {
     .readdirSync(migrationsDir)
     .filter((n) => fs.existsSync(path.join(migrationsDir, n, 'migration.sql')))
     .sort();
-  expect(names.length).toBe(56);
-  expect(names.at(-1)).toBe('20261230000000_t20_reversible_entries');
+  expect(names.length).toBe(57);
+  expect(names.at(-1)).toBe('20270102000000_team_identity');
   const client = await pool.connect();
   try {
     for (const name of names) {

@@ -10,6 +10,7 @@ import { createPrismaPgAdapter } from './prisma-pg-adapter';
 import { getDbPool, registerDbPoolCloseHook } from './db';
 import { getEnv, getPasskeyConfig, parseTrustedProxyIps } from './env';
 import { stripCookiesByName } from '@/modules/identity/cookie-header';
+import { isLegacyRole } from '@/modules/identity/types';
 
 declare global {
   var __lawoffice_prisma: PrismaClient | undefined;
@@ -173,6 +174,16 @@ function createAuthInstance() {
       transaction: true,
     }),
     secret: env.BETTER_AUTH_SECRET,
+    databaseHooks: {
+      session: {
+        create: {
+          before: async ({ userId }) => {
+            const principal = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
+            if (!isLegacyRole(principal?.role)) return false;
+          },
+        },
+      },
+    },
     baseURL: env.BETTER_AUTH_URL,
     trustedOrigins: Array.from(getTrustedOrigins()),
     // Session revocation and sensitive 2FA management endpoints are blocked or exposed through audited application flows.

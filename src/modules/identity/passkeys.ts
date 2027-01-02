@@ -295,12 +295,13 @@ export function verifyPasskeyAssertionServerSide(input: {
 export async function getSessionFreshnessInfo(
   sessionId: string,
   userId: string,
-  now: Date = new Date()
+  now: Date = new Date(),
+  client?: Prisma.TransactionClient,
 ): Promise<{ isFresh: boolean; createdAt: Date; freshUntil: Date | null } | null> {
   if (sessionId.startsWith('rb:')) {
     return { isFresh: false, createdAt: now, freshUntil: null };
   }
-  const prisma = getPrismaClient();
+  const prisma = client ?? getPrismaClient();
   const session = await prisma.session.findFirst({
     where: { id: sessionId, userId },
     select: {

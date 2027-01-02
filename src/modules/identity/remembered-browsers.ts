@@ -6,7 +6,7 @@ import { recordAuditEvent } from '@/lib/audit';
 import { authorize } from './authorize';
 import { isAccountLocked, isTwoFactorLocked } from './lockout';
 import { MAX_SESSION_LIFETIME_MS, REMEMBERED_BROWSER_LIFETIME_MS } from './session-limits';
-import { Actor, AuthorizationError, UserRole } from './types';
+import { Actor, AuthorizationError, UserRole, isLegacyRole } from './types';
 
 export const REMEMBERED_BROWSER_COOKIE_HTTP = 'lawoffice.remembered_browser';
 export const REMEMBERED_BROWSER_COOKIE_HTTPS = '__Secure-lawoffice.remembered_browser';
@@ -549,6 +549,7 @@ export async function issueRememberedBrowser(
     if (!user) {
       throw new Error('Cannot issue remembered browser for missing user');
     }
+    if (!isLegacyRole(user.role)) throw new Error('Account unavailable');
 
     if (user.role === 'OWNER' || user.twoFactorEnabled === true) {
       const tf = await tx.twoFactor.findFirst({
@@ -681,6 +682,7 @@ export async function validateRememberedBrowserFromHeaders(
     return null;
   }
 
+  if (!isLegacyRole(grant.user.role)) return null;
   const tfRecord = grant.user.twoFactors?.[0];
   if (grant.user.role === 'OWNER' && grant.user.twoFactorEnabled !== true) {
     return null;
@@ -762,7 +764,7 @@ export async function resumeSessionForRememberedBrowser(
       FOR UPDATE
     `;
     const user = userRows[0];
-    if (!user) {
+    if (!user || !isLegacyRole(user.role)) {
       return null;
     }
 

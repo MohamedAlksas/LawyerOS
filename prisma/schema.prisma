@@ -9,6 +9,7 @@ generator client {
 enum UserRole {
   OWNER
   MAINTAINER
+  LAWYER
 }
 
 model User {
@@ -19,7 +20,8 @@ model User {
   image             String?
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
-  role              UserRole     @default(OWNER)
+  role              UserRole
+  teamMember        TeamMember?
   twoFactorEnabled  Boolean?     @default(false)
   credentialVersion Int          @default(1)
   sessions          Session[]
@@ -31,6 +33,52 @@ model User {
   importBatches      ImportBatch[]
 
   @@map("user")
+}
+
+enum TeamStatus {
+  INVITED
+  ACTIVE
+  SUSPENDED
+  REVOKED
+}
+
+model TeamMember {
+  id             String     @id @default(uuid())
+  userId         String?    @unique
+  user           User?      @relation(fields: [userId], references: [id], onDelete: Restrict)
+  email          String     @unique
+  name           String
+  status         TeamStatus @default(INVITED)
+  policy         Json
+  revision       Int        @default(1)
+  inviteHash     String?    @unique
+  inviteUntil    DateTime?  @db.Timestamptz(3)
+  pendingFactor  String?
+  attempts       Int        @default(0)
+  createdAt      DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime   @updatedAt @db.Timestamptz(3)
+  assignments    TeamAssignment[]
+
+  @@map("team_member")
+}
+
+model TeamAssignment {
+  id        String     @id @default(uuid())
+  memberId  String
+  member    TeamMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  matterId  String?
+  matter    Matter?    @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  hearingId String?
+  hearing   Hearing?   @relation(fields: [hearingId], references: [id], onDelete: Cascade)
+  taskId    String?
+  task      Task?      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  createdAt DateTime   @default(now()) @db.Timestamptz(3)
+
+  @@unique([matterId, memberId])
+  @@unique([hearingId, memberId])
+  @@unique([taskId, memberId])
+  @@index([memberId])
+  @@map("team_assignment")
 }
 
 model Session {
@@ -399,6 +447,7 @@ enum MigrationVerificationStatus {
 }
 
 model Matter {
+  teamAssignments TeamAssignment[]
   trashedAt    DateTime? @db.Timestamptz(3) @map("trashed_at")
   trashedById  String?   @map("trashed_by_id")
   trashReason  String?   @map("trash_reason")
@@ -735,6 +784,7 @@ enum ReminderDeliveryStatus {
 }
 
 model Hearing {
+  teamAssignments TeamAssignment[]
   trashedAt    DateTime? @db.Timestamptz(3) @map("trashed_at")
   trashedById  String?   @map("trashed_by_id")
   trashReason  String?   @map("trash_reason")
@@ -817,6 +867,7 @@ model HearingLink {
 }
 
 model Task {
+  teamAssignments TeamAssignment[]
   trashedAt    DateTime? @db.Timestamptz(3) @map("trashed_at")
   trashedById  String?   @map("trashed_by_id")
   trashReason  String?   @map("trash_reason")
@@ -1043,7 +1094,14 @@ enum UploadAttemptStatus {
   EXPIRED
 }
 
+enum TeamVisibility {
+  OWNER_ONLY
+  CONFIDENTIAL
+  SHARED
+}
+
 model Document {
+  teamVisibility TeamVisibility @default(OWNER_ONLY) @map("team_visibility")
   id               String                   @id @default(uuid()) @map("id")
   matterId         String?                  @map("matter_id")
   partyId          String?                  @map("party_id")

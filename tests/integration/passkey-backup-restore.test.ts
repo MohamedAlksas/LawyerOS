@@ -293,7 +293,7 @@ async function getAuthEndpoint(pathname: string, cookie?: string) {
   );
 }
 
-describe('Passkey backup & clean restore compatibility (56 migrations)', () => {
+describe('Passkey backup & clean restore compatibility (57 migrations)', () => {
   const savedEnv: Record<string, string | undefined> = {};
   const ownedEnvKeys = [
     'TEST_DATABASE_URL',
@@ -366,13 +366,17 @@ describe('Passkey backup & clean restore compatibility (56 migrations)', () => {
     srcDb = await createDedicatedTestDatabase();
     runPrismaMigrateDeploy(srcDb.url);
 
-    // Confirm all 56 migrations applied cleanly via prisma migrate deploy
+    // Confirm all 57 migrations applied cleanly via prisma migrate deploy
     const migCountRes = await srcDb.pool.query(
       `SELECT COUNT(*)::int AS cnt FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL AND "rolled_back_at" IS NULL`
     );
-    expect(migCountRes.rows[0]?.cnt).toBe(56);
+    expect(migCountRes.rows[0]?.cnt).toBe(57);
 
     const srcPrisma = new PrismaClient({ adapter: createPrismaPgAdapter(srcDb.url) });
+    await srcPrisma.teamMember.create({data:{
+      name:'Pending', email:'pending@example.test', policy:{}, inviteHash:randomUUID(),
+      inviteUntil:new Date(Date.now()+600000), pendingFactor:'synthetic',
+    }});
     const ownerId = randomUUID();
     const retainedTaskId = randomUUID();
     const partyId = randomUUID();
@@ -617,9 +621,9 @@ describe('Passkey backup & clean restore compatibility (56 migrations)', () => {
         drillId: `drill-passkey-${suffix}`,
       })) as Record<string, unknown>;
       expect(rstRes.ok).toBe(true);
-      expect(rstRes.originalSchemaMigrationCount).toBe(56);
-      expect(rstRes.destinationSchemaMigrationCount).toBe(56);
-      expect(rstRes.destinationLatestMigrationName).toBe('20261230000000_t20_reversible_entries');
+      expect(rstRes.originalSchemaMigrationCount).toBe(57);
+      expect(rstRes.destinationSchemaMigrationCount).toBe(57);
+      expect(rstRes.destinationLatestMigrationName).toBe('20270102000000_team_identity');
       expect(rstRes.revokedRememberedBrowsersCount).toBe(1);
     } finally {
       if (prevRestoreMode === undefined) delete process.env.RESTORE_MODE;
@@ -630,6 +634,13 @@ describe('Passkey backup & clean restore compatibility (56 migrations)', () => {
     const dstClient = new Client({ connectionString: restoreDbUrl });
     await dstClient.connect();
     try {
+      const invitation = await dstClient.query(
+        'SELECT status, "inviteHash", "inviteUntil", "pendingFactor" FROM team_member WHERE email=$1',
+        ['pending@example.test']
+      );
+      expect(invitation.rows).toEqual([{status:'REVOKED',inviteHash:null,inviteUntil:null,pendingFactor:null}]);
+      const privacy = await dstClient.query('SELECT team_visibility FROM document WHERE id=$1',[docId]);
+      expect(privacy.rows).toEqual([{team_visibility:'OWNER_ONLY'}]);
       const retained = await dstClient.query(
         'SELECT version, trashed_at IS NOT NULL AS hidden, trashed_by_id, trash_reason FROM task WHERE id = $1',
         [retainedTaskId]

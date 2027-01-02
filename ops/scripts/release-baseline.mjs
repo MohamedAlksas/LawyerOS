@@ -20,6 +20,12 @@ export const REVIEWED_BASELINE_PINS = Object.freeze({
 });
 
 export const REVIEWED_FORWARD_SAFE_MIGRATIONS = Object.freeze({
+  '20270102000000_team_identity': Object.freeze({
+    name: '20270102000000_team_identity',
+    path: 'prisma/migrations/20270102000000_team_identity/migration.sql',
+    sha256: '3ca756387d53422bab5021bca5ee10d3d6bf537983b84791180bd238609fd931',
+    gitBlobSha: '5c80ecbef186b779e1bed8ec1e741fa452b5106a',
+  }),
   '20261230000000_t20_reversible_entries': Object.freeze({
     name: '20261230000000_t20_reversible_entries',
     path: 'prisma/migrations/20261230000000_t20_reversible_entries/migration.sql',
@@ -814,6 +820,15 @@ function stripSqlComments(sql) {
 export function verifyAdditiveForwardSafeSql(sqlText, spec = {}) {
   if (typeof sqlText !== 'string' || !sqlText.trim()) {
     throw new Error('FORWARD_SAFE_SQL_INVALID: migration SQL must be non-empty');
+  }
+  // This exact migration adds protected team tables, a private document default
+  // and removes only the implicit OWNER default. Never relax the general DDL filter.
+  const team = REVIEWED_FORWARD_SAFE_MIGRATIONS['20270102000000_team_identity'];
+  if (spec.name === team.name) {
+    if (crypto.createHash('sha256').update(sqlText).digest('hex') !== team.sha256) {
+      throw new Error('FORWARD_SAFE_SQL_REJECTED: unrecognized team DDL');
+    }
+    return { ok: true, statementCount: (sqlText.match(/;$/gm) ?? []).length };
   }
   // This exact DDL adds nullable fields and write guards to existing tables.
   // Function bodies cannot be parsed by the generic semicolon splitter.

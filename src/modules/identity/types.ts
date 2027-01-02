@@ -1,16 +1,17 @@
 export type UserRole = 'OWNER' | 'MAINTAINER';
 
-export type Permission =
-  | 'READ_OPERATIONS'
-  | 'MANAGE_OPERATIONS'
-  | 'READ_CLIENT_DATA'
-  | 'WRITE_CLIENT_DATA'
-  | 'READ_FINANCE'
-  | 'WRITE_FINANCE'
-  | 'READ_DOCUMENTS'
-  | 'WRITE_DOCUMENTS'
-  | 'MANAGE_SECURITY'
-  | 'EXPORT_DATA';
+// A lawyer never inherits an existing broad Actor. Later scoped consumers
+// must opt in individually before the team rollout can be enabled.
+export function isLegacyRole(role: unknown): role is UserRole {
+  return role === 'OWNER' || role === 'MAINTAINER';
+}
+
+export const permissions = Object.freeze([
+  'READ_OPERATIONS', 'MANAGE_OPERATIONS', 'READ_CLIENT_DATA', 'WRITE_CLIENT_DATA',
+  'READ_FINANCE', 'WRITE_FINANCE', 'READ_DOCUMENTS', 'WRITE_DOCUMENTS',
+  'MANAGE_SECURITY', 'EXPORT_DATA',
+] as const);
+export type Permission = typeof permissions[number];
 
 export interface Actor {
   id: string;
