@@ -1,8 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { recordAuditEvent } from '@/lib/audit';
 import { AuthorizationError } from '../types';
 import { getSessionFreshnessInfo } from '../passkeys';
-import { PASSKEY_UV_SESSION_MARKER_PREFIX } from '../remembered-browsers';
+import {
+  doesCookieMatchGrantHash,
+  PASSKEY_UV_SESSION_MARKER_PREFIX,
+  TEAM_ADMISSION_PREFIX,
+} from '../remembered-browsers';
 import { INACTIVITY_TIMEOUT_MS, MAX_SESSION_LIFETIME_MS } from '../session-limits';
 import { requireTeam } from './gate';
 import {
@@ -16,12 +21,41 @@ import {
 import { TeamConflict } from './service';
 
 type Tx = Prisma.TransactionClient;
+type VerifiedSession = { userId: string; sessionId: string; headers?: Headers };
+
+// Call in the login transaction before committing a new session. A completed
+// password + TOTP proof can open an ordinary session but cannot extend step-up.
+export async function admitLawyerSession(tx: Tx, session: VerifiedSession) {
+  requireTeam();
+  const { userId, sessionId } = session;
+  const rows = await tx.$queryRaw<{ revision: number }[]>`
+    SELECT revision FROM team_member WHERE "userId"=${userId} AND status='ACTIVE' FOR UPDATE`;
+  if (rows.length !== 1) throw new AuthorizationError();
+  const current = await tx.session.findFirstOrThrow({
+    where: { id: sessionId, userId },
+    select: { credentialVersion: true, expiresAt: true, rememberedBrowserSession: true },
+  });
+  const now = new Date();
+  if (!current.rememberedBrowserSession && (await getSessionFreshnessInfo(sessionId, userId, now, tx))?.isFresh) {
+    await tx.verification.create({
+      data: {
+        id: randomUUID(),
+        identifier: TEAM_ADMISSION_PREFIX + sessionId,
+        value: JSON.stringify([userId, current.credentialVersion, rows[0].revision]),
+        expiresAt: current.expiresAt,
+      },
+    });
+  }
+  // Passkeys and remembered logins have their own proofs. Any failure rolls
+  // back issuance, including an attempt to register a fourth profile.
+  return lawyerScope(tx, session, rows[0].revision);
+}
 
 // Internal contract only. Bind to a verified server session before calling.
 // Do not deserialize userId, sessionId, domain, ownership or device facts from a client.
 export async function lawyerScope(
   tx: Tx,
-  session: { userId: string; sessionId: string },
+  session: VerifiedSession,
   expectedRevision?: number,
 ) {
   requireTeam();
@@ -67,14 +101,27 @@ export async function lawyerScope(
     grant &&
     (grant.revokedAt ||
       grant.userId !== userId ||
+      !doesCookieMatchGrantHash(session.headers, grant.tokenHash) ||
+      (grant.authMethod !== 'password_totp' && grant.authMethod !== 'passkey_uv') ||
       grant.expiresAt <= now ||
       grant.credentialVersion !== current.credentialVersion)
   )
     throw new AuthorizationError();
   const passkey = await tx.verification.findFirst({
-    where: { identifier: PASSKEY_UV_SESSION_MARKER_PREFIX + sessionId, expiresAt: { gt: now } },
+    where: { identifier: PASSKEY_UV_SESSION_MARKER_PREFIX + sessionId, value: 'no-step-up', expiresAt: { gt: now } },
     select: { id: true },
   });
+  if (!grant && !passkey) {
+    const admission = await tx.verification.findFirst({
+      where: {
+        identifier: TEAM_ADMISSION_PREFIX + sessionId,
+        value: JSON.stringify([userId, current.credentialVersion, member.revision]),
+        expiresAt: { gt: now },
+      },
+      select: { id: true },
+    });
+    if (!admission) throw new AuthorizationError();
+  }
   // Count each trusted browser once, plus active ordinary logins without a
   // grant. Multiple unlinked sessions are conservatively separate profiles.
   const trusted = await tx.rememberedBrowser.count({

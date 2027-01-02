@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, it, expect, vi } from 'vitest';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -12,7 +12,12 @@ import { enrollLawyer } from '@/modules/identity/team/enrollment';
 import { presetPolicy } from '@/modules/identity/team/policy';
 import { type Actor, AuthorizationError } from '@/modules/identity/types';
 import { POST } from '@/app/api/team/route';
-import { lawyerScope } from '@/modules/identity/team/access';
+import { admitLawyerSession, lawyerScope } from '@/modules/identity/team/access';
+import {
+  hashRememberedBrowserToken,
+  REMEMBERED_BROWSER_COOKIE_HTTP,
+  REMEMBERED_BROWSER_COOKIE_HTTPS,
+} from '@/modules/identity/remembered-browsers';
 
 vi.mock('@/modules/identity/team/gate', () => ({ requireTeam: () => {}, teamEnabled: () => true }));
 
@@ -165,6 +170,17 @@ it('consumes the correct invitation and TOTP once then invalidates only this law
     });
   const active = await session();
   const key = { userId: user.id, sessionId: active.id };
+  await expect(db.$transaction((tx) => lawyerScope(tx, key))).rejects.toThrow(AuthorizationError);
+  await expect(db.$transaction((tx) => admitLawyerSession(tx, key))).rejects.toThrow(AuthorizationError);
+  await recordStrongAuthProof(db, {
+    ...key,
+    credentialVersion: user.credentialVersion,
+    method: 'password_totp',
+    verifiedAt: new Date(),
+    freshUntil: new Date(Date.now() + 540000),
+  });
+  await db.$transaction((tx) => admitLawyerSession(tx, key));
+  await db.verification.deleteMany({ where: { identifier: 'strong-auth-proof:' + active.id } });
   const matter = await db.matter.create({
     data: {
       kind: 'LITIGATION',
@@ -179,26 +195,54 @@ it('consumes the correct invitation and TOTP once then invalidates only this law
     const scope = await lawyerScope(tx, key, 2);
     const item = await scope.forMatter(matter.id, 'office');
     item.assert('M01');
+    expect(item.fields.identity).toBe(false);
     expect(() => item.assert('R07')).toThrow(AuthorizationError);
     const privateItem = await scope.forMatter(matter.id, 'financial');
     expect(() => privateItem.assert('M01')).toThrow(AuthorizationError);
   });
   await expect(db.$transaction((tx) => lawyerScope(tx, key, 1))).rejects.toThrow(TeamConflict);
-  await db.rememberedBrowser.create({
+  const browserToken = randomBytes(32).toString('base64url');
+  const grant = await db.rememberedBrowser.create({
     data: {
       id: randomUUID(),
-      tokenHash: randomUUID(),
+      tokenHash: hashRememberedBrowserToken(browserToken),
       userId: user.id,
       deviceLabel: 'test',
       authMethod: 'password_totp',
       expiresAt: new Date(Date.now() + 3600000),
     },
   });
+  const linked = await session();
+  await db.rememberedBrowserSession.create({
+    data: { sessionId: linked.id, rememberedBrowserId: grant.id },
+  });
+  const linkedKey = { ...key, sessionId: linked.id };
+  await expect(db.$transaction((tx) => lawyerScope(tx, linkedKey))).rejects.toThrow(AuthorizationError);
+  const cookieName = process.env.BETTER_AUTH_URL?.startsWith('https:')
+    ? REMEMBERED_BROWSER_COOKIE_HTTPS
+    : REMEMBERED_BROWSER_COOKIE_HTTP;
+  const headers = new Headers({ cookie: cookieName + '=' + browserToken });
+  await db.$transaction((tx) => lawyerScope(tx, { ...linkedKey, headers }));
+
+  const signInWithPasskey = () =>
+    db.$transaction(async (tx) => {
+      const id = randomUUID();
+      const expiresAt = new Date(Date.now() + 3600000);
+      await tx.session.create({ data: { id, token: randomUUID(), userId: user.id, expiresAt } });
+      await tx.verification.create({
+        data: { id: randomUUID(), identifier: 'passkey-uv-session:' + id, value: 'no-step-up', expiresAt },
+      });
+      await admitLawyerSession(tx, { userId: user.id, sessionId: id });
+    });
+  await signInWithPasskey();
+  await expect(signInWithPasskey()).rejects.toThrow(AuthorizationError);
+  expect(await db.session.count({ where: { userId: user.id } })).toBe(3);
   const update = { memberId, revision: 2, operation: 'policy', policy: presetPolicy('reader') };
   const edits = await Promise.allSettled([manageTeam(owner, update), manageTeam(owner, update)]);
   expect(edits.filter((e) => e.status === 'fulfilled')).toHaveLength(1);
   await expect(db.$transaction((tx) => lawyerScope(tx, key))).rejects.toThrow(AuthorizationError);
   expect(await db.session.count({ where: { userId: user.id } })).toBe(0);
+  expect(await db.verification.count({ where: { identifier: 'team-session-admission:' + active.id } })).toBe(0);
   expect(await db.rememberedBrowser.count({ where: { userId: user.id, revokedAt: null } })).toBe(0);
   await session();
   await manageTeam(owner, { memberId, revision: 3, operation: 'suspend' });

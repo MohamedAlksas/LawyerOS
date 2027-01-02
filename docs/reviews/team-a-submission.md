@@ -23,3 +23,9 @@ Use the reviewed SHA linked to this PR. Do not enable team access on this branch
 ## Verification
 
 Synthetic PostgreSQL upgrade from the main schema, explicit-role check, concurrent invitation and policy claims, owner isolation, revocation, protected defaults, scope and restore guards. The GitHub shard plan discovers tests/integration/team/a/lifecycle.test.ts. See the PR for results against the latest revision. No live users, messages, deployments or production storage involved.
+
+## Session and parallel test handoff
+
+Call admitLawyerSession inside the future authenticated login transaction before committing a session. It locks membership, checks proof and enforces the profile limit. Subsequent calls to lawyerScope require a matching ordinary admission, a verified passkey marker or the corresponding trusted-browser cookie and active grant. The admission cannot satisfy a fresh-proof challenge. The login adapter remains closed. Synthetic proof fixtures exercise all three paths and fourth-profile rollback without a live browser or authenticator.
+
+A owns .github/scripts/ci-test-plan.mjs and its test. The original 63 suites and A's lifecycle suite are pinned. Additional integration tests under tests/integration/team/b/ through tests/integration/team/g/ receive the standard initial weight. Both shard inventories must still match discovery exactly. Each workstream must verify its own test appears in the generated plan.

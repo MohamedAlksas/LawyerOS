@@ -323,7 +323,7 @@ export async function getSessionFreshnessInfo(
     return null;
   }
   const createdAt = new Date(session.createdAt);
-  if (await isPasskeyUvSession(sessionId)) {
+  if (await isPasskeyUvSession(sessionId, client)) {
     return { isFresh: false, createdAt, freshUntil: null };
   }
 

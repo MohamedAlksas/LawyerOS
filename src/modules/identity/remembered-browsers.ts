@@ -15,6 +15,7 @@ export const REMEMBERED_BROWSER_COOKIE_NAMES: ReadonlySet<string> = new Set([
   REMEMBERED_BROWSER_COOKIE_HTTPS,
 ]);
 export const PASSKEY_UV_SESSION_MARKER_PREFIX = 'passkey-uv-session:';
+export const TEAM_ADMISSION_PREFIX = 'team-session-admission:';
 export const REMEMBERED_BROWSER_MFA_INTENT_PREFIX = '2fa-remember-browser-';
 const STRONG_AUTH_PROOF_PREFIX = 'strong-auth-proof:';
 
@@ -340,6 +341,7 @@ export async function deleteSessionMarkers(
   const identifiers = validIds.flatMap((sid) => [
     `${STRONG_AUTH_PROOF_PREFIX}${sid}`,
     `${PASSKEY_UV_SESSION_MARKER_PREFIX}${sid}`,
+    `${TEAM_ADMISSION_PREFIX}${sid}`,
   ]);
   await client.verification.deleteMany({
     where: { identifier: { in: identifiers } },
@@ -1372,8 +1374,8 @@ export async function clearPasskeyUvSessionMarker(
   });
 }
 
-export async function isPasskeyUvSession(sessionId: string): Promise<boolean> {
-  const prisma = getPrismaClient();
+export async function isPasskeyUvSession(sessionId: string, client?: Prisma.TransactionClient): Promise<boolean> {
+  const prisma = client ?? getPrismaClient();
   const row = await prisma.verification.findFirst({
     where: { identifier: `${PASSKEY_UV_SESSION_MARKER_PREFIX}${sessionId}` },
     select: { id: true },
