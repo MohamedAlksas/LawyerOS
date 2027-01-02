@@ -23,6 +23,7 @@ export const INTEGRATION_BASELINE_WEIGHTS = Object.freeze({
   'tests/integration/http-origin-matrix.test.ts': 31,
   'tests/integration/matter-migration-upgrade.test.ts': 24,
   'tests/integration/auth-integration.test.ts': 23,
+  'tests/integration/team/a/lifecycle.test.ts': INTEGRATION_DEFAULT_WEIGHT, // Initial estimate.
   'tests/integration/party-migration-upgrade.test.ts': 10,
   'tests/integration/t10-reminders-worker.test.ts': 9,
   'tests/integration/passkey-backup-restore.test.ts': 9,

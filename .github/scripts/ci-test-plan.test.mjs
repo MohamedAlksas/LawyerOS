@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import {
   DEFAULT_REPO_ROOT,
+  INTEGRATION_BASELINE_WEIGHTS,
   INTEGRATION_DEFAULT_WEIGHT,
   buildPlaywrightListEnv,
   compareCanonicalIdSets,
@@ -129,18 +130,28 @@ function makePwReport({ rootDir = '/repo/tests/e2e', specs, errors = [], stats =
 
 test('real repo integration discovery partitions into two balanced disjoint shards', () => {
   const discovered = discoverIntegrationFiles(DEFAULT_REPO_ROOT);
-  assert.equal(discovered.length, 63);
-
+  // Keep the pinned inventory intact. Parallel workstreams can add their own
+  // suites without competing to edit this file or skipping the CLI checks.
+  const pinned = Object.keys(INTEGRATION_BASELINE_WEIGHTS).sort();
+  assert.equal(pinned.length, 64);
+  assert.ok(pinned.includes('tests/integration/team/a/lifecycle.test.ts'));
+  const additional = discovered.filter((file) => !pinned.includes(file));
+  for (const file of additional) assert.match(file, /^tests\/integration\/team\/[b-g]\//);
+  assert.deepEqual(discovered, [...pinned, ...additional].sort());
+  const baseline = verifyIntegrationEquivalence({ files: pinned, totalShards: 2 });
+  assert.equal(baseline.ok, true);
+  assert.equal(baseline.totalEstimatedSeconds, 1032);
+  assert.equal(baseline.balanceRatio, 1);
+  assert.deepEqual(baseline.shards, [
+    { shard: 1, fileCount: 30, estimatedSeconds: 516 },
+    { shard: 2, fileCount: 34, estimatedSeconds: 516 },
+  ]);
   const eq = verifyIntegrationEquivalence({ repoRoot: DEFAULT_REPO_ROOT, totalShards: 2 });
   assert.equal(eq.ok, true);
-  assert.equal(eq.discoveredCount, 63);
-  assert.deepEqual(eq.unknownWeightFiles, []);
-  assert.equal(eq.totalEstimatedSeconds, 1022);
-  assert.equal(eq.balanceRatio, 1);
-  assert.deepEqual(eq.shards, [
-    { shard: 1, fileCount: 30, estimatedSeconds: 511 },
-    { shard: 2, fileCount: 33, estimatedSeconds: 511 },
-  ]);
+  assert.equal(eq.discoveredCount, discovered.length);
+  assert.deepEqual(eq.unknownWeightFiles, additional);
+  assert.equal(eq.totalEstimatedSeconds, 1032 + additional.length * INTEGRATION_DEFAULT_WEIGHT);
+  assert.ok(eq.balanceRatio <= 1.02);
 
   const cliEq = runCli(['verify-integration-equivalence', '--total=2']);
   assert.equal(cliEq.status, 0, cliEq.stderr);
@@ -153,8 +164,8 @@ test('real repo integration discovery partitions into two balanced disjoint shar
 
   const s1Files = s1.stdout.trim().split('\n');
   const s2Files = s2.stdout.trim().split('\n');
-  assert.equal(s1Files.length, 30);
-  assert.equal(s2Files.length, 33);
+  assert.equal(s1Files.length, eq.shards[0].fileCount);
+  assert.equal(s2Files.length, eq.shards[1].fileCount);
   const union = [...new Set([...s1Files, ...s2Files])].sort();
   assert.deepEqual(union, discovered);
   assert.equal(s1Files.length + s2Files.length, discovered.length);

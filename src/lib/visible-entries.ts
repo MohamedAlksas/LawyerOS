@@ -4,6 +4,10 @@ const recoverable = new Set(['Matter', 'Party', 'Proceeding', 'Hearing', 'Task',
 // Prisma 7 ships a slim runtime model without isList. Keep the list cardinalities
 // explicit and check them against the schema in the regression suite.
 export const collectionKeys = new Set([
+  'TeamMember.assignments',
+  'Matter.teamAssignments',
+  'Hearing.teamAssignments',
+  'Task.teamAssignments',
   'User.sessions',
   'User.accounts',
   'User.twoFactors',

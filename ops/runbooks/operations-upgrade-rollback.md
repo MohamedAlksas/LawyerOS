@@ -130,3 +130,9 @@ For coordinated `pg_dump` + immutable-file manifest + `BackupFilePin` + client-s
 ## Reversible entries (56)
 
 Migration `20261230000000_t20_reversible_entries` adds nullable lifecycle fields, partial indexes and write guards. Upgrade in an isolated restore first. Verify office visibility, retained records, versions, audit and reminder state. An older runtime cannot filter retained rows. Do not point it at a database with hidden entries. Roll back via a separately verified, compatible restore after owner reconciliation. Never remove lifecycle columns or reset data to downgrade.
+
+## Team identity (57)
+
+Migration `20270102000000_team_identity` adds an explicit LAWYER role, memberships, scoped assignments and an owner-only document default. It removes only the implicit OWNER default. Existing accounts keep their roles. Verify the current owner, bootstrap binding, MFA, trusted credentials, scanner pairing and document visibility on an isolated copy. The team gate remains closed. Restore revokes pending invitations and enrollment material along with pre-restore sessions.
+
+Block a downgrade to any release that does not understand existing principals or protected records. Keep the gate closed and use a reviewed forward repair or a separately verified compatible restore with owner reconciliation. Never change roles, reinstate the OWNER default or remove access controls to make rollback succeed.

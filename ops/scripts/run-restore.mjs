@@ -1762,6 +1762,15 @@ export async function runCleanRestore(opts) {
         revokedRememberedBrowsersCount = delRb.rowCount ?? 0;
       }
       await client.query(`DELETE FROM "verification"`);
+      // A backup can contain half-finished enrollment. Never restore a bearer
+      // invitation or its pending TOTP setup, even if the link has time left.
+      const team = await client.query("SELECT to_regclass('public.team_member') AS table_name");
+      if (team.rows[0]?.table_name) {
+        await client.query(`UPDATE public.team_member
+          SET status='REVOKED', "inviteHash"=NULL, "inviteUntil"=NULL, "pendingFactor"=NULL,
+              revision=revision+1, "updatedAt"=NOW()
+          WHERE status='INVITED'`);
+      }
       await client.query(`UPDATE "user" SET "credentialVersion" = "credentialVersion" + 1`);
 
       // 5h. Only AFTER all original 52-migration validations pass, run bounded destination-only forward-safe upgrade

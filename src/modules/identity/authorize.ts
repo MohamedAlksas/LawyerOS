@@ -1,4 +1,4 @@
-import { Actor, Permission, AuthorizationError } from './types';
+import { Actor, Permission, AuthorizationError, permissions } from './types';
 
 /**
  * Checks whether the given actor is authorized for the requested permission.
@@ -13,7 +13,7 @@ export function authorize(actor: Actor, permission: Permission): boolean {
   }
 
   if (actor.role === 'OWNER') {
-    return true;
+    return permissions.includes(permission);
   }
 
   if (actor.role === 'MAINTAINER') {

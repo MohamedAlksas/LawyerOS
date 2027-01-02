@@ -308,6 +308,27 @@ export async function verifySchemaEquivalence(
 ): Promise<{ equivalent: boolean; errors: string[] }> {
   const errors: string[] = [];
 
+  // The pre-team baseline and the upgraded schema have different, strict
+  // role contracts. Never infer the release from the columns being audited.
+  const migTableRes = await client.query(`
+    SELECT to_regclass('public._prisma_migrations') IS NOT NULL AS has_migrations_table;
+  `);
+  let teamApplied = false;
+  if (migTableRes.rows[0]?.has_migrations_table) {
+    const team = await client.query(`
+      SELECT checksum, finished_at FROM public."_prisma_migrations"
+      WHERE migration_name = '20270102000000_team_identity' AND rolled_back_at IS NULL
+    `);
+    if (team.rows.length) {
+      const checksum = '3ca756387d53422bab5021bca5ee10d3d6bf537983b84791180bd238609fd931';
+      if (team.rows.length !== 1 || !team.rows[0].finished_at || team.rows[0].checksum !== checksum) {
+        errors.push('Invalid team identity migration history');
+      } else {
+        teamApplied = true;
+      }
+    }
+  }
+
   // 1. Enum UserRole (verified in public namespace with exact value set)
   const enumRes = await client.query(`
     SELECT
@@ -322,7 +343,7 @@ export async function verifySchemaEquivalence(
     ORDER BY e.enumsortorder;
   `);
   const foundEnumLabels = enumRes.rows.map((r: { enumlabel: string }) => r.enumlabel);
-  const expectedEnumLabels = ['OWNER', 'MAINTAINER'];
+  const expectedEnumLabels = teamApplied ? ['OWNER', 'MAINTAINER', 'LAWYER'] : ['OWNER', 'MAINTAINER'];
   if (enumRes.rows.length === 0) {
     errors.push("Missing enum type 'UserRole' in schema 'public'");
   } else {
@@ -390,7 +411,7 @@ export async function verifySchemaEquivalence(
     'user.image': { type: 'text', nullable: 'YES', baseType: 'text', typeType: 'b', typeNamespace: 'pg_catalog', hasDefault: false },
     'user.createdAt': { type: 'timestamp without time zone', nullable: 'NO', baseType: 'timestamp', typeType: 'b', typeNamespace: 'pg_catalog', datetimePrecision: 3, hasDefault: true, defaultValidator: isStrictCurrentTimestamp, expectedDefaultDesc: 'CURRENT_TIMESTAMP' },
     'user.updatedAt': { type: 'timestamp without time zone', nullable: 'NO', baseType: 'timestamp', typeType: 'b', typeNamespace: 'pg_catalog', datetimePrecision: 3, hasDefault: false },
-    'user.role': { type: 'USER-DEFINED', nullable: 'NO', udt: 'UserRole', baseType: 'UserRole', typeType: 'e', typeNamespace: 'public', hasDefault: true, defaultValidator: isStrictOwnerEnum, expectedDefaultDesc: "'OWNER'::\"UserRole\"" },
+    'user.role': { type: 'USER-DEFINED', nullable: 'NO', udt: 'UserRole', baseType: 'UserRole', typeType: 'e', typeNamespace: 'public', hasDefault: !teamApplied, defaultValidator: isStrictOwnerEnum, expectedDefaultDesc: "'OWNER'::\"UserRole\"" },
     'user.twoFactorEnabled': { type: 'boolean', nullable: 'YES', baseType: 'bool', typeType: 'b', typeNamespace: 'pg_catalog', hasDefault: true, defaultValidator: isStrictFalse, expectedDefaultDesc: 'false' },
     'user.credentialVersion': { type: 'integer', nullable: 'NO', baseType: 'int4', typeType: 'b', typeNamespace: 'pg_catalog', hasDefault: true, defaultValidator: isStrictOne, expectedDefaultDesc: '1' },
 
@@ -1112,9 +1133,6 @@ export async function verifySchemaEquivalence(
     ? fs.readFileSync(auditHardeningMigrationPath, 'utf8')
     : null;
   let auditHardeningApplied = false;
-  const migTableRes = await client.query(`
-    SELECT to_regclass('public._prisma_migrations') IS NOT NULL AS has_migrations_table;
-  `);
   if (Boolean(migTableRes.rows[0]?.has_migrations_table)) {
     const hardeningAppliedRes = await client.query(`
       SELECT 1

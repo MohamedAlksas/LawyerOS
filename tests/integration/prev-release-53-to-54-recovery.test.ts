@@ -72,6 +72,7 @@ import {
 const REPO_ROOT = process.cwd();
 const PRISMA_CLI = path.resolve(REPO_ROOT, 'node_modules/prisma/build/index.js');
 const PASSKEY_MIGRATION = '20261227000000_add_passkey';
+const TEAM_MIGRATION = '20270102000000_team_identity';
 const RECOVERY_MIGRATION = '20261230000000_t20_reversible_entries';
 const REMEMBERED_BROWSER_MIGRATION = '20261229000000_add_remembered_browser';
 const MISMATCHED_GIT_REVISION = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -554,7 +555,7 @@ function deriveErrorCode(err: unknown): string {
   return idx > 0 ? msg.slice(0, idx).trim() : msg;
 }
 
-describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -> controlled upgrade -> 56 migrations', () => {
+describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -> controlled upgrade -> 57 migrations', () => {
   const ownedEnvKeys = [
     'TEST_DATABASE_URL',
     'DATABASE_URL',
@@ -612,7 +613,7 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
     }
   }, 60_000);
 
-  it('recovers authentic 53-migration 6c7730e backup intact, rejects bad cert/bundles, upgrades destination-only to 56, and completes passkey lifecycle', async () => {
+  it('recovers authentic 53-migration 6c7730e backup intact, rejects bad cert/bundles, upgrades destination-only to 57, and completes passkey lifecycle', async () => {
     const tag = `${process.pid % 100000}_${Date.now().toString(36)}`;
     const src53DbName = `lo_r201_src53_${tag}_test`;
     const dst53DbName = `lo_r201_dst53_${tag}_test`;
@@ -1097,17 +1098,11 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       fs.writeFileSync(path.join(srcReadyRoot, ver1Key), ver1Bytes);
       fs.writeFileSync(path.join(srcReadyRoot, ver2Key), ver2Bytes);
 
-      await srcPrisma.document.create({
-        data: {
-          id: docId,
-          matterId,
-          title: 'مذكرة متعددة الصفحات R201',
-          titleNormalized: 'مذكره متعدده الصفحات r201',
-          documentType: 'MEMORANDUM',
-          createdById: ownerId,
-          updatedById: ownerId,
-        },
-      });
+      // Use the historical schema. The current client supplies a visibility default added in 57.
+      await srcPrisma.$executeRaw`
+        INSERT INTO document (id, matter_id, title, title_normalized, document_type, created_by_id, updated_by_id)
+        VALUES (${docId}, ${matterId}, 'مذكرة متعددة الصفحات R201', 'مذكره متعدده الصفحات r201',
+                'MEMORANDUM', ${ownerId}, ${ownerId})`;
       await srcPrisma.documentVersion.createMany({
         data: [
           {
@@ -1141,6 +1136,7 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
         ],
       });
       await srcPrisma.document.update({
+        select: { id: true },
         where: { id: docId },
         data: { currentVersionId: ver2Id },
       });
@@ -1633,7 +1629,7 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       expect(certOk.buildArtifactSha256).toBe(histApp.releaseIdentity.buildArtifactSha256);
 
       // -----------------------------------------------------------------------
-      // Phase 3: R3-02 & R3-03 Real PostgreSQL Probes + Controlled Upgrade 53 -> 56
+      // Phase 3: R3-02 & R3-03 Real PostgreSQL Probes + Controlled Upgrade 53 -> 57
       // -----------------------------------------------------------------------
       const r302SecretPw = `SynthR302Secret_${randomBytes(6).toString('hex')}`;
       const dstParsed = new URL(dst53DbUrl);
@@ -1767,9 +1763,10 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
         PASSKEY_MIGRATION,
         REMEMBERED_BROWSER_MIGRATION,
         RECOVERY_MIGRATION,
+        TEAM_MIGRATION,
       ]);
-      expect(pendingPlan.expectedUpgradedCount).toBe(56);
-      expect(pendingPlan.expectedLatestMigrationName).toBe(RECOVERY_MIGRATION);
+      expect(pendingPlan.expectedUpgradedCount).toBe(57);
+      expect(pendingPlan.expectedLatestMigrationName).toBe(TEAM_MIGRATION);
 
       const upgRes = await runControlledDestinationUpgrade({
         targetDbUrl: dst53DbUrl,
@@ -1780,12 +1777,13 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       expect(upgRes.ok).toBe(true);
       expect(upgRes.originalSchemaMigrationCount).toBe(53);
       expect(upgRes.originalLatestMigrationName).toBe(PREV_RELEASE_6C7730E_LATEST_MIGRATION);
-      expect(upgRes.destinationSchemaMigrationCount).toBe(56);
-      expect(upgRes.destinationLatestMigrationName).toBe(RECOVERY_MIGRATION);
+      expect(upgRes.destinationSchemaMigrationCount).toBe(57);
+      expect(upgRes.destinationLatestMigrationName).toBe(TEAM_MIGRATION);
       expect(upgRes.appliedMigrations).toEqual([
         PASSKEY_MIGRATION,
         REMEMBERED_BROWSER_MIGRATION,
         RECOVERY_MIGRATION,
+        TEAM_MIGRATION,
       ]);
       expect(upgRes.destinationSchemaUpgraded).toBe(true);
       expect(upgRes.executionSourceBound).toBe(true);
@@ -1802,11 +1800,12 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       // -----------------------------------------------------------------------
       const dst54Check = await queryMigrationSummary(dst53DbUrl);
       const repoOrdered = readOrderedRepoMigrations(path.join(REPO_ROOT, 'prisma', 'migrations'));
-      expect(dst54Check.names).toHaveLength(56);
+      expect(dst54Check.names).toHaveLength(57);
       expect(dst54Check.incompleteCount).toBe(0);
       expect(dst54Check.names).toEqual(repoOrdered);
       expect(dst54Check.names[53]).toBe(PASSKEY_MIGRATION);
       expect(dst54Check.names[55]).toBe(RECOVERY_MIGRATION);
+      expect(dst54Check.names[56]).toBe(TEAM_MIGRATION);
       expect(dst54Check.names[54]).toBe(REMEMBERED_BROWSER_MIGRATION);
       expect(dst54Check.hasPasskeyTable).toBe(true);
 

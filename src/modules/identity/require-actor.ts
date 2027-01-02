@@ -1,5 +1,5 @@
 import { getAuth, getPrismaClient } from '@/lib/auth';
-import { Actor, AuthenticationError, Permission, UserRole } from './types';
+import { Actor, AuthenticationError, Permission, isLegacyRole } from './types';
 import { assertAuthorized } from './authorize';
 import {
   doesCookieMatchGrantHash,
@@ -24,7 +24,7 @@ async function resolveRememberedBrowserActor(
     return null;
   }
   const grant = await validateRememberedBrowserFromHeaders(headers, new Date(now));
-  if (!grant) {
+  if (!grant || !isLegacyRole(grant.role)) {
     return null;
   }
   const actor: Actor = {
@@ -143,6 +143,9 @@ export async function requireActor(options: RequireActorOptions = {}): Promise<A
     throw new AuthenticationError('UNAUTHENTICATED', 'المستخدم المرتبط بهذه الجلسة غير موجود.');
   }
 
+  if (!isLegacyRole(user.role)) {
+    throw new AuthenticationError('UNAUTHENTICATED', 'الحساب غير متاح.');
+  }
   // Mandatory MFA enforcement check (never bypassed by remembered browser):
   if (user.role === 'OWNER' && user.twoFactorEnabled !== true) {
     throw new AuthenticationError(
@@ -265,7 +268,7 @@ export async function requireActor(options: RequireActorOptions = {}): Promise<A
     id: user.id,
     name: user.name,
     email: user.email,
-    role: user.role as UserRole,
+    role: user.role,
     sessionId: session.id,
     twoFactorVerified: is2faEnabled ? Boolean(twoFactorRecord?.verified) : true,
     rememberedBrowserId: linkedGrantId,
