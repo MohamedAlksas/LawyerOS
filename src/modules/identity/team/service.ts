@@ -1,3 +1,4 @@
+import { deviceIdSchema, inventory, revokeProfile } from './profiles';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -13,6 +14,7 @@ const target = { memberId: z.uuid(), revision: z.number().int().positive() };
 export const address = z.string().trim().toLowerCase().pipe(z.email().max(254));
 export const commandSchema = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('list') }),
+  z.strictObject({ operation: z.literal('revokeDevice'), ...target, deviceId: deviceIdSchema }),
   z.strictObject({
     operation: z.literal('invite'),
     email: address,
@@ -150,22 +152,21 @@ export async function manageTeam(actor: Actor, input: unknown) {
     } else {
       if (!current.userId || current.userId === actor.id) throw new TeamConflict();
       if (op === 'sessions') {
-        const user = await tx.user.findUniqueOrThrow({
-          where: { id: current.userId },
-          select: {
-            role: true,
-            sessions: {
-              where: { expiresAt: { gt: new Date() } },
-              select: { createdAt: true, updatedAt: true, expiresAt: true },
-            },
-            rememberedBrowsers: {
-              where: { revokedAt: null, expiresAt: { gt: new Date() } },
-              select: { deviceLabel: true, lastUsedAt: true, expiresAt: true },
-            },
-          },
+        const { sessions, devices } = await inventory(tx, current.userId, new Date());
+        return { sessions, devices };
+      }
+      if (op === 'revokeDevice') {
+        if (!(await revokeProfile(tx, current.userId, cmd.deviceId, new Date())))
+          throw new TeamConflict();
+        await recordAuditEvent(tx, {
+          userId: actor.id,
+          entityType: 'TeamMember',
+          entityId: current.id,
+          action: 'TEAM_DEVICE_REVOKED',
+          requestId: randomUUID(),
+          changedFields: { deviceId: cmd.deviceId, revision: current.revision },
         });
-        if (user.role !== 'LAWYER') throw new AuthorizationError();
-        return { sessions: user.sessions, devices: user.rememberedBrowsers };
+        return { revoked: true };
       }
       if (op === 'policy') data.policy = cmd.policy;
       if (op === 'suspend' || op === 'resume') {

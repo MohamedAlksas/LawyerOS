@@ -14,7 +14,11 @@ import { enrollLawyer } from '@/modules/identity/team/enrollment';
 import { presetPolicy } from '@/modules/identity/team/policy';
 import { type Actor, AuthorizationError } from '@/modules/identity/types';
 import { POST } from '@/app/api/team/route';
-import { admitLawyerSession, lawyerScope } from '@/modules/identity/team/access';
+import {
+  admitLawyerSession,
+  lawyerScope,
+  recoverLawyerSession,
+} from '@/modules/identity/team/access';
 import {
   hashRememberedBrowserToken,
   REMEMBERED_BROWSER_COOKIE_HTTP,
@@ -91,12 +95,16 @@ it('checks the role contract against completed, pinned history and rejects a res
     expect((await verifySchemaEquivalence(client)).errors).toEqual([]);
     await client.query('BEGIN');
     await client.query(`ALTER TABLE "user" ALTER COLUMN role SET DEFAULT 'OWNER'`);
-    expect((await verifySchemaEquivalence(client)).errors.join(' ')).toContain("user.role' unexpected default");
+    expect((await verifySchemaEquivalence(client)).errors.join(' ')).toContain(
+      "user.role' unexpected default",
+    );
     await client.query('ROLLBACK');
     await client.query('BEGIN');
     await client.query(`UPDATE _prisma_migrations SET checksum='invalid'
       WHERE migration_name='20270102000000_team_identity'`);
-    expect((await verifySchemaEquivalence(client)).errors).toContain('Invalid team identity migration history');
+    expect((await verifySchemaEquivalence(client)).errors).toContain(
+      'Invalid team identity migration history',
+    );
   } finally {
     await client.query('ROLLBACK');
     await client.end();
@@ -190,9 +198,11 @@ it('consumes the correct invitation and TOTP once then invalidates only this law
       },
     });
   const active = await session();
-  const key = { userId: user.id, sessionId: active.id };
+  const key = { userId: user.id, sessionId: active.id, headers: new Headers() };
   await expect(db.$transaction((tx) => lawyerScope(tx, key))).rejects.toThrow(AuthorizationError);
-  await expect(db.$transaction((tx) => admitLawyerSession(tx, key))).rejects.toThrow(AuthorizationError);
+  await expect(db.$transaction((tx) => admitLawyerSession(tx, key))).rejects.toThrow(
+    AuthorizationError,
+  );
   await recordStrongAuthProof(db, {
     ...key,
     credentialVersion: user.credentialVersion,
@@ -200,7 +210,18 @@ it('consumes the correct invitation and TOTP once then invalidates only this law
     verifiedAt: new Date(),
     freshUntil: new Date(Date.now() + 540000),
   });
-  await db.$transaction((tx) => admitLawyerSession(tx, key));
+  const login = await db.$transaction((tx) => admitLawyerSession(tx, key));
+  const cookie = login.profileCookie!;
+  expect(cookie).toMatchObject({ httpOnly: true, sameSite: 'strict', path: '/' });
+  const profile = cookie.name + '=' + cookie.value;
+  await expect(db.$transaction((tx) => lawyerScope(tx, key))).rejects.toThrow(AuthorizationError);
+  key.headers.set('cookie', profile + 'x');
+  await expect(db.$transaction((tx) => lawyerScope(tx, key))).rejects.toThrow(AuthorizationError);
+  key.headers.set('cookie', profile);
+  await db.$transaction(async (tx) => {
+    const scope = await lawyerScope(tx, key);
+    scope.assertCanCreateMatter();
+  });
   await db.verification.deleteMany({ where: { identifier: 'strong-auth-proof:' + active.id } });
   const matter = await db.matter.create({
     data: {
@@ -238,32 +259,72 @@ it('consumes the correct invitation and TOTP once then invalidates only this law
     data: { sessionId: linked.id, rememberedBrowserId: grant.id },
   });
   const linkedKey = { ...key, sessionId: linked.id };
-  await expect(db.$transaction((tx) => lawyerScope(tx, linkedKey))).rejects.toThrow(AuthorizationError);
+  await expect(db.$transaction((tx) => lawyerScope(tx, linkedKey))).rejects.toThrow(
+    AuthorizationError,
+  );
   const cookieName = process.env.BETTER_AUTH_URL?.startsWith('https:')
     ? REMEMBERED_BROWSER_COOKIE_HTTPS
     : REMEMBERED_BROWSER_COOKIE_HTTP;
   const headers = new Headers({ cookie: cookieName + '=' + browserToken });
+  const trusted = await db.$transaction((tx) => admitLawyerSession(tx, { ...linkedKey, headers }));
+  const second = trusted.profileCookie!;
+  headers.set('cookie', headers.get('cookie') + '; ' + second.name + '=' + second.value);
   await db.$transaction((tx) => lawyerScope(tx, { ...linkedKey, headers }));
 
-  const signInWithPasskey = () =>
+  const signInWithPasskey = (headers?: Headers) =>
     db.$transaction(async (tx) => {
       const id = randomUUID();
       const expiresAt = new Date(Date.now() + 3600000);
       await tx.session.create({ data: { id, token: randomUUID(), userId: user.id, expiresAt } });
       await tx.verification.create({
-        data: { id: randomUUID(), identifier: 'passkey-uv-session:' + id, value: 'no-step-up', expiresAt },
+        data: {
+          id: randomUUID(),
+          identifier: 'passkey-uv-session:' + id,
+          value: 'no-step-up',
+          expiresAt,
+        },
       });
-      await admitLawyerSession(tx, { userId: user.id, sessionId: id });
+      await admitLawyerSession(tx, { userId: user.id, sessionId: id, headers });
+      return id;
     });
   await signInWithPasskey();
+  await signInWithPasskey(key.headers);
+  const sibling = await signInWithPasskey(headers);
+  const duplicate = new Headers({ cookie: profile + '; ' + profile });
+  await expect(signInWithPasskey(duplicate)).rejects.toThrow(AuthorizationError);
+  await expect(db.$transaction((tx) => lawyerScope(tx, { ...key, headers }))).rejects.toThrow(
+    AuthorizationError,
+  );
   await expect(signInWithPasskey()).rejects.toThrow(AuthorizationError);
+  expect(await db.session.count({ where: { userId: user.id } })).toBe(5);
+  const cmd = { memberId, revision: 2 };
+  const view = await manageTeam(owner, { ...cmd, operation: 'sessions' });
+  if (!('devices' in view) || !view.devices) throw new Error('inventory missing');
+  expect(view.devices).toHaveLength(3);
+  expect(view.sessions).toHaveLength(5);
+  expect(JSON.stringify(view)).not.toContain(browserToken);
+  expect(JSON.stringify(view)).not.toContain(second.value);
+  expect(JSON.stringify(view)).not.toContain(active.id);
+  const deviceId = view.devices.find((d) => d.remembered)!.deviceId;
+  const revokeDevice = { ...cmd, operation: 'revokeDevice', deviceId };
+  await expect(manageTeam(owner, { ...revokeDevice, revision: 1 })).rejects.toThrow(TeamConflict);
+  await expect(manageTeam(owner, { ...revokeDevice, deviceId: '0'.repeat(64) })).rejects.toThrow(
+    TeamConflict,
+  );
+  await manageTeam(owner, revokeDevice);
+  await expect(manageTeam(owner, revokeDevice)).rejects.toThrow(TeamConflict);
+  expect(await db.session.count({ where: { id: { in: [sibling, linked.id] } } })).toBe(0);
+  expect(await db.rememberedBrowser.count({ where: { id: grant.id, revokedAt: null } })).toBe(0);
   expect(await db.session.count({ where: { userId: user.id } })).toBe(3);
+  await db.$transaction((tx) => lawyerScope(tx, key));
   const update = { memberId, revision: 2, operation: 'policy', policy: presetPolicy('reader') };
   const edits = await Promise.allSettled([manageTeam(owner, update), manageTeam(owner, update)]);
   expect(edits.filter((e) => e.status === 'fulfilled')).toHaveLength(1);
   await expect(db.$transaction((tx) => lawyerScope(tx, key))).rejects.toThrow(AuthorizationError);
   expect(await db.session.count({ where: { userId: user.id } })).toBe(0);
-  expect(await db.verification.count({ where: { identifier: 'team-session-admission:' + active.id } })).toBe(0);
+  expect(
+    await db.verification.count({ where: { identifier: 'team-session-admission:' + active.id } }),
+  ).toBe(0);
   expect(await db.rememberedBrowser.count({ where: { userId: user.id, revokedAt: null } })).toBe(0);
   await session();
   await manageTeam(owner, { memberId, revision: 3, operation: 'suspend' });
@@ -317,3 +378,206 @@ it('rejects stale, cancelled, expired and exhausted invitations without creating
   });
   expect(await db.user.count({ where: { email } })).toBe(0);
 });
+
+async function enrollFixture() {
+  const email = randomUUID() + '@example.test';
+  const { memberId, token } = await issue(email);
+  const setup = await enrollLawyer({ operation: 'begin', email, token });
+  const code = await createOTP(base32.decode(setup.secret!), { digits: 6, period: 30 }).totp();
+  const password = randomUUID();
+  const result = await enrollLawyer({
+    operation: 'finish',
+    email,
+    token: setup.token,
+    code,
+    password,
+  });
+  const user = await db.user.findUniqueOrThrow({ where: { email } });
+  return { userId: user.id, memberId, password, codes: result.backupCodes! };
+}
+
+it('admits exactly one concurrent recovery, rejects forged evidence, blocks trust and never grants step-up', async () => {
+  const { userId, memberId, password, codes } = await enrollFixture();
+  const credentials = { password, code: codes[0] };
+  const grant = await db.rememberedBrowser.create({
+    data: {
+      id: randomUUID(),
+      userId,
+      tokenHash: randomUUID(),
+      deviceLabel: 'test',
+      authMethod: 'password_totp',
+      expiresAt: new Date(Date.now() + 3600000),
+    },
+  });
+  await expect(recoverLawyerSession(userId, { ...credentials, remember: true })).rejects.toThrow(
+    AuthorizationError,
+  );
+  await expect(
+    recoverLawyerSession(userId, { ...credentials, password: randomUUID() }),
+  ).rejects.toThrow(AuthorizationError);
+  expect(await db.session.count({ where: { userId } })).toBe(0);
+  const attempts = await Promise.allSettled([
+    recoverLawyerSession(userId, credentials),
+    recoverLawyerSession(userId, credentials),
+  ]);
+  const wins = attempts.filter((x) => x.status === 'fulfilled');
+  expect(wins).toHaveLength(1);
+  const { sessionId, profileCookie: cookie, token } = wins[0].value;
+  const blocked = { userId, sessionId };
+  await expect(db.$transaction((tx) => admitLawyerSession(tx, blocked))).rejects.toThrow(
+    AuthorizationError,
+  );
+  const headers = new Headers({ cookie: cookie!.name + '=' + cookie!.value });
+  await db.$transaction((tx) => lawyerScope(tx, { sessionId, userId, headers }));
+  expect(await db.session.count({ where: { userId } })).toBe(1);
+  expect(await db.rememberedBrowser.count({ where: { id: grant.id, revokedAt: null } })).toBe(0);
+  expect(
+    await db.verification.count({ where: { identifier: 'strong-auth-proof:' + sessionId } }),
+  ).toBe(0);
+  await expect(recoverLawyerSession(userId, credentials)).rejects.toThrow(AuthorizationError);
+  const events = await db.auditEvent.findMany({
+    where: { entityId: memberId, action: 'TEAM_RECOVERY_CODE_USED' },
+  });
+  expect(events).toHaveLength(1);
+  // The previous two replays count towards the five-attempt lock.
+  for (let i = 0; i < 3; i++)
+    await expect(recoverLawyerSession(userId, credentials)).rejects.toThrow(AuthorizationError);
+  await expect(recoverLawyerSession(userId, { password, code: codes[1] })).rejects.toThrow(
+    AuthorizationError,
+  );
+  expect(
+    (await db.twoFactor.findFirstOrThrow({ where: { userId } })).lockedUntil!.getTime(),
+  ).toBeGreaterThan(Date.now());
+  await db.twoFactor.updateMany({ where: { userId }, data: { lockedUntil: new Date(0) } });
+  for (const secret of [token, password, codes[0], cookie!.value])
+    expect(JSON.stringify(events).includes(secret)).toBe(false);
+  await manageTeam(owner, { operation: 'suspend', memberId, revision: 2 });
+  await expect(recoverLawyerSession(userId, { password, code: codes[1] })).rejects.toThrow(
+    AuthorizationError,
+  );
+}, 30000);
+
+it('authorizes creation without an existing matter and records only scoped, redacted entity changes atomically', async () => {
+  const { userId, memberId, password, codes } = await enrollFixture();
+  async function signIn(code: string) {
+    const login = await recoverLawyerSession(userId, { password, code });
+    const cookie = login.profileCookie!;
+    return {
+      userId,
+      sessionId: login.sessionId,
+      headers: new Headers({ cookie: cookie.name + '=' + cookie.value }),
+    };
+  }
+  const key = await signIn(codes[0]);
+  const audit = { createdById: userId, updatedById: userId };
+  const matter = await db.$transaction(async (tx) => {
+    const scope = await lawyerScope(tx, key);
+    scope.assertCanCreateMatter();
+    const created = await tx.matter.create({
+      data: { ...audit, fileCode: randomUUID(), kind: 'LITIGATION', title: 'اختبار' },
+    });
+    const item = await scope.forMatter(created.id, 'office');
+    expect(() => item.assert('M02')).toThrow(AuthorizationError);
+    await item.record({
+      action: 'M02',
+      entityId: created.id,
+      version: 1,
+      requestId: randomUUID(),
+      fields: ['title'],
+    });
+    return created;
+  });
+  const matterId = matter.id;
+  const task = await db.task.create({
+    data: { ...audit, matterId, title: 'test', teamAssignments: { create: { memberId } } },
+  });
+  const document = await db.document.create({
+    data: { ...audit, matterId, title: 'test', titleNormalized: 'test', documentType: 'EVIDENCE' },
+  });
+  const taskChange = {
+    action: 'T05' as const,
+    entityId: task.id,
+    version: 2,
+    requestId: randomUUID(),
+    fields: ['priority'],
+    transition: { field: 'priority' as const, before: 'NORMAL', after: 'HIGH' },
+  };
+  const docChange = {
+    action: 'D06' as const,
+    entityId: document.id,
+    version: 1,
+    requestId: randomUUID(),
+    fields: ['title'],
+  };
+  await db.$transaction(async (tx) => {
+    const scope = await lawyerScope(tx, key);
+    const item = await scope.forMatter(matterId, 'office');
+    await expect(item.record(docChange)).rejects.toThrow(AuthorizationError);
+    await tx.document.update({ where: { id: document.id }, data: { teamVisibility: 'SHARED' } });
+    await item.record(docChange);
+    await expect(item.record({ ...docChange, entityId: task.id })).rejects.toThrow(
+      AuthorizationError,
+    );
+    await expect(item.record({ ...docChange, fields: ['password'] })).rejects.toThrow(
+      AuthorizationError,
+    );
+    await expect(item.record({ ...docChange, version: 2 })).rejects.toThrow(TeamConflict);
+    await expect(item.record({ ...docChange, action: 'D07' })).rejects.toThrow(AuthorizationError);
+    await expect(
+      item.record({ ...docChange, fields: ['title'], raw: 'private' } as typeof docChange),
+    ).rejects.toThrow();
+    const other = await tx.matter.create({
+      data: { ...audit, fileCode: randomUUID(), kind: 'LITIGATION', title: 'other' },
+    });
+    const foreign = await scope.forMatter(other.id, 'office');
+    await expect(foreign.record(docChange)).rejects.toThrow(AuthorizationError);
+    await tx.task.update({ where: { id: task.id }, data: { priority: 'HIGH', version: 2 } });
+    await expect(item.record({ ...taskChange, action: 'T06' })).rejects.toThrow(AuthorizationError);
+    await expect(
+      item.record({ ...taskChange, transition: { ...taskChange.transition, before: 'private' } }),
+    ).rejects.toThrow(AuthorizationError);
+    await item.record(taskChange);
+  });
+  expect(
+    await db.auditEvent.findMany({ where: { requestId: taskChange.requestId } }),
+  ).toMatchObject([
+    {
+      entityType: 'Task',
+      entityId: task.id,
+      userId,
+      changedFields: {
+        matterId,
+        transition: taskChange.transition,
+        fields: ['priority'],
+        version: 2,
+      },
+    },
+  ]);
+  expect(await db.auditEvent.findMany({ where: { requestId: docChange.requestId } })).toMatchObject(
+    [
+      {
+        entityType: 'Document',
+        entityId: document.id,
+        userId,
+        changedFields: { matterId, fields: ['title'] },
+      },
+    ],
+  );
+  const requestId = randomUUID();
+  await expect(
+    db.$transaction(async (tx) => {
+      const item = await (await lawyerScope(tx, key)).forMatter(matterId, 'office');
+      await item.record({ ...docChange, requestId });
+      throw new Error('rollback');
+    }),
+  ).rejects.toThrow('rollback');
+  expect(await db.auditEvent.count({ where: { requestId } })).toBe(0);
+  const limited = presetPolicy('office');
+  limited.grants.M01 = 'assigned';
+  await manageTeam(owner, { operation: 'policy', memberId, revision: 2, policy: limited });
+  const restricted = await signIn(codes[1]);
+  await db.$transaction(async (tx) => {
+    const scope = await lawyerScope(tx, restricted);
+    expect(() => scope.assertCanCreateMatter()).toThrow(AuthorizationError);
+  });
+}, 30000);
