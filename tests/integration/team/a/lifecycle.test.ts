@@ -3,6 +3,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, it, expect, vi } from 'vitest';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
+import { Client } from 'pg';
+import { verifySchemaEquivalence } from '@/cli/baseline-identity';
 import { base32 } from '@better-auth/utils/base32';
 import { createOTP } from '@better-auth/utils/otp';
 import { createDedicatedTestDatabase } from '../../../helpers/test-db';
@@ -81,6 +83,25 @@ async function issue(email: string) {
     throw new Error('invitation missing');
   return { token: issued.token, memberId: issued.member.id, revision: issued.member.revision };
 }
+
+it('checks the role contract against completed, pinned history and rejects a restored owner default', async () => {
+  const client = new Client({ connectionString: database.url });
+  await client.connect();
+  try {
+    expect((await verifySchemaEquivalence(client)).errors).toEqual([]);
+    await client.query('BEGIN');
+    await client.query(`ALTER TABLE "user" ALTER COLUMN role SET DEFAULT 'OWNER'`);
+    expect((await verifySchemaEquivalence(client)).errors.join(' ')).toContain("user.role' unexpected default");
+    await client.query('ROLLBACK');
+    await client.query('BEGIN');
+    await client.query(`UPDATE _prisma_migrations SET checksum='invalid'
+      WHERE migration_name='20270102000000_team_identity'`);
+    expect((await verifySchemaEquivalence(client)).errors).toContain('Invalid team identity migration history');
+  } finally {
+    await client.query('ROLLBACK');
+    await client.end();
+  }
+}, 30000);
 
 it('requires explicit roles, owner binding, strong proof and strict input', async () => {
   await expect(

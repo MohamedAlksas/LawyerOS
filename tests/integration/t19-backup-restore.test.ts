@@ -5749,16 +5749,18 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       fs.writeFileSync(path.join(r3SrcReady, v1ObjKey), v1Bytes);
       fs.writeFileSync(path.join(r3SrcReady, v2ObjKey), v2Bytes);
 
-      await src52Prisma.document.create({
-        data: { id: dId, matterId: mId, title: 'مذكرة أرشيفية R3-03', titleNormalized: 'مذكره ارشيفيه r3-03', documentType: 'MEMORANDUM', createdById: uId, updatedById: uId },
-      });
+      // Keep the archival source free of the newer team_visibility column.
+      await src52Prisma.$executeRaw`
+        INSERT INTO document (id, matter_id, title, title_normalized, document_type, created_by_id, updated_by_id)
+        VALUES (${dId}, ${mId}, 'مذكرة أرشيفية R3-03', 'مذكره ارشيفيه r3-03',
+                'MEMORANDUM', ${uId}, ${uId})`;
       await src52Prisma.documentVersion.createMany({
         data: [
           { id: v1Id, documentId: dId, versionNumber: 1, objectKey: v1ObjKey, originalFilename: 'r3-v1.pdf', declaredMime: 'application/pdf', detectedMime: 'application/pdf', sizeBytes: v1Bytes.length, sha256: v1Sha, uploadStatus: 'READY', scanStatus: 'NOT_SCANNED_POLICY', createdById: uId },
           { id: v2Id, documentId: dId, versionNumber: 2, objectKey: v2ObjKey, originalFilename: 'r3-v2.pdf', declaredMime: 'application/pdf', detectedMime: 'application/pdf', sizeBytes: v2Bytes.length, sha256: v2Sha, uploadStatus: 'READY', scanStatus: 'NOT_SCANNED_POLICY', createdById: uId },
         ],
       });
-      await src52Prisma.document.update({ where: { id: dId }, data: { currentVersionId: v2Id } });
+      await src52Prisma.document.update({ where: { id: dId }, data: { currentVersionId: v2Id }, select: { id: true } });
 
       await src52Prisma.jobRun.create({
         data: { id: jId, jobType: 'REMINDER_DELIVERY', sourceType: 'Hearing', sourceId: hId, scheduledAt: new Date(Date.now() - 3600_000), availableAt: new Date(Date.now() - 3600_000), status: 'PENDING', deduplicationKey: `r303-${hId}`, payload: { sourceVersion: 1 } },

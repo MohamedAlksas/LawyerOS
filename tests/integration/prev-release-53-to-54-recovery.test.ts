@@ -1098,17 +1098,11 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
       fs.writeFileSync(path.join(srcReadyRoot, ver1Key), ver1Bytes);
       fs.writeFileSync(path.join(srcReadyRoot, ver2Key), ver2Bytes);
 
-      await srcPrisma.document.create({
-        data: {
-          id: docId,
-          matterId,
-          title: 'مذكرة متعددة الصفحات R201',
-          titleNormalized: 'مذكره متعدده الصفحات r201',
-          documentType: 'MEMORANDUM',
-          createdById: ownerId,
-          updatedById: ownerId,
-        },
-      });
+      // Use the historical schema. The current client supplies a visibility default added in 57.
+      await srcPrisma.$executeRaw`
+        INSERT INTO document (id, matter_id, title, title_normalized, document_type, created_by_id, updated_by_id)
+        VALUES (${docId}, ${matterId}, 'مذكرة متعددة الصفحات R201', 'مذكره متعدده الصفحات r201',
+                'MEMORANDUM', ${ownerId}, ${ownerId})`;
       await srcPrisma.documentVersion.createMany({
         data: [
           {
@@ -1142,6 +1136,7 @@ describe('R2-01: Previous-release (6c7730e, 53 migrations) recovery -> certify -
         ],
       });
       await srcPrisma.document.update({
+        select: { id: true },
         where: { id: docId },
         data: { currentVersionId: ver2Id },
       });
