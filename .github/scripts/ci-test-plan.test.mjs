@@ -129,17 +129,18 @@ function makePwReport({ rootDir = '/repo/tests/e2e', specs, errors = [], stats =
 
 test('real repo integration discovery partitions into two balanced disjoint shards', () => {
   const discovered = discoverIntegrationFiles(DEFAULT_REPO_ROOT);
-  assert.equal(discovered.length, 63);
+  assert.equal(discovered.length, 64);
+  assert.ok(discovered.includes('tests/integration/team/a/lifecycle.test.ts'));
 
   const eq = verifyIntegrationEquivalence({ repoRoot: DEFAULT_REPO_ROOT, totalShards: 2 });
   assert.equal(eq.ok, true);
-  assert.equal(eq.discoveredCount, 63);
+  assert.equal(eq.discoveredCount, 64);
   assert.deepEqual(eq.unknownWeightFiles, []);
-  assert.equal(eq.totalEstimatedSeconds, 1022);
+  assert.equal(eq.totalEstimatedSeconds, 1032);
   assert.equal(eq.balanceRatio, 1);
   assert.deepEqual(eq.shards, [
-    { shard: 1, fileCount: 30, estimatedSeconds: 511 },
-    { shard: 2, fileCount: 33, estimatedSeconds: 511 },
+    { shard: 1, fileCount: 30, estimatedSeconds: 516 },
+    { shard: 2, fileCount: 34, estimatedSeconds: 516 },
   ]);
 
   const cliEq = runCli(['verify-integration-equivalence', '--total=2']);
@@ -154,7 +155,7 @@ test('real repo integration discovery partitions into two balanced disjoint shar
   const s1Files = s1.stdout.trim().split('\n');
   const s2Files = s2.stdout.trim().split('\n');
   assert.equal(s1Files.length, 30);
-  assert.equal(s2Files.length, 33);
+  assert.equal(s2Files.length, 34);
   const union = [...new Set([...s1Files, ...s2Files])].sort();
   assert.deepEqual(union, discovered);
   assert.equal(s1Files.length + s2Files.length, discovered.length);
